@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>DestructionSandbox.Tests</RootNamespace>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>12.0</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../src/Data/*.cs" LinkBase="Engine/Data" />
+    <Compile Include="../src/Core/BlueprintIO.cs" LinkBase="Engine/Core" />
+    <Compile Include="../src/Core/QualityGovernor.cs" LinkBase="Engine/Core" />
+    <Compile Include="../src/Structural/StressGraphCore.cs" LinkBase="Engine/Structural" />
+    <Compile Include="../src/Fluid/FluidSpatialCore.cs" LinkBase="Engine/Fluid" />
+    <Compile Include="../src/Elemental/ThermalHeatCore.cs" LinkBase="Engine/Elemental" />
+    <Compile Include="../src/Rewind/TimeRewindCore.cs" LinkBase="Engine/Rewind" />
+  </ItemGroup>
+</Project>

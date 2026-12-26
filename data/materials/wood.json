@@ -1,0 +1,23 @@
+{
+  "id": "wood",
+  "display_name": "Timber Wood",
+  "density": 650,
+  "mass_multiplier": 1,
+  "compression_limit": 6,
+  "tension_shear_limit": 7.5,
+  "max_cantilever_span": 2,
+  "base_hp": 75,
+  "fracture_energy_threshold": 26,
+  "flammability": 0.92,
+  "ignition_heat": 0.55,
+  "burn_duration_sec": 19,
+  "char_rate": 0.065,
+  "soot_susceptibility": 0.95,
+  "fracture_style": "Splinter",
+  "albedo_hex": "#B78A5B",
+  "roughness": 0.78,
+  "metallic": 0,
+  "transmission": 0,
+  "normal_strength": 0.65,
+  "audio_bank_id": "wood"
+}

@@ -1,0 +1,8 @@
+.godot/
+.mono/
+bin/
+obj/
+*.tmp
+*.log
+verify_shots*/
+data_verify*/

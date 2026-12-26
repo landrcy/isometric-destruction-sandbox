@@ -1,0 +1,20 @@
+{
+  "name": "Houdini Studio Daylight",
+  "wind_direction_deg": 32,
+  "wind_speed": 5.5,
+  "wind_gust_amplitude": 2,
+  "wind_gust_freq": 0.35,
+  "fire_burn_speed_scale": 1,
+  "heat_spread_radius": 2.8,
+  "wind_heat_skew": 0.45,
+  "curl_noise_turbulence": 1.25,
+  "smoke_density": 0.85,
+  "steam_density": 0.9,
+  "water_viscosity_scale": 1,
+  "water_surface_tension_scale": 1,
+  "sun_azimuth_deg": 38,
+  "sun_elevation_deg": 52,
+  "studio_exposure": 1,
+  "ambient_energy": 0.36,
+  "baseplate_size_meters": 64
+}

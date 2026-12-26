@@ -1,0 +1,159 @@
+using System;
+using System.Collections.Generic;
+using DestructionSandbox.Core;
+using DestructionSandbox.Data;
+using Godot;
+
+namespace DestructionSandbox.Props;
+
+/// <summary>
+/// Manages spawning, tracking, blast/heat dispatching, blueprint export, and cleanup
+/// of all Interactive Props (Explosive Barrels, Pressurized Fuel Tanks, Heavy Drop-Weights).
+/// Registers itself as SandboxServices.Instance.Props in _Ready().
+/// </summary>
+public partial class PropManager : Node3D, IPropManager
+{
+    private readonly List<InteractivePropBody> _props = new();
+    private Node3D? _vfxContainer;
+
+    public event Action? PropsCleared;
+
+    public int ActivePropCount
+    {
+        get
+        {
+            PruneDeadProps();
+            return _props.Count;
+        }
+    }
+
+    public override void _Ready()
+    {
+        Name = "PropManager";
+        _vfxContainer = new Node3D { Name = "PropBlastVfx" };
+        AddChild(_vfxContainer);
+
+        if (SandboxServices.Instance != null)
+            SandboxServices.Instance.Props = this;
+    }
+
+    public override void _ExitTree()
+    {
+        if (SandboxServices.Instance?.Props == this)
+            SandboxServices.Instance.Props = null;
+    }
+
+    public Node3D SpawnProp(string propId, Vector3 worldPos, float rotDeg = 0f)
+    {
+        var catalog = SandboxServices.Instance?.Catalog ?? SandboxDataCatalog.CreateDefaults();
+        PropSpec spec = catalog.GetProp(propId);
+        int bodyId = PropPhysicsUtil.AllocatePropBodyId();
+
+        InteractivePropBody prop = spec.Id.ToLowerInvariant() switch
+        {
+            "fuel_tank" => new FuelTankBody(),
+            "drop_weight" => new DropWeightBody(),
+            _ => new ExplosiveBarrelBody()
+        };
+
+        AddChild(prop);
+        prop.Initialize(this, bodyId, spec, worldPos, rotDeg);
+        _props.Add(prop);
+
+        string payload = FormattableString.Invariant(
+            $"{{\"prop\":\"{spec.Id}\",\"pos\":[{worldPos.X:F3},{worldPos.Y:F3},{worldPos.Z:F3}],\"rot_deg\":{rotDeg:F1}}}"
+        );
+        SandboxServices.Instance?.TimeRewind?.RecordDiscreteEvent(RewindEventKind.PropSpawned, bodyId, payload);
+
+        return prop;
+    }
+
+    public void ApplyBlastToProps(BlastEvent blast)
+    {
+        PruneDeadProps();
+        // Snapshot list so chain-reaction detonations mutating _props remain safe
+        var snapshot = _props.ToArray();
+        foreach (var prop in snapshot)
+        {
+            if (GodotObject.IsInstanceValid(prop) && !prop.IsDetonated && !prop.IsParkedInVoid)
+                prop.ApplyBlast(blast);
+        }
+    }
+
+    public void ApplyHeatToProps(Vector3 worldPos, float radius, float heat)
+    {
+        if (radius <= 0.01f || heat <= 0f) return;
+        PruneDeadProps();
+
+        var snapshot = _props.ToArray();
+        foreach (var prop in snapshot)
+        {
+            if (!GodotObject.IsInstanceValid(prop) || prop.IsDetonated || prop.IsParkedInVoid)
+                continue;
+
+            float dist = prop.GlobalPosition.DistanceTo(worldPos);
+            if (dist <= radius)
+            {
+                float falloff = Math.Clamp(1.0f - (dist / radius), 0.1f, 1.0f);
+                prop.ApplyHeat(heat * falloff, worldPos);
+            }
+        }
+    }
+
+    public List<BlueprintPropEntry> ExportProps()
+    {
+        PruneDeadProps();
+        var result = new List<BlueprintPropEntry>(_props.Count);
+        foreach (var prop in _props)
+        {
+            if (!GodotObject.IsInstanceValid(prop) || prop.IsDetonated || prop.IsParkedInVoid)
+                continue;
+            if (prop.GlobalPosition.Y < -10.0f)
+                continue;
+            result.Add(prop.ToBlueprintEntry());
+        }
+        return result;
+    }
+
+    public void ClearProps()
+    {
+        var rewind = SandboxServices.Instance?.TimeRewind;
+        foreach (var prop in _props)
+        {
+            if (GodotObject.IsInstanceValid(prop))
+            {
+                rewind?.UnregisterTrackedBody(prop.PropBodyId);
+                prop.QueueFree();
+            }
+        }
+        _props.Clear();
+
+        if (_vfxContainer != null)
+        {
+            foreach (Node child in _vfxContainer.GetChildren())
+                child.QueueFree();
+        }
+
+        PropsCleared?.Invoke();
+    }
+
+    public void NotifyPropRemoved(InteractivePropBody prop)
+    {
+        _props.Remove(prop);
+    }
+
+    public void SpawnBlastFlash(Vector3 worldPos, float radius, Color coreColor)
+    {
+        PropPhysicsUtil.SpawnBlastFlashVfx(_vfxContainer ?? this, worldPos, radius, coreColor);
+    }
+
+    private void PruneDeadProps()
+    {
+        for (int i = _props.Count - 1; i >= 0; i--)
+        {
+            var p = _props[i];
+            if (p == null || !GodotObject.IsInstanceValid(p) || p.IsQueuedForDeletion())
+                _props.RemoveAt(i);
+        }
+    }
+}

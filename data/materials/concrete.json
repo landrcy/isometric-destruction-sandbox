@@ -1,0 +1,23 @@
+{
+  "id": "concrete",
+  "display_name": "Cast Concrete",
+  "density": 2400,
+  "mass_multiplier": 3.5,
+  "compression_limit": 28,
+  "tension_shear_limit": 10.5,
+  "max_cantilever_span": 2,
+  "base_hp": 195,
+  "fracture_energy_threshold": 62,
+  "flammability": 0,
+  "ignition_heat": 99,
+  "burn_duration_sec": 0,
+  "char_rate": 0,
+  "soot_susceptibility": 0.68,
+  "fracture_style": "Slab",
+  "albedo_hex": "#9EA4AA",
+  "roughness": 0.84,
+  "metallic": 0.03,
+  "transmission": 0,
+  "normal_strength": 0.72,
+  "audio_bank_id": "concrete"
+}

@@ -1,0 +1,133 @@
+using System;
+using System.Collections.Generic;
+using DestructionSandbox.Data;
+using Godot;
+
+namespace DestructionSandbox.Core;
+
+public enum RewindEventKind
+{
+    PiecePlaced = 0,
+    PieceRemoved = 1,
+    PieceFractured = 2,
+    IslandDetached = 3,
+    PropSpawned = 4,
+    PropExploded = 5,
+    FireIgnited = 6,
+    FireExtinguished = 7
+}
+
+public interface IStructuralEngine
+{
+    int PlacePiece(GridPos pos, int rotY, string pieceId, string materialId, bool runStressCheck = true);
+    bool RemovePiece(int nodeId, bool runStressCheck = true);
+    bool RemovePieceAt(GridPos pos, bool runStressCheck = true);
+    StabilityPreviewState PreviewPlacement(GridPos pos, int rotY, string pieceId, string materialId, out float loadRatio);
+    bool TryGetNodeAt(GridPos pos, out int nodeId);
+    bool TryGetNodeInfo(int nodeId, out GridPos pos, out int rotY, out string pieceId, out string materialId, out float loadRatio);
+    int FindNearestNode(Vector3 worldPos, float maxDistMeters);
+    float GetPieceRipThreshold(int nodeId);
+    bool RipPiece(int nodeId, Vector3 pullImpulse);
+    void ApplyDamage(int nodeId, float damage, Vector3 impactPos, Vector3 impactImpulse);
+    void ApplyBlast(BlastEvent blast);
+    void ApplyFluidImpulseAt(Vector3 worldPos, Vector3 velocity, float strength);
+    void SetNodeThermalVisuals(int nodeId, float charAmount, float sootAmount, float wetness);
+    void UpdateStressOverlay(bool enabled);
+    void RefreshMaterialVisuals();
+    BlueprintDocument ExportToBlueprint(string name, string type);
+    void StampBlueprint(BlueprintDocument doc, GridPos originOffset, int rotY = 0, bool clearFirst = false);
+    void ClearAll(bool clearRubble = true);
+    void ClearTinyShards();
+    void ApplyQualityPreset(QualityPreset preset, bool governorThrottled);
+    void GetOccupancyGrid(byte[] dst, int sizeX, int sizeY, int sizeZ, Vector3 origin, float cellSize);
+    bool OccupancyDirty { get; set; }
+    int StaticPieceCount { get; }
+    int ActiveShardCount { get; }
+    int StaticRubbleCount { get; }
+    IEnumerable<int> GetAllActiveNodeIds();
+}
+
+public interface IFluidWaterEngine
+{
+    void EmitHoseStream(Vector3 origin, Vector3 velocity, int count);
+    void EmitFloodBurst(Vector3 origin, int count, float radius);
+    void ApplyBlastImpulse(BlastEvent blast);
+    void BeginRewindEvaporation();
+    void ClearAllWater();
+    void ApplyQualityPreset(QualityPreset preset, bool governorThrottled);
+    void ApplyElementalConfig(ElementalConfig cfg, WaterToolConfig toolCfg);
+    int ActiveParticleCount { get; }
+}
+
+public interface IElementalFireEngine
+{
+    void IgniteAt(Vector3 worldPos, float radius, float heatAmount);
+    void IgniteNode(int nodeId, float heatAmount = 1.0f);
+    void SpawnBurningFuelPuddle(Vector3 worldPos, float radius, float durationSec);
+    void ApplyWaterCooling(Vector3 worldPos, float radius, float coolingStrength);
+    void SpawnSteamBurst(Vector3 worldPos, float intensity);
+    void ExtinguishAll();
+    void ApplyQualityPreset(QualityPreset preset, bool governorThrottled);
+    void ApplyElementalConfig(ElementalConfig cfg);
+    Vector3 CurrentWind { get; }
+    int BurningNodeCount { get; }
+}
+
+public interface ITimeRewindEngine
+{
+    bool IsRewinding { get; }
+    int BufferedFrameCount { get; }
+    float BufferedSeconds { get; }
+    void SetRewindHeld(bool held);
+    void RegisterTrackedBody(int bodyId, RigidBody3D body, string kindTag);
+    void UnregisterTrackedBody(int bodyId);
+    void RecordDiscreteEvent(RewindEventKind kind, int targetId, string payloadJson);
+    void ParkVoidBody(int bodyId, RigidBody3D body);
+    void ClearHistory();
+}
+
+public interface IAudioEngine
+{
+    void PlayImpact(ImpactAudioEvent evt);
+    void PlayBlast(Vector3 worldPos, float radius);
+    void PlayUiClick(float pitch = 1.0f);
+    void PlayBuildSnap(bool overloaded);
+    void PlayC4Beep(Vector3 worldPos);
+    void PlayFuelSkitter(Vector3 worldPos);
+    void SetGodHandTension(float normalizedTension, Vector3 worldPos);
+    void UpdateContinuousMix(int burningNodes, int activeWaterParticles, float steamActivity, bool isRewinding, float timeScale);
+}
+
+public interface IPropManager
+{
+    Node3D SpawnProp(string propId, Vector3 worldPos, float rotDeg = 0f);
+    void ApplyBlastToProps(BlastEvent blast);
+    void ApplyHeatToProps(Vector3 worldPos, float radius, float heat);
+    List<BlueprintPropEntry> ExportProps();
+    void ClearProps();
+}
+
+public interface ICameraController
+{
+    Camera3D Camera { get; }
+    void AddTrauma(float amount);
+    void TriggerHitstop(float durationSec);
+    void SetSliceLayer(int layerY);
+    int ActiveSliceLayer { get; }
+    int YawStep { get; }
+    void ResetView();
+    void FocusOn(Vector3 worldPos, float orthoSize);
+}
+
+public interface IBuildController
+{
+    void SetPreviewBlueprint(BlueprintDocument? doc);
+    void RefreshMaterials();
+}
+
+public interface ITestbedPlate
+{
+    int SizeMeters { get; }
+    void SetPlateSize(int sizeMeters);
+    void SetWindIndicator(Vector3 windVec);
+}

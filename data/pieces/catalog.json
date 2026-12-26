@@ -1,0 +1,258 @@
+[
+  {
+    "id": "wall",
+    "display_name": "Wall",
+    "size_meters": [
+      2,
+      2,
+      0.35
+    ],
+    "grid_footprint": [
+      1,
+      1,
+      1
+    ],
+    "has_glass_pane": false,
+    "mass_scale": 1,
+    "support_bonus": 0,
+    "span_bonus": 0,
+    "is_vertical_support": true,
+    "is_horizontal_beam": false,
+    "bevel_width": 0.022,
+    "fracture_chunk_count": 9,
+    "grain_stretch": [
+      1,
+      1,
+      1
+    ],
+    "intact_mesh_path": "res://assets/meshes/intact/wall.glb",
+    "fracture_variant_paths": [
+      "res://assets/meshes/fractured/wall_frac_a.glb",
+      "res://assets/meshes/fractured/wall_frac_b.glb"
+    ]
+  },
+  {
+    "id": "window_wall",
+    "display_name": "Window Wall",
+    "size_meters": [
+      2,
+      2,
+      0.35
+    ],
+    "grid_footprint": [
+      1,
+      1,
+      1
+    ],
+    "has_glass_pane": true,
+    "mass_scale": 0.78,
+    "support_bonus": 0,
+    "span_bonus": 0,
+    "is_vertical_support": true,
+    "is_horizontal_beam": false,
+    "bevel_width": 0.022,
+    "fracture_chunk_count": 8,
+    "grain_stretch": [
+      1,
+      1,
+      1
+    ],
+    "intact_mesh_path": "res://assets/meshes/intact/window_wall.glb",
+    "fracture_variant_paths": [
+      "res://assets/meshes/fractured/window_wall_frac_a.glb",
+      "res://assets/meshes/fractured/window_wall_frac_b.glb"
+    ]
+  },
+  {
+    "id": "pillar",
+    "display_name": "Pillar",
+    "size_meters": [
+      0.55,
+      2,
+      0.55
+    ],
+    "grid_footprint": [
+      1,
+      1,
+      1
+    ],
+    "has_glass_pane": false,
+    "mass_scale": 0.65,
+    "support_bonus": 0.25,
+    "span_bonus": 0,
+    "is_vertical_support": true,
+    "is_horizontal_beam": false,
+    "bevel_width": 0.02,
+    "fracture_chunk_count": 6,
+    "grain_stretch": [
+      0.6,
+      2.2,
+      0.6
+    ],
+    "intact_mesh_path": "res://assets/meshes/intact/pillar.glb",
+    "fracture_variant_paths": [
+      "res://assets/meshes/fractured/pillar_frac_a.glb",
+      "res://assets/meshes/fractured/pillar_frac_b.glb"
+    ]
+  },
+  {
+    "id": "floor_slab",
+    "display_name": "Floor Slab",
+    "size_meters": [
+      2,
+      0.32,
+      2
+    ],
+    "grid_footprint": [
+      1,
+      1,
+      1
+    ],
+    "has_glass_pane": false,
+    "mass_scale": 1.15,
+    "support_bonus": 0,
+    "span_bonus": 0,
+    "is_vertical_support": false,
+    "is_horizontal_beam": true,
+    "bevel_width": 0.02,
+    "fracture_chunk_count": 10,
+    "grain_stretch": [
+      1,
+      1,
+      1
+    ],
+    "intact_mesh_path": "res://assets/meshes/intact/floor_slab.glb",
+    "fracture_variant_paths": [
+      "res://assets/meshes/fractured/floor_slab_frac_a.glb",
+      "res://assets/meshes/fractured/floor_slab_frac_b.glb"
+    ]
+  },
+  {
+    "id": "beam",
+    "display_name": "Beam / Girder",
+    "size_meters": [
+      2,
+      0.42,
+      0.42
+    ],
+    "grid_footprint": [
+      1,
+      1,
+      1
+    ],
+    "has_glass_pane": false,
+    "mass_scale": 0.62,
+    "support_bonus": 0,
+    "span_bonus": 1,
+    "is_vertical_support": false,
+    "is_horizontal_beam": true,
+    "bevel_width": 0.018,
+    "fracture_chunk_count": 6,
+    "grain_stretch": [
+      2.4,
+      0.6,
+      0.6
+    ],
+    "intact_mesh_path": "res://assets/meshes/intact/beam.glb",
+    "fracture_variant_paths": [
+      "res://assets/meshes/fractured/beam_frac_a.glb",
+      "res://assets/meshes/fractured/beam_frac_b.glb"
+    ]
+  },
+  {
+    "id": "sloped_roof",
+    "display_name": "Sloped Roof",
+    "size_meters": [
+      2,
+      2,
+      2
+    ],
+    "grid_footprint": [
+      1,
+      1,
+      1
+    ],
+    "has_glass_pane": false,
+    "mass_scale": 0.85,
+    "support_bonus": 0,
+    "span_bonus": 0,
+    "is_vertical_support": false,
+    "is_horizontal_beam": true,
+    "bevel_width": 0.022,
+    "fracture_chunk_count": 8,
+    "grain_stretch": [
+      1,
+      1,
+      1
+    ],
+    "intact_mesh_path": "res://assets/meshes/intact/sloped_roof.glb",
+    "fracture_variant_paths": [
+      "res://assets/meshes/fractured/sloped_roof_frac_a.glb",
+      "res://assets/meshes/fractured/sloped_roof_frac_b.glb"
+    ]
+  },
+  {
+    "id": "stairs",
+    "display_name": "Stairs / Ramp",
+    "size_meters": [
+      2,
+      2,
+      2
+    ],
+    "grid_footprint": [
+      1,
+      1,
+      1
+    ],
+    "has_glass_pane": false,
+    "mass_scale": 0.95,
+    "support_bonus": 0,
+    "span_bonus": 0,
+    "is_vertical_support": true,
+    "is_horizontal_beam": true,
+    "bevel_width": 0.016,
+    "fracture_chunk_count": 8,
+    "grain_stretch": [
+      1,
+      1,
+      1
+    ],
+    "intact_mesh_path": "res://assets/meshes/intact/stairs.glb",
+    "fracture_variant_paths": [
+      "res://assets/meshes/fractured/stairs_frac_a.glb",
+      "res://assets/meshes/fractured/stairs_frac_b.glb"
+    ]
+  },
+  {
+    "id": "support_brace",
+    "display_name": "Support Brace",
+    "size_meters": [
+      2,
+      2,
+      0.36
+    ],
+    "grid_footprint": [
+      1,
+      1,
+      1
+    ],
+    "has_glass_pane": false,
+    "mass_scale": 0.55,
+    "support_bonus": 0.35,
+    "span_bonus": 1,
+    "is_vertical_support": true,
+    "is_horizontal_beam": true,
+    "bevel_width": 0.018,
+    "fracture_chunk_count": 6,
+    "grain_stretch": [
+      1,
+      1,
+      1
+    ],
+    "intact_mesh_path": "res://assets/meshes/intact/support_brace.glb",
+    "fracture_variant_paths": [
+      "res://assets/meshes/fractured/support_brace_frac_a.glb",
+      "res://assets/meshes/fractured/support_brace_frac_b.glb"
+    ]
+  }
+]

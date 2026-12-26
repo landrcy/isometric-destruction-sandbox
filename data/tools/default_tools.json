@@ -1,0 +1,54 @@
+{
+  "name": "Default Tactical",
+  "cannon": {
+    "projectile_mass": 85,
+    "min_speed": 14,
+    "max_speed": 52,
+    "caliber_radius": 0.34,
+    "blast_radius": 4.2,
+    "blast_impulse": 340,
+    "structural_damage": 210,
+    "cluster_count": 1
+  },
+  "c4": {
+    "blast_radius": 6.2,
+    "blast_impulse": 520,
+    "structural_damage": 360,
+    "fire_splash_radius": 2.8,
+    "sequential_delay_sec": 0.16,
+    "sequential_detonation": true
+  },
+  "wrecking_ball": {
+    "ball_mass": 650,
+    "ball_radius": 1.05,
+    "cable_length": 11,
+    "anchor_height": 16,
+    "swing_gain": 26,
+    "impact_damage_scale": 1.45
+  },
+  "god_hand": {
+    "max_pull_force": 280,
+    "rip_charge_rate": 1.15,
+    "throw_velocity_scale": 1.35,
+    "spring_stiffness": 65,
+    "spring_damping": 9.5
+  },
+  "water": {
+    "mode": "FireHose",
+    "hose_pressure": 26,
+    "hose_particles_per_sec": 2400,
+    "flood_burst_count": 8500,
+    "viscosity": 0.08,
+    "surface_tension": 0.015,
+    "extinguish_rate": 2.2,
+    "steam_rate": 1.6,
+    "glass_shatter_impulse": 18,
+    "debris_push_force": 42
+  },
+  "drop_weight": {
+    "mass": 1400,
+    "drop_height": 22,
+    "width_meters": 2.4,
+    "impact_damage_scale": 1.6
+  }
+}

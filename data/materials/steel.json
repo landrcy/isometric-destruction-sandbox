@@ -1,0 +1,23 @@
+{
+  "id": "steel",
+  "display_name": "Structural Steel",
+  "density": 7850,
+  "mass_multiplier": 2.8,
+  "compression_limit": 40,
+  "tension_shear_limit": 36,
+  "max_cantilever_span": 4,
+  "base_hp": 290,
+  "fracture_energy_threshold": 135,
+  "flammability": 0,
+  "ignition_heat": 99,
+  "burn_duration_sec": 0,
+  "char_rate": 0,
+  "soot_susceptibility": 0.4,
+  "fracture_style": "MetalBend",
+  "albedo_hex": "#48525E",
+  "roughness": 0.34,
+  "metallic": 0.86,
+  "transmission": 0,
+  "normal_strength": 0.4,
+  "audio_bank_id": "steel"
+}

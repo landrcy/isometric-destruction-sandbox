@@ -1,0 +1,357 @@
+using System;
+using System.IO;
+using DestructionSandbox.Data;
+using Godot;
+
+namespace DestructionSandbox.Core;
+
+/// <summary>
+/// Central Godot Autoload coordinating the 6 custom engines, live data presets,
+/// graphics/simulation quality levels, and silent power hotkeys.
+/// </summary>
+public partial class SandboxServices : Node
+{
+    public static SandboxServices Instance { get; private set; } = null!;
+
+    public SandboxDataCatalog Catalog { get; private set; } = null!;
+    public QualityGovernorCore Governor { get; } = new();
+
+    public IStructuralEngine? Structural { get; set; }
+    public IFluidWaterEngine? FluidWater { get; set; }
+    public IElementalFireEngine? ElementalFire { get; set; }
+    public ITimeRewindEngine? TimeRewind { get; set; }
+    public IAudioEngine? Audio { get; set; }
+    public IPropManager? Props { get; set; }
+    public ICameraController? Camera { get; set; }
+    public IBuildController? Builder { get; set; }
+    public ITestbedPlate? TestbedPlate { get; set; }
+    public WorldEnvironment? StudioEnvironment { get; set; }
+    public DirectionalLight3D? StudioSun { get; set; }
+
+    public SandboxMode ActiveMode { get; private set; } = SandboxMode.Build;
+    public ToolKind ActiveTool { get; private set; } = ToolKind.Cannon;
+    public string SelectedPieceId { get; set; } = "wall";
+    public string SelectedMaterialId { get; set; } = "concrete";
+    public string SelectedPropId { get; set; } = "explosive_barrel";
+    public string SelectedBlueprintName { get; set; } = "office_tower";
+    public int BuildRotY { get; set; } = 0;
+
+    public bool StressOverlayEnabled { get; private set; }
+    public bool SlowMoEnabled { get; private set; }
+    public bool HudVisible { get; private set; } = true;
+    public bool CustomizerOpen { get; private set; }
+    public float SimTime { get; private set; }
+
+    private BlueprintDocument? _quickSnapshot;
+    private float _hitstopRemaining;
+
+    public event Action? CatalogChanged;
+    public event Action<QualityPreset, bool>? QualityApplied;
+    public event Action<SandboxMode>? ModeChanged;
+    public event Action<ToolKind>? ToolChanged;
+    public event Action<bool>? StressOverlayChanged;
+    public event Action<bool>? SlowMoChanged;
+    public event Action<bool>? HudVisibilityChanged;
+    public event Action<bool>? CustomizerVisibilityChanged;
+    public event Action<string>? StatusToastRequested;
+
+    public string ProjectDataDir => ProjectSettings.GlobalizePath("res://data");
+    public string UserCustomDir => ProjectSettings.GlobalizePath("user://custom");
+    public string UserBlueprintsDir => ProjectSettings.GlobalizePath("user://blueprints");
+    public string UserArenasDir => ProjectSettings.GlobalizePath("user://arenas");
+    public string StarterBlueprintsDir => ProjectSettings.GlobalizePath("res://data/starter_blueprints");
+
+    public override void _EnterTree()
+    {
+        Instance = this;
+        Catalog = SandboxDataCatalog.CreateDefaults();
+        try
+        {
+            Catalog.LoadOverridesFromDirectory(ProjectDataDir);
+            Catalog.LoadOverridesFromDirectory(UserCustomDir);
+        }
+        catch (Exception ex)
+        {
+            GD.PushWarning($"[SandboxServices] Non-fatal catalog load issue: {ex.Message}");
+        }
+
+        Governor.ThrottlingChanged += OnGovernorThrottlingChanged;
+    }
+
+    public override void _ExitTree()
+    {
+        Governor.ThrottlingChanged -= OnGovernorThrottlingChanged;
+    }
+
+    public override void _Process(double delta)
+    {
+        float dt = (float)delta;
+
+        // Micro-hitstop handling (uses real unscaled time)
+        if (_hitstopRemaining > 0f)
+        {
+            _hitstopRemaining -= dt / MathF.Max(0.02f, (float)Engine.TimeScale);
+            if (_hitstopRemaining <= 0f)
+            {
+                _hitstopRemaining = 0f;
+                ApplyTimeScale();
+            }
+        }
+
+        if (TimeRewind is { IsRewinding: true })
+        {
+            SimTime = MathF.Max(0f, SimTime - dt);
+        }
+        else
+        {
+            SimTime += dt;
+        }
+
+        RenderingServer.GlobalShaderParameterSet("u_sim_time", SimTime);
+
+        // Update 33ms Emergency Frame Governor
+        float unscaledDt = Engine.TimeScale > 0.01 ? dt / (float)Engine.TimeScale : dt;
+        Governor.RecordFrame(unscaledDt);
+
+        // Update continuous audio mix
+        Audio?.UpdateContinuousMix(
+            ElementalFire?.BurningNodeCount ?? 0,
+            FluidWater?.ActiveParticleCount ?? 0,
+            0f,
+            TimeRewind?.IsRewinding ?? false,
+            (float)Engine.TimeScale
+        );
+    }
+
+    public void SetMode(SandboxMode mode)
+    {
+        ActiveMode = mode;
+        ModeChanged?.Invoke(mode);
+        Audio?.PlayUiClick(1.05f);
+    }
+
+    public void SetTool(ToolKind tool)
+    {
+        ActiveTool = tool;
+        ActiveMode = SandboxMode.Tool;
+        ModeChanged?.Invoke(ActiveMode);
+        ToolChanged?.Invoke(tool);
+        Audio?.PlayUiClick(1.12f);
+    }
+
+    public void ToggleStressOverlay()
+    {
+        StressOverlayEnabled = !StressOverlayEnabled;
+        RenderingServer.GlobalShaderParameterSet("u_stress_view", StressOverlayEnabled ? 1.0f : 0.0f);
+        Structural?.UpdateStressOverlay(StressOverlayEnabled);
+        StressOverlayChanged?.Invoke(StressOverlayEnabled);
+        StatusToastRequested?.Invoke(StressOverlayEnabled ? "Stress View ON (V)" : "Stress View OFF");
+    }
+
+    public void ToggleSlowMo()
+    {
+        SlowMoEnabled = !SlowMoEnabled;
+        ApplyTimeScale();
+        SlowMoChanged?.Invoke(SlowMoEnabled);
+        StatusToastRequested?.Invoke(SlowMoEnabled ? "Slow-Mo 0.25x" : "Real-Time 1.0x");
+    }
+
+    public void ToggleHudVisible()
+    {
+        HudVisible = !HudVisible;
+        HudVisibilityChanged?.Invoke(HudVisible);
+    }
+
+    public void ToggleCustomizer()
+    {
+        CustomizerOpen = !CustomizerOpen;
+        CustomizerVisibilityChanged?.Invoke(CustomizerOpen);
+    }
+
+    public void TriggerMicroHitstop(float realSeconds = 0.04f)
+    {
+        if (TimeRewind is { IsRewinding: true }) return;
+        _hitstopRemaining = MathF.Max(_hitstopRemaining, realSeconds);
+        Engine.TimeScale = 0.06;
+    }
+
+    private void ApplyTimeScale()
+    {
+        if (_hitstopRemaining > 0f) return;
+        Engine.TimeScale = SlowMoEnabled ? 0.25 : 1.0;
+    }
+
+    public void ApplyQualityTier(QualityTier tier)
+    {
+        Governor.SetTier(tier);
+        BroadcastQualityBudget();
+        StatusToastRequested?.Invoke($"Quality Tier: {tier}");
+    }
+
+    private void OnGovernorThrottlingChanged(bool throttling)
+    {
+        BroadcastQualityBudget();
+        if (throttling)
+            StatusToastRequested?.Invoke("33ms Frame Governor Active (preserving 30+ FPS)");
+    }
+
+    public QualityPreset GetCurrentEffectiveQuality()
+    {
+        var basePreset = Catalog.QualityPresets[Governor.ActiveTier];
+        return QualityGovernorCore.ComputeEffectiveBudget(basePreset, Governor.IsThrottling);
+    }
+
+    public void BroadcastQualityBudget()
+    {
+        var eff = GetCurrentEffectiveQuality();
+        Structural?.ApplyQualityPreset(eff, Governor.IsThrottling);
+        FluidWater?.ApplyQualityPreset(eff, Governor.IsThrottling);
+        ElementalFire?.ApplyQualityPreset(eff, Governor.IsThrottling);
+
+        // Apply Godot Forward+ studio environment & shadow quality settings
+        if (StudioEnvironment?.Environment != null)
+        {
+            var env = StudioEnvironment.Environment;
+            env.SsaoEnabled = eff.EnableSsao;
+            env.SsilEnabled = eff.EnableSsil;
+            env.GlowEnabled = eff.EnableGlow;
+            env.TonemapExposure = Catalog.Atmosphere.StudioExposure;
+            env.AmbientLightEnergy = Catalog.Atmosphere.AmbientEnergy;
+        }
+
+        if (StudioSun != null)
+        {
+            StudioSun.DirectionalShadowMode = eff.ShadowCascades >= 4
+                ? DirectionalLight3D.ShadowMode.Parallel4Splits
+                : DirectionalLight3D.ShadowMode.Parallel2Splits;
+        }
+
+        var vp = GetViewport();
+        if (vp != null)
+        {
+            vp.UseTaa = eff.EnableTaa;
+        }
+
+        QualityApplied?.Invoke(eff, Governor.IsThrottling);
+    }
+
+    public void NotifyCatalogEdited()
+    {
+        ElementalFire?.ApplyElementalConfig(Catalog.Atmosphere);
+        FluidWater?.ApplyElementalConfig(Catalog.Atmosphere, Catalog.Tools.Water);
+        Structural?.RefreshMaterialVisuals();
+        Builder?.RefreshMaterials();
+        TestbedPlate?.SetPlateSize(Catalog.Atmosphere.BaseplateSizeMeters);
+        ApplyStudioLighting();
+        CatalogChanged?.Invoke();
+    }
+
+    public void ApplyStudioLighting()
+    {
+        var atm = Catalog.Atmosphere;
+        if (StudioSun != null)
+        {
+            float az = Mathf.DegToRad(atm.SunAzimuthDeg);
+            float el = Mathf.DegToRad(atm.SunElevationDeg);
+            StudioSun.Rotation = new Vector3(-el, az, 0f);
+        }
+        if (StudioEnvironment?.Environment != null)
+        {
+            StudioEnvironment.Environment.TonemapExposure = atm.StudioExposure;
+            StudioEnvironment.Environment.AmbientLightEnergy = atm.AmbientEnergy;
+        }
+    }
+
+    public void SaveCustomPresetsToDisk()
+    {
+        try
+        {
+            Directory.CreateDirectory(UserCustomDir);
+            Catalog.SaveToDirectory(UserCustomDir);
+            StatusToastRequested?.Invoke("Saved Custom Presets");
+        }
+        catch (Exception ex)
+        {
+            GD.PushError($"[SandboxServices] Failed to save presets: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Unified cross-engine blast dispatch: damages structures, splashes fire,
+    /// chain-detonates nearby props, splashes GPU fluid, shakes camera, and plays blast foley.
+    /// </summary>
+    public void TriggerBlast(BlastEvent blast)
+    {
+        var gOrigin = new Vector3(blast.WorldOrigin.X, blast.WorldOrigin.Y, blast.WorldOrigin.Z);
+        Structural?.ApplyBlast(blast);
+        Props?.ApplyBlastToProps(blast);
+        FluidWater?.ApplyBlastImpulse(blast);
+        if (blast.FireSplashRadius > 0.25f)
+            ElementalFire?.IgniteAt(gOrigin, blast.FireSplashRadius, 1.25f);
+
+        float trauma = Mathf.Clamp(blast.Radius / 12.0f, 0.22f, 0.92f);
+        Camera?.AddTrauma(trauma);
+        if (blast.Radius >= 6.0f)
+            TriggerMicroHitstop(0.042f);
+
+        Audio?.PlayBlast(gOrigin, blast.Radius);
+    }
+
+    public void QuickSaveSnapshot()
+    {
+        if (Structural == null) return;
+        _quickSnapshot = Structural.ExportToBlueprint("quick_snapshot", "arena");
+        if (Props != null) _quickSnapshot.Props = Props.ExportProps();
+        try
+        {
+            Directory.CreateDirectory(UserArenasDir);
+            BlueprintIO.SaveFile(Path.Combine(UserArenasDir, "_quicksave.json"), _quickSnapshot);
+        }
+        catch (Exception ex)
+        {
+            GD.PushWarning($"QuickSave disk write skipped: {ex.Message}");
+        }
+        Audio?.PlayUiClick(1.25f);
+        StatusToastRequested?.Invoke($"Quick Snapshot Saved ({_quickSnapshot.Pieces.Count} pieces) [F5]");
+    }
+
+    public void QuickLoadSnapshot()
+    {
+        if (_quickSnapshot == null)
+        {
+            var path = Path.Combine(UserArenasDir, "_quicksave.json");
+            _quickSnapshot = BlueprintIO.LoadFile(path);
+        }
+        if (_quickSnapshot == null || Structural == null)
+        {
+            StatusToastRequested?.Invoke("No Quick Snapshot Yet (Press F5 first)");
+            return;
+        }
+
+        ElementalFire?.ExtinguishAll();
+        FluidWater?.ClearAllWater();
+        Props?.ClearProps();
+        TimeRewind?.ClearHistory();
+        Structural.StampBlueprint(_quickSnapshot, new GridPos(0, 0, 0), 0, clearFirst: true);
+        if (Props != null)
+        {
+            foreach (var p in _quickSnapshot.Props)
+                Props.SpawnProp(p.Prop, new Vector3(p.Pos[0], p.Pos[1], p.Pos[2]), p.RotDeg);
+        }
+        Audio?.PlayUiClick(0.88f);
+        StatusToastRequested?.Invoke("Quick Snapshot Restored [F9]");
+    }
+
+    public TelemetrySnapshot GetTelemetry() => new(
+        Governor.RollingFps,
+        Governor.RollingAvgFrameMs,
+        Structural?.StaticPieceCount ?? 0,
+        Structural?.ActiveShardCount ?? 0,
+        Structural?.StaticRubbleCount ?? 0,
+        FluidWater?.ActiveParticleCount ?? 0,
+        ElementalFire?.BurningNodeCount ?? 0,
+        TimeRewind?.BufferedFrameCount ?? 0,
+        Governor.ActiveTier,
+        Governor.IsThrottling
+    );
+}

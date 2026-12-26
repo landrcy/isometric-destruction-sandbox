@@ -1,0 +1,23 @@
+{
+  "id": "glass",
+  "display_name": "Architectural Glass",
+  "density": 2500,
+  "mass_multiplier": 0.4,
+  "compression_limit": 2.2,
+  "tension_shear_limit": 1.8,
+  "max_cantilever_span": 1,
+  "base_hp": 16,
+  "fracture_energy_threshold": 7.5,
+  "flammability": 0,
+  "ignition_heat": 99,
+  "burn_duration_sec": 0,
+  "char_rate": 0,
+  "soot_susceptibility": 0.3,
+  "fracture_style": "GlassShatter",
+  "albedo_hex": "#BFE5EE",
+  "roughness": 0.08,
+  "metallic": 0.05,
+  "transmission": 0.76,
+  "normal_strength": 0.1,
+  "audio_bank_id": "glass"
+}

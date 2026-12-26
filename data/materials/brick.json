@@ -1,0 +1,23 @@
+{
+  "id": "brick",
+  "display_name": "Masonry Brick",
+  "density": 1900,
+  "mass_multiplier": 2.5,
+  "compression_limit": 14,
+  "tension_shear_limit": 4.5,
+  "max_cantilever_span": 1,
+  "base_hp": 120,
+  "fracture_energy_threshold": 34,
+  "flammability": 0,
+  "ignition_heat": 99,
+  "burn_duration_sec": 0,
+  "char_rate": 0,
+  "soot_susceptibility": 0.75,
+  "fracture_style": "Masonry",
+  "albedo_hex": "#A95541",
+  "roughness": 0.88,
+  "metallic": 0,
+  "transmission": 0,
+  "normal_strength": 0.85,
+  "audio_bank_id": "brick"
+}

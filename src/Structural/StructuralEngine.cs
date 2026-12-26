@@ -1,0 +1,1122 @@
+using System;
+using System.Collections.Generic;
+using System.Text.Json;
+using DestructionSandbox.Core;
+using DestructionSandbox.Data;
+using DestructionSandbox.Render;
+using Godot;
+using NumVec3 = System.Numerics.Vector3;
+
+namespace DestructionSandbox.Structural;
+
+/// <summary>
+/// Engine 1 (Godot 4.6 + Built-in Jolt Physics): Hybrid Structural Stress Graph,
+/// Compound Unanchored RigidBody3D Islands, Window Glass Shattering, and Voronoi Fracture Pool.
+/// </summary>
+public partial class StructuralEngine : Node3D, IStructuralEngine
+{
+    private sealed class StaticPieceVisual
+    {
+        public int NodeId;
+        public GridPos Pos;
+        public int RotY;
+        public string PieceId = "wall";
+        public string MaterialId = "concrete";
+        public StaticBody3D Body = null!;
+        public MeshInstance3D MainMesh = null!;
+        public MeshInstance3D? GlassMesh;
+        public StaticBody3D? GlassBody;
+
+        public float CharAmount;
+        public float SootAmount;
+        public float Wetness;
+        public bool HasGlassPane;
+        public bool GlassIntact;
+        public float AgeSinceGlassShatterSec;
+    }
+
+    public StressGraphCore Core { get; private set; } = null!;
+    public FracturePool FracturePool { get; private set; } = null!;
+
+    private SandboxDataCatalog _catalog = null!;
+    private StructuralMeshFactory _meshFactory = null!;
+    private Node3D _staticRoot = null!;
+    private Node3D _islandsRoot = null!;
+
+    private readonly Dictionary<int, StaticPieceVisual> _staticVisuals = new(1024);
+    private readonly List<CompoundIslandBody> _activeIslands = new(32);
+    private readonly List<int> _shatteredGlassNodeIds = new(32);
+
+    // Pre-allocated event scratch lists (zero per-frame allocations)
+    private readonly List<StructuralBreakEvent> _breakScratch = new(64);
+    private readonly List<IslandDetachEvent> _detachScratch = new(16);
+    private readonly List<int> _glassShatterScratch = new(32);
+    private readonly List<int> _spawnedShardIdsScratch = new(16);
+    private readonly List<int> _nearbyIdsScratch = new(16);
+
+    private int _nextIslandBodyId = 50_000;
+    private bool _stressOverlayEnabled;
+    private bool _suppressRewindEvents;
+    private bool _wasRewinding;
+    private float _prevRewindBufferedSec;
+
+    public bool OccupancyDirty
+    {
+        get => Core?.OccupancyDirty ?? false;
+        set
+        {
+            if (Core != null) Core.OccupancyDirty = value;
+        }
+    }
+
+    public int StaticPieceCount => Core?.ActiveNodeCount ?? 0;
+    public int ActiveShardCount => FracturePool?.ActiveShardCount ?? 0;
+    public int StaticRubbleCount => FracturePool?.StaticRubbleCount ?? 0;
+
+    public override void _Ready()
+    {
+        _catalog = SandboxServices.Instance?.Catalog ?? SandboxDataCatalog.CreateDefaults();
+        Core = new StressGraphCore(_catalog, StressGraphCore.DefaultGridSizeMeters, initialCapacity: 4096);
+        _meshFactory = new StructuralMeshFactory();
+
+        _staticRoot = new Node3D { Name = "StaticArchitecture" };
+        _islandsRoot = new Node3D { Name = "CompoundIslands" };
+        AddChild(_staticRoot);
+        AddChild(_islandsRoot);
+
+        FracturePool = new FracturePool { Name = "VoronoiFracturePool" };
+        FracturePool.Initialize(_meshFactory);
+        AddChild(FracturePool);
+
+        if (SandboxServices.Instance != null)
+        {
+            SandboxServices.Instance.Structural = this;
+            var quality = SandboxServices.Instance.GetCurrentEffectiveQuality();
+            ApplyQualityPreset(quality, SandboxServices.Instance.Governor.IsThrottling);
+        }
+    }
+
+    public override void _ExitTree()
+    {
+        if (SandboxServices.Instance?.Structural == this)
+        {
+            SandboxServices.Instance.Structural = null;
+        }
+    }
+
+    public override void _PhysicsProcess(double delta)
+    {
+        if (Core == null) return;
+
+        float dt = (float)delta;
+        ITimeRewindEngine? rewind = SandboxServices.Instance?.TimeRewind;
+        bool isRewinding = rewind is { IsRewinding: true };
+        float curBuffered = rewind?.BufferedSeconds ?? 0f;
+        float rewindDelta = isRewinding
+            ? Mathf.Max(0f, _prevRewindBufferedSec - curBuffered)
+            : 0f;
+        _prevRewindBufferedSec = curBuffered;
+
+        if (isRewinding)
+        {
+            _wasRewinding = true;
+            UpdateShatteredWindowGlassRewind(rewindDelta);
+            return;
+        }
+
+        if (_wasRewinding)
+        {
+            _wasRewinding = false;
+            HandleRewindCommitted();
+        }
+
+        if (_shatteredGlassNodeIds.Count > 0)
+        {
+            for (int i = _shatteredGlassNodeIds.Count - 1; i >= 0; i--)
+            {
+                int nid = _shatteredGlassNodeIds[i];
+                if (_staticVisuals.TryGetValue(nid, out var vis) && !vis.GlassIntact)
+                {
+                    vis.AgeSinceGlassShatterSec += dt;
+                }
+                else
+                {
+                    _shatteredGlassNodeIds.RemoveAt(i);
+                }
+            }
+        }
+
+        _breakScratch.Clear();
+        _detachScratch.Clear();
+
+        Core.Step(dt, _breakScratch, _detachScratch);
+
+        if (_breakScratch.Count > 0 || _detachScratch.Count > 0)
+        {
+            ProcessBreakEvents(_breakScratch);
+            ProcessDetachEvents(_detachScratch);
+            SyncLastSolvedStressVisuals();
+        }
+    }
+
+    private void UpdateShatteredWindowGlassRewind(float rewindDelta)
+    {
+        for (int i = _shatteredGlassNodeIds.Count - 1; i >= 0; i--)
+        {
+            int nid = _shatteredGlassNodeIds[i];
+            if (!_staticVisuals.TryGetValue(nid, out var vis) || vis.GlassIntact)
+            {
+                _shatteredGlassNodeIds.RemoveAt(i);
+                continue;
+            }
+
+            vis.AgeSinceGlassShatterSec -= rewindDelta;
+            if (vis.AgeSinceGlassShatterSec < 0f)
+            {
+                vis.GlassIntact = true;
+                vis.AgeSinceGlassShatterSec = 0f;
+                Core.RestoreWindowGlass(nid);
+                if (vis.GlassMesh != null && GodotObject.IsInstanceValid(vis.GlassMesh))
+                    vis.GlassMesh.Visible = true;
+                if (vis.GlassBody != null && GodotObject.IsInstanceValid(vis.GlassBody))
+                    vis.GlassBody.CollisionLayer = StructuralLayers.StaticStructure;
+                _shatteredGlassNodeIds.RemoveAt(i);
+            }
+        }
+    }
+
+    private void HandleRewindCommitted()
+    {
+        // Clear any stale future collapse waves and re-solve restored buildings cleanly
+        _detachScratch.Clear();
+        Core.ClearPendingCollapsesAndResync(_detachScratch);
+        if (_detachScratch.Count > 0)
+        {
+            ProcessDetachEvents(_detachScratch);
+        }
+        SyncAllStressVisuals();
+        OccupancyDirty = true;
+
+        FracturePool?.OnRewindCommitted();
+
+        for (int i = _activeIslands.Count - 1; i >= 0; i--)
+        {
+            var island = _activeIslands[i];
+            if (!GodotObject.IsInstanceValid(island) || island.IsQueuedForDeletion())
+            {
+                _activeIslands.RemoveAt(i);
+                continue;
+            }
+            island.OnRewindCommitted();
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // IStructuralEngine Implementation
+    // -------------------------------------------------------------------------
+
+    public int PlacePiece(GridPos pos, int rotY, string pieceId, string materialId, bool runStressCheck = true)
+    {
+        EnsureInitialized();
+        _detachScratch.Clear();
+
+        int nodeId = Core.PlacePiece(pos, rotY, pieceId, materialId, runStressCheck, _detachScratch);
+        if (nodeId < 0) return -1;
+
+        // If the piece was placed completely unanchored with runStressCheck == true, Core detached it immediately
+        if (Core.IsValidNode(nodeId))
+        {
+            SpawnStaticPieceVisual(nodeId);
+            RecordPiecePlacedEvent(nodeId, pos);
+            SyncLastSolvedStressVisuals();
+        }
+
+        if (_detachScratch.Count > 0)
+        {
+            ProcessDetachEvents(_detachScratch);
+            SyncLastSolvedStressVisuals();
+        }
+
+        return nodeId;
+    }
+
+    public bool RemovePiece(int nodeId, bool runStressCheck = true)
+    {
+        EnsureInitialized();
+        if (!Core.TryGetNode(nodeId, out StructNode snapshot))
+            return false;
+
+        _detachScratch.Clear();
+        bool removed = Core.RemovePiece(nodeId, runStressCheck, _detachScratch);
+        if (!removed) return false;
+
+        DestroyStaticPieceVisual(nodeId);
+        RecordPieceRemovedEvent(snapshot);
+
+        if (_detachScratch.Count > 0)
+        {
+            ProcessDetachEvents(_detachScratch);
+        }
+        SyncLastSolvedStressVisuals();
+        return true;
+    }
+
+    public bool RemovePieceAt(GridPos pos, bool runStressCheck = true)
+    {
+        EnsureInitialized();
+        if (!Core.TryGetNodeAt(pos, out int nodeId)) return false;
+        return RemovePiece(nodeId, runStressCheck);
+    }
+
+    public StabilityPreviewState PreviewPlacement(GridPos pos, int rotY, string pieceId, string materialId, out float loadRatio)
+    {
+        EnsureInitialized();
+        return Core.PreviewPlacement(pos, rotY, pieceId, materialId, out loadRatio);
+    }
+
+    public bool TryGetNodeAt(GridPos pos, out int nodeId)
+    {
+        EnsureInitialized();
+        return Core.TryGetNodeAt(pos, out nodeId);
+    }
+
+    public bool TryGetNodeInfo(
+        int nodeId,
+        out GridPos pos,
+        out int rotY,
+        out string pieceId,
+        out string materialId,
+        out float loadRatio)
+    {
+        EnsureInitialized();
+        return Core.TryGetNodeInfo(nodeId, out pos, out rotY, out pieceId, out materialId, out loadRatio);
+    }
+
+    public int FindNearestNode(Vector3 worldPos, float maxDistMeters)
+    {
+        EnsureInitialized();
+        return Core.FindNearestNode(StructuralMeshFactory.ToNum(worldPos), maxDistMeters);
+    }
+
+    public float GetPieceRipThreshold(int nodeId)
+    {
+        EnsureInitialized();
+        return Core.GetRipThreshold(nodeId);
+    }
+
+    public bool RipPiece(int nodeId, Vector3 pullImpulse)
+    {
+        EnsureInitialized();
+        if (!_staticVisuals.TryGetValue(nodeId, out var vis))
+        {
+            if (!Core.IsValidNode(nodeId)) return false;
+        }
+
+        float charAmt = vis?.CharAmount ?? 0f;
+        float sootAmt = vis?.SootAmount ?? 0f;
+        float wetness = vis?.Wetness ?? 0f;
+        bool glassIntact = vis?.GlassIntact ?? false;
+
+        _detachScratch.Clear();
+        bool ripped = Core.RipPiece(
+            nodeId,
+            StructuralMeshFactory.ToNum(pullImpulse),
+            out StructuralBreakEvent breakEvt,
+            _detachScratch
+        );
+        if (!ripped) return false;
+
+        DestroyStaticPieceVisual(nodeId);
+
+        if (breakEvt.ShatterImmediately)
+        {
+            ShatterBreakEvent(breakEvt, charAmt, sootAmt, wetness, glassIntact);
+        }
+        else
+        {
+            // Spawn ripped piece as a single-piece dynamic Jolt CompoundIslandBody so God-Hand can fling it intact!
+            var singlePiece = new IslandPieceInit
+            {
+                GridPos = breakEvt.GridPos,
+                RotY = breakEvt.RotY,
+                PieceId = breakEvt.PieceId,
+                MaterialId = breakEvt.MaterialId,
+                CharAmount = charAmt,
+                SootAmount = sootAmt,
+                Wetness = wetness,
+                GlassIntact = glassIntact
+            };
+
+            SpawnCompoundIsland(System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref singlePiece, 1), pullImpulse);
+
+            var mat = _catalog.GetMaterial(breakEvt.MaterialId);
+            SandboxServices.Instance?.Audio?.PlayImpact(new ImpactAudioEvent(
+                mat.AudioBankId,
+                breakEvt.GridPos.ToWorldCenter(Core.GridSizeMeters),
+                28f,
+                IsShatter: false
+            ));
+        }
+
+        if (_detachScratch.Count > 0)
+        {
+            ProcessDetachEvents(_detachScratch);
+        }
+        SyncLastSolvedStressVisuals();
+        return true;
+    }
+
+    public void ApplyDamage(int nodeId, float damage, Vector3 impactPos, Vector3 impactImpulse)
+    {
+        EnsureInitialized();
+        if (!Core.IsValidNode(nodeId) || damage <= 0f) return;
+
+        _staticVisuals.TryGetValue(nodeId, out var vis);
+        float charAmt = vis?.CharAmount ?? 0f;
+        float sootAmt = vis?.SootAmount ?? 0f;
+        float wetness = vis?.Wetness ?? 0f;
+        bool hadGlass = vis?.GlassIntact ?? false;
+
+        _detachScratch.Clear();
+        bool broke = Core.ApplyDamage(
+            nodeId,
+            damage,
+            StructuralMeshFactory.ToNum(impactPos),
+            StructuralMeshFactory.ToNum(impactImpulse),
+            out StructuralBreakEvent breakEvt,
+            out bool glassShattered,
+            _detachScratch
+        );
+
+        if (glassShattered && !broke)
+        {
+            ShatterWindowGlassVisual(nodeId, impactImpulse);
+        }
+
+        if (broke)
+        {
+            DestroyStaticPieceVisual(nodeId);
+            ShatterBreakEvent(breakEvt, charAmt, sootAmt, wetness, hadGlass);
+        }
+        else if (damage >= 10f && Core.TryGetNode(nodeId, out var aliveNode))
+        {
+            var mat = _catalog.GetMaterial(aliveNode.MaterialId);
+            SandboxServices.Instance?.Audio?.PlayImpact(new ImpactAudioEvent(
+                mat.AudioBankId,
+                StructuralMeshFactory.ToNum(impactPos),
+                Mathf.Clamp(damage * 0.45f, 4f, 45f),
+                IsShatter: false
+            ));
+        }
+
+        if (_detachScratch.Count > 0)
+        {
+            ProcessDetachEvents(_detachScratch);
+        }
+        SyncLastSolvedStressVisuals();
+    }
+
+    public void ApplyBlast(BlastEvent blast)
+    {
+        EnsureInitialized();
+
+        _breakScratch.Clear();
+        _detachScratch.Clear();
+        _glassShatterScratch.Clear();
+
+        Core.ApplyBlast(blast, _breakScratch, _detachScratch, _glassShatterScratch);
+
+        Vector3 blastPos = StructuralMeshFactory.ToGodot(blast.WorldOrigin);
+
+        // Shatter outer-radius window glass panes whose frames survived
+        for (int i = 0; i < _glassShatterScratch.Count; i++)
+        {
+            int nid = _glassShatterScratch[i];
+            if (_staticVisuals.TryGetValue(nid, out var vis) && vis.GlassIntact)
+            {
+                Vector3 dir = (vis.Body.GlobalPosition + Vector3.Up - blastPos).Normalized();
+                ShatterWindowGlassVisual(nid, dir * Mathf.Clamp(blast.Impulse * 0.03f, 4f, 16f));
+            }
+        }
+
+        ProcessBreakEvents(_breakScratch);
+        ProcessDetachEvents(_detachScratch);
+        SyncLastSolvedStressVisuals();
+
+        // Forward blast forces to active compound islands and loose Voronoi shards
+        for (int i = _activeIslands.Count - 1; i >= 0; i--)
+        {
+            if (GodotObject.IsInstanceValid(_activeIslands[i]))
+            {
+                _activeIslands[i].ApplyBlast(blast);
+            }
+        }
+
+        FracturePool.ApplyBlastImpulse(blast);
+    }
+
+    public void ApplyFluidImpulseAt(Vector3 worldPos, Vector3 velocity, float strength)
+    {
+        EnsureInitialized();
+        if (strength <= 0.1f) return;
+
+        float glassThresh = _catalog.Tools.Water.GlassShatterImpulse;
+
+        // High-pressure Fire Hose shatters Window Wall glass panes and fragile pure-glass pieces!
+        if (strength >= glassThresh * 0.75f)
+        {
+            FindNearbyStaticNodes(worldPos, 2.35f, _nearbyIdsScratch);
+            Vector3 pushVel = velocity.LengthSquared() > 0.01f
+                ? velocity.Normalized() * Mathf.Clamp(strength * 0.28f, 3.5f, 15f)
+                : new Vector3(0f, 1.5f, 0f);
+
+            for (int i = 0; i < _nearbyIdsScratch.Count; i++)
+            {
+                int nid = _nearbyIdsScratch[i];
+                if (!Core.TryGetNode(nid, out var node)) continue;
+
+                if (node.HasGlassPane && node.GlassIntact && strength >= glassThresh)
+                {
+                    if (Core.TryShatterWindowGlass(nid))
+                    {
+                        ShatterWindowGlassVisual(nid, pushVel);
+                    }
+                }
+                else if (node.MaterialId.Equals("glass", StringComparison.OrdinalIgnoreCase) &&
+                         strength >= glassThresh * 1.15f)
+                {
+                    ApplyDamage(nid, node.Hp + 5f, worldPos, pushVel);
+                }
+            }
+        }
+
+        // Sweep active shards and compound islands with water torrents
+        FracturePool.ApplyFluidImpulseAt(worldPos, velocity, strength);
+        for (int i = _activeIslands.Count - 1; i >= 0; i--)
+        {
+            if (GodotObject.IsInstanceValid(_activeIslands[i]))
+            {
+                _activeIslands[i].ApplyFluidImpulseAt(worldPos, velocity, strength);
+            }
+        }
+    }
+
+    public void SetNodeThermalVisuals(int nodeId, float charAmount, float sootAmount, float wetness)
+    {
+        EnsureInitialized();
+        _detachScratch.Clear();
+
+        if (!Core.SetNodeThermalState(nodeId, charAmount, sootAmount, wetness, _detachScratch))
+            return;
+
+        if (_staticVisuals.TryGetValue(nodeId, out var vis))
+        {
+            vis.CharAmount = Mathf.Clamp(charAmount, 0f, 1f);
+            vis.SootAmount = Mathf.Clamp(sootAmount, 0f, 1f);
+            vis.Wetness = Mathf.Clamp(wetness, 0f, 1f);
+
+            float stressRatio = Core.TryGetNode(nodeId, out var n) ? n.LoadRatio : 0f;
+            if (GodotObject.IsInstanceValid(vis.MainMesh))
+            {
+                StructuralMeshFactory.ApplyInstanceThermalStress(
+                    vis.MainMesh, vis.CharAmount, vis.SootAmount, vis.Wetness, stressRatio);
+            }
+            if (vis.GlassMesh != null && GodotObject.IsInstanceValid(vis.GlassMesh))
+            {
+                StructuralMeshFactory.ApplyInstanceThermalStress(
+                    vis.GlassMesh, 0f, vis.SootAmount * 0.5f, vis.Wetness, 0f);
+            }
+        }
+
+        if (_detachScratch.Count > 0)
+        {
+            ProcessDetachEvents(_detachScratch);
+        }
+        SyncLastSolvedStressVisuals();
+    }
+
+    public void UpdateStressOverlay(bool enabled)
+    {
+        _stressOverlayEnabled = enabled;
+        SyncAllStressVisuals();
+    }
+
+    public void RefreshMaterialVisuals()
+    {
+        EnsureInitialized();
+
+        try
+        {
+            PbrMaterialFactory.RefreshAll(_catalog);
+        }
+        catch (Exception ex)
+        {
+            GD.PushWarning($"[StructuralEngine] PbrMaterialFactory.RefreshAll skipped: {ex.Message}");
+        }
+
+        // Re-apply shared PBR materials across all standing pieces
+        foreach (var kv in _staticVisuals)
+        {
+            var vis = kv.Value;
+            var spec = _catalog.GetMaterial(vis.MaterialId);
+            if (GodotObject.IsInstanceValid(vis.MainMesh))
+            {
+                vis.MainMesh.MaterialOverride = StructuralMeshFactory.GetSharedPbrMaterial(spec, isGlassPane: false);
+            }
+            if (vis.GlassMesh != null && GodotObject.IsInstanceValid(vis.GlassMesh))
+            {
+                vis.GlassMesh.MaterialOverride = StructuralMeshFactory.GetSharedPbrMaterial(spec, isGlassPane: true);
+            }
+        }
+
+        for (int i = 0; i < _activeIslands.Count; i++)
+        {
+            if (GodotObject.IsInstanceValid(_activeIslands[i]))
+            {
+                _activeIslands[i].RefreshMaterials(_catalog);
+            }
+        }
+
+        FracturePool.RefreshMaterials(_catalog);
+
+        // Live Material & Stress Studio edits immediately re-evaluate structural limits!
+        _detachScratch.Clear();
+        Core.RefreshFromCatalog(_detachScratch);
+        if (_detachScratch.Count > 0)
+        {
+            ProcessDetachEvents(_detachScratch);
+        }
+        SyncAllStressVisuals();
+    }
+
+    public BlueprintDocument ExportToBlueprint(string name, string type)
+    {
+        EnsureInitialized();
+        return Core.ExportToBlueprint(name, type);
+    }
+
+    public void StampBlueprint(BlueprintDocument doc, GridPos originOffset, int rotY = 0, bool clearFirst = false)
+    {
+        EnsureInitialized();
+        if (doc == null) return;
+
+        if (clearFirst)
+        {
+            ClearAll(clearRubble: true);
+        }
+
+        int normRot = ((rotY % 4) + 4) % 4;
+        bool prevSuppress = _suppressRewindEvents;
+        _suppressRewindEvents = clearFirst;
+
+        try
+        {
+            for (int i = 0; i < doc.Pieces.Count; i++)
+            {
+                var entry = doc.Pieces[i];
+                if (entry.Pos == null || entry.Pos.Length < 3) continue;
+
+                var local = new GridPos(entry.Pos[0], entry.Pos[1], entry.Pos[2]);
+                var rotated = BlueprintIO.RotateGridOffset(local, normRot);
+                var worldGrid = rotated + originOffset;
+                int finalRot = (entry.RotY + normRot) & 3;
+
+                int nid = Core.PlacePiece(worldGrid, finalRot, entry.Piece, entry.Mat, runStressCheck: false);
+                if (nid > 0)
+                {
+                    SpawnStaticPieceVisual(nid);
+                    if (!_suppressRewindEvents)
+                    {
+                        RecordPiecePlacedEvent(nid, worldGrid);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            _suppressRewindEvents = prevSuppress;
+        }
+
+        // Single clean stress solve across the whole stamped structure
+        _detachScratch.Clear();
+        Core.RunStressSolve(_detachScratch, fullSolve: true);
+        if (_detachScratch.Count > 0)
+        {
+            ProcessDetachEvents(_detachScratch);
+        }
+        SyncAllStressVisuals();
+        OccupancyDirty = true;
+    }
+
+    public void ClearAll(bool clearRubble = true)
+    {
+        EnsureInitialized();
+
+        foreach (var kv in _staticVisuals)
+        {
+            if (GodotObject.IsInstanceValid(kv.Value.Body))
+            {
+                kv.Value.Body.QueueFree();
+            }
+        }
+        _staticVisuals.Clear();
+        _shatteredGlassNodeIds.Clear();
+
+        for (int i = _activeIslands.Count - 1; i >= 0; i--)
+        {
+            if (GodotObject.IsInstanceValid(_activeIslands[i]))
+            {
+                _activeIslands[i].ForceCleanup();
+            }
+        }
+        _activeIslands.Clear();
+
+        Core.ClearAll();
+        FracturePool.ClearAll(clearRubble);
+        OccupancyDirty = true;
+    }
+
+    public void ClearTinyShards()
+    {
+        FracturePool?.ClearTinyShards();
+    }
+
+    public void ApplyQualityPreset(QualityPreset preset, bool governorThrottled)
+    {
+        FracturePool?.ApplyQualityPreset(preset, governorThrottled);
+    }
+
+    public void GetOccupancyGrid(byte[] dst, int sizeX, int sizeY, int sizeZ, Vector3 origin, float cellSize)
+    {
+        EnsureInitialized();
+        Core.GetOccupancyGrid(dst, sizeX, sizeY, sizeZ, StructuralMeshFactory.ToNum(origin), cellSize);
+    }
+
+    public IEnumerable<int> GetAllActiveNodeIds()
+    {
+        EnsureInitialized();
+        return Core.GetAllActiveNodeIds();
+    }
+
+    // -------------------------------------------------------------------------
+    // Visual Assembly & Event Processing
+    // -------------------------------------------------------------------------
+
+    private void EnsureInitialized()
+    {
+        if (Core != null) return;
+        _catalog = SandboxServices.Instance?.Catalog ?? SandboxDataCatalog.CreateDefaults();
+        Core = new StressGraphCore(_catalog, StressGraphCore.DefaultGridSizeMeters);
+        _meshFactory ??= new StructuralMeshFactory();
+    }
+
+    private void SpawnStaticPieceVisual(int nodeId)
+    {
+        if (!Core.TryGetNode(nodeId, out StructNode n)) return;
+
+        var pieceSpec = _catalog.GetPiece(n.PieceId);
+        var matSpec = _catalog.GetMaterial(n.MaterialId);
+        var tmpl = _meshFactory.GetIntactTemplate(pieceSpec);
+
+        Vector3 baseWorld = StructuralMeshFactory.ToGodot(n.Pos.ToWorldBase(Core.GridSizeMeters));
+        float yawRad = StructuralMeshFactory.RotYToRadians(n.RotY);
+
+        var body = new StaticBody3D
+        {
+            Name = $"Piece_{nodeId}_{n.PieceId}",
+            CollisionLayer = StructuralLayers.StaticStructure,
+            CollisionMask = 0,
+            Transform = new Transform3D(Basis.FromEuler(new Vector3(0f, yawRad, 0f)), baseWorld)
+        };
+        body.AddToGroup("structural_static");
+        body.SetMeta("node_id", nodeId);
+        body.SetMeta("piece_id", n.PieceId);
+        body.SetMeta("material_id", n.MaterialId);
+
+        var mainMesh = new MeshInstance3D
+        {
+            Name = "MainMesh",
+            Mesh = tmpl.MainMesh,
+            Transform = tmpl.MainTransform,
+            MaterialOverride = StructuralMeshFactory.GetSharedPbrMaterial(matSpec, isGlassPane: false),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.On
+        };
+        body.AddChild(mainMesh);
+        StructuralMeshFactory.ApplyInstanceThermalStress(mainMesh, n.CharAmount, n.SootAmount, n.Wetness, n.LoadRatio);
+
+        var mainShape = new CollisionShape3D
+        {
+            Name = "MainShape",
+            Shape = tmpl.CollisionShape,
+            Transform = tmpl.ShapeTransform
+        };
+        body.AddChild(mainShape);
+
+        MeshInstance3D? glassMesh = null;
+        StaticBody3D? glassBody = null;
+
+        if (n.HasGlassPane && n.GlassIntact && tmpl.GlassPaneMesh != null)
+        {
+            glassMesh = new MeshInstance3D
+            {
+                Name = "GlassPane",
+                Mesh = tmpl.GlassPaneMesh,
+                Transform = tmpl.GlassTransform,
+                MaterialOverride = StructuralMeshFactory.GetSharedPbrMaterial(matSpec, isGlassPane: true),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            };
+            body.AddChild(glassMesh);
+            StructuralMeshFactory.ApplyInstanceThermalStress(glassMesh, 0f, n.SootAmount * 0.5f, n.Wetness, 0f);
+
+            if (tmpl.GlassCollisionShape != null)
+            {
+                glassBody = new StaticBody3D
+                {
+                    Name = "GlassPaneBody",
+                    CollisionLayer = StructuralLayers.StaticStructure,
+                    CollisionMask = 0
+                };
+                glassBody.AddToGroup("structural_glass_pane");
+                glassBody.SetMeta("node_id", nodeId);
+                glassBody.SetMeta("is_glass_pane", true);
+
+                var glassShape = new CollisionShape3D
+                {
+                    Name = "GlassShape",
+                    Shape = tmpl.GlassCollisionShape,
+                    Transform = tmpl.GlassShapeTransform
+                };
+                glassBody.AddChild(glassShape);
+                body.AddChild(glassBody);
+            }
+        }
+
+        _staticRoot.AddChild(body);
+        body.ResetPhysicsInterpolation();
+
+        _staticVisuals[nodeId] = new StaticPieceVisual
+        {
+            NodeId = nodeId,
+            Pos = n.Pos,
+            RotY = n.RotY,
+            PieceId = n.PieceId,
+            MaterialId = n.MaterialId,
+            Body = body,
+            MainMesh = mainMesh,
+            GlassMesh = glassMesh,
+            GlassBody = glassBody,
+            CharAmount = n.CharAmount,
+            SootAmount = n.SootAmount,
+            Wetness = n.Wetness,
+            HasGlassPane = n.HasGlassPane,
+            GlassIntact = n.GlassIntact
+        };
+    }
+
+    private StaticPieceVisual? DestroyStaticPieceVisual(int nodeId)
+    {
+        if (!_staticVisuals.Remove(nodeId, out var vis))
+            return null;
+
+        if (GodotObject.IsInstanceValid(vis.Body))
+        {
+            vis.Body.QueueFree();
+        }
+        return vis;
+    }
+
+    private void ShatterWindowGlassVisual(int nodeId, Vector3 impactImpulse)
+    {
+        if (!_staticVisuals.TryGetValue(nodeId, out var vis) || !vis.GlassIntact)
+            return;
+
+        vis.GlassIntact = false;
+        vis.AgeSinceGlassShatterSec = 0f;
+        _shatteredGlassNodeIds.Add(nodeId);
+
+        Transform3D worldXform = GodotObject.IsInstanceValid(vis.Body)
+            ? vis.Body.GlobalTransform
+            : new Transform3D(
+                Basis.FromEuler(new Vector3(0f, StructuralMeshFactory.RotYToRadians(vis.RotY), 0f)),
+                StructuralMeshFactory.ToGodot(vis.Pos.ToWorldBase(Core.GridSizeMeters)));
+
+        if (vis.GlassMesh != null && GodotObject.IsInstanceValid(vis.GlassMesh))
+        {
+            vis.GlassMesh.Visible = false;
+        }
+        if (vis.GlassBody != null && GodotObject.IsInstanceValid(vis.GlassBody))
+        {
+            vis.GlassBody.CollisionLayer = 0;
+        }
+
+        FracturePool.SpawnGlassPaneFracture(_catalog.GetMaterial("glass"), worldXform, impactImpulse);
+
+        SandboxServices.Instance?.Audio?.PlayImpact(new ImpactAudioEvent(
+            "glass",
+            vis.Pos.ToWorldCenter(Core.GridSizeMeters),
+            Mathf.Max(14f, impactImpulse.Length() * 3.0f),
+            IsShatter: true
+        ));
+    }
+
+    private void ProcessBreakEvents(List<StructuralBreakEvent> breaks)
+    {
+        for (int i = 0; i < breaks.Count; i++)
+        {
+            var evt = breaks[i];
+            var vis = DestroyStaticPieceVisual(evt.NodeId);
+            float charAmt = vis?.CharAmount ?? 0f;
+            float sootAmt = vis?.SootAmount ?? 0f;
+            float wetness = vis?.Wetness ?? 0f;
+            bool glassIntact = vis?.GlassIntact ?? false;
+
+            ShatterBreakEvent(evt, charAmt, sootAmt, wetness, glassIntact);
+        }
+    }
+
+    private void ShatterBreakEvent(
+        StructuralBreakEvent evt,
+        float charAmount,
+        float sootAmount,
+        float wetness,
+        bool glassIntact)
+    {
+        var pieceSpec = _catalog.GetPiece(evt.PieceId);
+        var matSpec = _catalog.GetMaterial(evt.MaterialId);
+
+        Vector3 baseWorld = StructuralMeshFactory.ToGodot(evt.GridPos.ToWorldBase(Core.GridSizeMeters));
+        Basis rotBasis = Basis.FromEuler(new Vector3(0f, StructuralMeshFactory.RotYToRadians(evt.RotY), 0f));
+        Transform3D pieceXform = new(rotBasis, baseWorld);
+        Vector3 breakImp = StructuralMeshFactory.ToGodot(evt.BreakImpulse);
+
+        _spawnedShardIdsScratch.Clear();
+        FracturePool.SpawnPieceFracture(
+            pieceSpec,
+            matSpec,
+            pieceXform,
+            Vector3.Zero,
+            Vector3.Zero,
+            breakImp,
+            charAmount,
+            sootAmount,
+            wetness,
+            _spawnedShardIdsScratch
+        );
+
+        if (pieceSpec.HasGlassPane && glassIntact)
+        {
+            FracturePool.SpawnGlassPaneFracture(
+                _catalog.GetMaterial("glass"),
+                pieceXform,
+                breakImp * 1.2f,
+                _spawnedShardIdsScratch
+            );
+        }
+
+        RecordPieceFracturedEvent(evt, _spawnedShardIdsScratch);
+
+        float energy = Mathf.Clamp(matSpec.FractureEnergyThreshold * 0.75f + breakImp.Length() * 3.5f, 16f, 140f);
+        SandboxServices.Instance?.Audio?.PlayImpact(new ImpactAudioEvent(
+            matSpec.AudioBankId,
+            evt.GridPos.ToWorldCenter(Core.GridSizeMeters),
+            energy,
+            IsShatter: true
+        ));
+    }
+
+    private void ProcessDetachEvents(List<IslandDetachEvent> detaches)
+    {
+        for (int i = 0; i < detaches.Count; i++)
+        {
+            var evt = detaches[i];
+            int count = evt.NodeIds.Length;
+            if (count == 0) continue;
+
+            var initArr = new IslandPieceInit[count];
+            for (int k = 0; k < count; k++)
+            {
+                int nid = evt.NodeIds[k];
+                var vis = DestroyStaticPieceVisual(nid);
+                var pieceSpec = _catalog.GetPiece(evt.PieceIds[k]);
+
+                initArr[k] = new IslandPieceInit
+                {
+                    GridPos = evt.Positions[k],
+                    RotY = evt.Rotations[k],
+                    PieceId = evt.PieceIds[k],
+                    MaterialId = evt.MaterialIds[k],
+                    CharAmount = vis?.CharAmount ?? 0f,
+                    SootAmount = vis?.SootAmount ?? 0f,
+                    Wetness = vis?.Wetness ?? 0f,
+                    GlassIntact = vis != null ? vis.GlassIntact : pieceSpec.HasGlassPane
+                };
+            }
+
+            SpawnCompoundIsland(initArr, StructuralMeshFactory.ToGodot(evt.InitialImpulse));
+        }
+    }
+
+    private void SpawnCompoundIsland(ReadOnlySpan<IslandPieceInit> pieces, Vector3 initialImpulse)
+    {
+        if (pieces.Length == 0) return;
+
+        int islandId = _nextIslandBodyId++;
+        var island = new CompoundIslandBody();
+        _islandsRoot.AddChild(island);
+        island.Initialize(
+            islandId,
+            pieces,
+            initialImpulse,
+            Core.GridSizeMeters,
+            _catalog,
+            _meshFactory,
+            FracturePool
+        );
+        island.IslandDisposed += OnIslandDisposed;
+        _activeIslands.Add(island);
+
+        RecordIslandDetachedEvent(islandId, pieces);
+    }
+
+    private void OnIslandDisposed(CompoundIslandBody island)
+    {
+        island.IslandDisposed -= OnIslandDisposed;
+        _activeIslands.Remove(island);
+    }
+
+    private void SyncLastSolvedStressVisuals()
+    {
+        var solved = Core.LastSolvedNodeIds;
+        for (int i = 0; i < solved.Length; i++)
+        {
+            int nid = solved[i];
+            if (_staticVisuals.TryGetValue(nid, out var vis) &&
+                Core.TryGetNode(nid, out var node) &&
+                GodotObject.IsInstanceValid(vis.MainMesh))
+            {
+                vis.MainMesh.SetInstanceShaderParameter("u_stress_ratio", Mathf.Clamp(node.LoadRatio, 0f, 1.5f));
+            }
+        }
+    }
+
+    private void SyncAllStressVisuals()
+    {
+        foreach (var kv in _staticVisuals)
+        {
+            var vis = kv.Value;
+            if (!GodotObject.IsInstanceValid(vis.MainMesh)) continue;
+            float ratio = Core.TryGetNode(kv.Key, out var n) ? n.LoadRatio : 0f;
+            vis.MainMesh.SetInstanceShaderParameter("u_stress_ratio", Mathf.Clamp(ratio, 0f, 1.5f));
+        }
+    }
+
+    private void FindNearbyStaticNodes(Vector3 worldPos, float maxRadius, List<int> dst)
+    {
+        dst.Clear();
+        float rSq = maxRadius * maxRadius;
+        GridPos center = GridPos.FromWorld(StructuralMeshFactory.ToNum(worldPos), Core.GridSizeMeters);
+        int cellRad = Math.Max(1, (int)MathF.Ceiling(maxRadius / Core.GridSizeMeters));
+
+        for (int dy = -cellRad; dy <= cellRad; dy++)
+        {
+            int y = center.Y + dy;
+            if (y < 0) continue;
+            for (int dz = -cellRad; dz <= cellRad; dz++)
+            {
+                for (int dx = -cellRad; dx <= cellRad; dx++)
+                {
+                    var gp = new GridPos(center.X + dx, y, center.Z + dz);
+                    if (Core.TryGetNodeAt(gp, out int nid))
+                    {
+                        Vector3 pCenter = StructuralMeshFactory.ToGodot(gp.ToWorldCenter(Core.GridSizeMeters));
+                        if (pCenter.DistanceSquaredTo(worldPos) <= rSq)
+                        {
+                            dst.Add(nid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // TimeRewind Discrete Event Recording (Matches TimeRewindEngine JSON Schema)
+    // -------------------------------------------------------------------------
+
+    private void RecordPiecePlacedEvent(int nodeId, GridPos pos)
+    {
+        if (_suppressRewindEvents) return;
+        var rewind = SandboxServices.Instance?.TimeRewind;
+        if (rewind == null || rewind.IsRewinding) return;
+
+        string json = $"{{\"pos\":[{pos.X},{pos.Y},{pos.Z}]}}";
+        rewind.RecordDiscreteEvent(RewindEventKind.PiecePlaced, nodeId, json);
+    }
+
+    private void RecordPieceRemovedEvent(in StructNode n)
+    {
+        if (_suppressRewindEvents) return;
+        var rewind = SandboxServices.Instance?.TimeRewind;
+        if (rewind == null || rewind.IsRewinding) return;
+
+        string json = JsonSerializer.Serialize(new
+        {
+            pos = new[] { n.Pos.X, n.Pos.Y, n.Pos.Z },
+            rot_y = n.RotY,
+            piece_id = n.PieceId,
+            material_id = n.MaterialId
+        });
+        rewind.RecordDiscreteEvent(RewindEventKind.PieceRemoved, n.Id, json);
+    }
+
+    private void RecordPieceFracturedEvent(in StructuralBreakEvent evt, List<int> shardBodyIds)
+    {
+        if (_suppressRewindEvents) return;
+        var rewind = SandboxServices.Instance?.TimeRewind;
+        if (rewind == null || rewind.IsRewinding) return;
+
+        string json = JsonSerializer.Serialize(new
+        {
+            node_id = evt.NodeId,
+            x = evt.GridPos.X,
+            y = evt.GridPos.Y,
+            z = evt.GridPos.Z,
+            pos = new[] { evt.GridPos.X, evt.GridPos.Y, evt.GridPos.Z },
+            rot_y = evt.RotY,
+            piece_id = evt.PieceId,
+            material_id = evt.MaterialId,
+            shard_body_ids = shardBodyIds
+        });
+        rewind.RecordDiscreteEvent(RewindEventKind.PieceFractured, evt.NodeId, json);
+    }
+
+    private void RecordIslandDetachedEvent(int islandBodyId, ReadOnlySpan<IslandPieceInit> pieces)
+    {
+        if (_suppressRewindEvents) return;
+        var rewind = SandboxServices.Instance?.TimeRewind;
+        if (rewind == null || rewind.IsRewinding) return;
+
+        var pieceList = new object[pieces.Length];
+        for (int i = 0; i < pieces.Length; i++)
+        {
+            var p = pieces[i];
+            pieceList[i] = new
+            {
+                x = p.GridPos.X,
+                y = p.GridPos.Y,
+                z = p.GridPos.Z,
+                pos = new[] { p.GridPos.X, p.GridPos.Y, p.GridPos.Z },
+                rot_y = p.RotY,
+                piece_id = p.PieceId,
+                material_id = p.MaterialId
+            };
+        }
+
+        string json = JsonSerializer.Serialize(new
+        {
+            body_id = islandBodyId,
+            pieces = pieceList
+        });
+        rewind.RecordDiscreteEvent(RewindEventKind.IslandDetached, islandBodyId, json);
+    }
+}

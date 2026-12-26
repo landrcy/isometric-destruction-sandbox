@@ -1,0 +1,1929 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using DestructionSandbox.Core;
+using DestructionSandbox.Data;
+using Godot;
+
+namespace DestructionSandbox.UI;
+
+/// <summary>
+/// Ultra-minimal Houdini / ABRISS architectural HUD exposing ONLY the 4 locked controls:
+///   1. Bottom-Center Floating Glass Dock (Build / Prebuilts / Props / Tools)
+///   2. Top-Right Interactive Wind Compass Dial + Calm / Breeze / Gale pills
+///   3. Bottom-Right Slow-Mo Pill (0.25x/1.0x) + F1 Customizer + ? Hotkeys + Utilities Popover
+///   4. Top-Center Dynamic Reverse-Progress Rewind Bar (Hold Ctrl+Z) & Auto-Fading Toasts
+/// Also routes silent power hotkeys (V, H, F1, F5, F9, Space, G, Hold Ctrl+Z).
+/// </summary>
+public partial class MinimalSandboxHud : CanvasLayer
+{
+    private const float DrawerShiftWidth = 406f;
+    private const float EdgeMargin = 16f;
+    private const float MaxRewindSeconds = 15.0f;
+
+    private static readonly (string Id, string ShortLabel)[] OrderedPieces =
+    [
+        ("wall", "Wall"),
+        ("window_wall", "Window"),
+        ("pillar", "Pillar"),
+        ("floor_slab", "Floor"),
+        ("beam", "Beam"),
+        ("sloped_roof", "Roof"),
+        ("stairs", "Stairs"),
+        ("support_brace", "Brace")
+    ];
+
+    private Control _root = null!;
+
+    // 1. Bottom-Center Dock
+    private VBoxContainer _bottomCenterAnchor = null!;
+    private PanelContainer _dockPanel = null!;
+    private readonly Dictionary<SandboxMode, Button> _modeButtons = new();
+    private Control _buildRow = null!;
+    private Control _prebuiltsRow = null!;
+    private Control _propsRow = null!;
+    private Control _toolsRow = null!;
+
+    private readonly Dictionary<string, Button> _pieceButtons = new(StringComparer.OrdinalIgnoreCase);
+    private HBoxContainer _materialSwatchContainer = null!;
+    private readonly Dictionary<string, Button> _materialButtons = new(StringComparer.OrdinalIgnoreCase);
+    private Button _rotateButton = null!;
+    private Button _sliceLabelButton = null!;
+
+    private HBoxContainer _blueprintListContainer = null!;
+    private readonly Dictionary<string, Button> _blueprintButtons = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _blueprintPaths = new(StringComparer.OrdinalIgnoreCase);
+    private PanelContainer _saveBpPopover = null!;
+    private LineEdit _saveBpNameInput = null!;
+    private PanelContainer _arenaPopover = null!;
+    private LineEdit _saveArenaNameInput = null!;
+    private VBoxContainer _arenaListContainer = null!;
+
+    private HBoxContainer _propsContainer = null!;
+    private readonly Dictionary<string, Button> _propButtons = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly Dictionary<ToolKind, Button> _toolButtons = new();
+    private Button _detonateInlineBtn = null!;
+    private Button _detonateHeaderBtn = null!;
+    private HBoxContainer _waterModeGroup = null!;
+    private Button _waterHoseBtn = null!;
+    private Button _waterFloodBtn = null!;
+
+    // 2. Top-Right Wind Dial
+    private PanelContainer _windCard = null!;
+    private WindCompassDial _windDial = null!;
+    private Label _windReadoutLabel = null!;
+    private Button _windCalmBtn = null!;
+    private Button _windBreezeBtn = null!;
+    private Button _windGaleBtn = null!;
+
+    // 3. Bottom-Right Slow-Mo Pill & Popovers
+    private VBoxContainer _bottomRightAnchor = null!;
+    private PanelContainer _bottomRightPillPanel = null!;
+    private Button _slowMoBtn = null!;
+    private Button _customizerBtn = null!;
+    private Button _helpBtn = null!;
+    private Button _utilityBtn = null!;
+    private PanelContainer _helpPopover = null!;
+    private PanelContainer _utilityPopover = null!;
+
+    // 4. Top-Center Rewind Bar & Status Toast
+    private VBoxContainer _topCenterAnchor = null!;
+    private PanelContainer _rewindBarPanel = null!;
+    private Label _rewindTimeLabel = null!;
+    private ProgressBar _rewindProgressBar = null!;
+    private PanelContainer _toastPanel = null!;
+    private Label _toastLabel = null!;
+    private float _toastTimer;
+    private float _toastDuration;
+    private bool _toastActive;
+
+    // Runtime sync & ToolController loose binding
+    private bool _rewindKeyHeld;
+    private float _drawerShiftT;
+    private float _startupElapsedSec;
+    private Vector2 _lastViewportSize = Vector2.Zero;
+    private bool _layoutDeferredQueued;
+    private int _lastBuildRot = -1;
+    private int _lastSliceLayer = int.MinValue;
+    private string _lastMaterialId = "";
+    private string _lastPieceId = "";
+    private WaterMode _lastWaterMode = WaterMode.FireHose;
+    private int _lastArmedC4Count = -1;
+    private float _c4PollAccum;
+
+    private Node? _toolControllerNode;
+    private PropertyInfo? _armedC4Prop;
+    private MethodInfo? _detonateMethod;
+    private MethodInfo? _clearToolStateMethod;
+
+    private SandboxServices? Services => SandboxServices.Instance;
+
+    public override void _Ready()
+    {
+        Layer = 10;
+        ProcessMode = ProcessModeEnum.Always;
+
+        BuildHudTree();
+
+        var svc = Services;
+        if (svc != null)
+        {
+            svc.ModeChanged += OnModeChanged;
+            svc.ToolChanged += OnToolChanged;
+            svc.SlowMoChanged += OnSlowMoChanged;
+            svc.HudVisibilityChanged += OnHudVisibilityChanged;
+            svc.CustomizerVisibilityChanged += OnCustomizerVisibilityChanged;
+            svc.CatalogChanged += OnCatalogChanged;
+            svc.StatusToastRequested += OnStatusToastRequested;
+
+            _root.Visible = svc.HudVisible;
+            _drawerShiftT = svc.CustomizerOpen ? 1f : 0f;
+        }
+
+        var vp = GetViewport();
+        if (vp != null)
+            vp.SizeChanged += ApplyResponsiveLayout;
+
+        RebuildMaterialSwatches();
+        RebuildBlueprintButtons();
+        RebuildPropButtons();
+        SyncAllHudState();
+        ApplyResponsiveLayout();
+        QueueResponsiveLayout();
+    }
+
+    public override void _ExitTree()
+    {
+        if (_rewindKeyHeld)
+        {
+            _rewindKeyHeld = false;
+            Services?.TimeRewind?.SetRewindHeld(false);
+        }
+
+        var vp = GetViewport();
+        if (vp != null)
+            vp.SizeChanged -= ApplyResponsiveLayout;
+
+        var svc = Services;
+        if (svc != null)
+        {
+            svc.ModeChanged -= OnModeChanged;
+            svc.ToolChanged -= OnToolChanged;
+            svc.SlowMoChanged -= OnSlowMoChanged;
+            svc.HudVisibilityChanged -= OnHudVisibilityChanged;
+            svc.CustomizerVisibilityChanged -= OnCustomizerVisibilityChanged;
+            svc.CatalogChanged -= OnCatalogChanged;
+            svc.StatusToastRequested -= OnStatusToastRequested;
+        }
+    }
+
+    public override void _Process(double delta)
+    {
+        float dt = (float)delta;
+        float unscaledDt = Engine.TimeScale > 0.01 ? dt / (float)Engine.TimeScale : dt;
+        unscaledDt = Mathf.Clamp(unscaledDt, 0.001f, 0.05f);
+        _startupElapsedSec += unscaledDt;
+
+        var svc = Services;
+        if (svc == null) return;
+
+        // Guard against stuck Ctrl+Z rewind if window loses focus or modifier releases first
+        if (_rewindKeyHeld && (!Input.IsKeyPressed(Key.Z) || !(Input.IsKeyPressed(Key.Ctrl) || Input.IsKeyPressed(Key.Meta))))
+        {
+            _rewindKeyHeld = false;
+            svc.TimeRewind?.SetRewindHeld(false);
+        }
+
+        // Smoothly re-center dock & shift right-side controls when F1 customizer drawer opens or viewport resizes
+        float targetShift = svc.CustomizerOpen ? 1f : 0f;
+        bool layoutDirty = false;
+        if (Mathf.Abs(_drawerShiftT - targetShift) > 0.0005f)
+        {
+            _drawerShiftT = Mathf.MoveToward(_drawerShiftT, targetShift, unscaledDt * 8.5f);
+            layoutDirty = true;
+        }
+
+        Vector2 vpSize = GetViewport()?.GetVisibleRect().Size ?? Vector2.Zero;
+        if (vpSize != _lastViewportSize)
+        {
+            _lastViewportSize = vpSize;
+            layoutDirty = true;
+        }
+
+        if (layoutDirty)
+            ApplyResponsiveLayout();
+
+        // Dynamic Rewind Bar (visible ONLY while actively rewinding)
+        bool rewinding = _rewindKeyHeld || (svc.TimeRewind?.IsRewinding ?? false);
+        if (_rewindBarPanel.Visible != rewinding)
+        {
+            _rewindBarPanel.Visible = rewinding;
+            QueueResponsiveLayout();
+        }
+        if (rewinding)
+        {
+            float secs = Math.Clamp(svc.TimeRewind?.BufferedSeconds ?? 0f, 0f, MaxRewindSeconds);
+            _rewindProgressBar.Value = secs;
+            _rewindTimeLabel.Text = $"{secs.ToString("0.0", CultureInfo.InvariantCulture)}s / {MaxRewindSeconds.ToString("0.0", CultureInfo.InvariantCulture)}s";
+        }
+
+        // Auto-fading status toast
+        UpdateToast(unscaledDt);
+
+        // Keep lightweight HUD readouts synced with keyboard actions (R, 1..5, PgUp/Dn, RMB water)
+        if (_lastBuildRot != svc.BuildRotY)
+        {
+            _lastBuildRot = svc.BuildRotY;
+            int deg = (((_lastBuildRot % 4) + 4) % 4) * 90;
+            _rotateButton.Text = $"R {deg}°";
+        }
+
+        int slice = svc.Camera?.ActiveSliceLayer ?? 999;
+        if (_lastSliceLayer != slice)
+        {
+            _lastSliceLayer = slice;
+            _sliceLabelButton.Text = slice >= 900 ? "Y: All" : $"Y: L{slice}";
+        }
+
+        if (!string.Equals(_lastMaterialId, svc.SelectedMaterialId, StringComparison.OrdinalIgnoreCase))
+        {
+            _lastMaterialId = svc.SelectedMaterialId;
+            UpdateMaterialSelectionVisuals();
+        }
+
+        if (!string.Equals(_lastPieceId, svc.SelectedPieceId, StringComparison.OrdinalIgnoreCase))
+        {
+            _lastPieceId = svc.SelectedPieceId;
+            UpdatePieceSelectionVisuals();
+        }
+
+        var wMode = svc.Catalog.Tools.Water.Mode;
+        if (_lastWaterMode != wMode)
+        {
+            _lastWaterMode = wMode;
+            UpdateWaterModeVisuals();
+        }
+
+        // Poll C4 armed count at 10Hz via cached ToolController binding
+        _c4PollAccum += unscaledDt;
+        if (_c4PollAccum >= 0.10f)
+        {
+            _c4PollAccum = 0f;
+            int armed = QueryArmedC4Count();
+            if (armed != _lastArmedC4Count)
+            {
+                _lastArmedC4Count = armed;
+                UpdateArmedC4Badges(armed);
+            }
+        }
+    }
+
+    public override void _UnhandledInput(InputEvent @event)
+    {
+        if (@event is not InputEventKey keyEvt) return;
+
+        var svc = Services;
+        if (svc == null) return;
+
+        var focusOwner = GetViewport()?.GuiGetFocusOwner();
+        bool typingInTextField = focusOwner is LineEdit or TextEdit;
+
+        if (typingInTextField)
+        {
+            if (keyEvt.Pressed && !keyEvt.Echo && keyEvt.Keycode == Key.Escape)
+            {
+                focusOwner?.ReleaseFocus();
+                GetViewport()?.SetInputAsHandled();
+            }
+            return;
+        }
+
+        // Hold Ctrl+Z -> continuous 15s time rewind
+        if (keyEvt.Keycode == Key.Z && (keyEvt.CtrlPressed || keyEvt.MetaPressed))
+        {
+            if (keyEvt.Pressed && !keyEvt.Echo)
+            {
+                _rewindKeyHeld = true;
+                svc.TimeRewind?.SetRewindHeld(true);
+                GetViewport()?.SetInputAsHandled();
+            }
+            else if (!keyEvt.Pressed && _rewindKeyHeld)
+            {
+                _rewindKeyHeld = false;
+                svc.TimeRewind?.SetRewindHeld(false);
+                GetViewport()?.SetInputAsHandled();
+            }
+            return;
+        }
+
+        if (!keyEvt.Pressed && _rewindKeyHeld && (keyEvt.Keycode == Key.Z || keyEvt.Keycode == Key.Ctrl || keyEvt.Keycode == Key.Meta))
+        {
+            _rewindKeyHeld = false;
+            svc.TimeRewind?.SetRewindHeld(false);
+            return;
+        }
+
+        if (!keyEvt.Pressed || keyEvt.Echo) return;
+
+        bool noMods = !keyEvt.CtrlPressed && !keyEvt.AltPressed && !keyEvt.MetaPressed;
+
+        if (keyEvt.Keycode == Key.Escape && CloseAllPopovers())
+        {
+            GetViewport()?.SetInputAsHandled();
+            return;
+        }
+
+        if (keyEvt.IsActionPressed("toggle_customizer") || keyEvt.Keycode == Key.F1)
+        {
+            svc.ToggleCustomizer();
+            GetViewport()?.SetInputAsHandled();
+            return;
+        }
+
+        if (keyEvt.IsActionPressed("quick_save") || keyEvt.Keycode == Key.F5)
+        {
+            svc.QuickSaveSnapshot();
+            GetViewport()?.SetInputAsHandled();
+            return;
+        }
+
+        if (keyEvt.IsActionPressed("quick_load") || keyEvt.Keycode == Key.F9)
+        {
+            svc.QuickLoadSnapshot();
+            GetViewport()?.SetInputAsHandled();
+            return;
+        }
+
+        if (!noMods) return;
+
+        if (keyEvt.IsActionPressed("toggle_stress") || keyEvt.Keycode == Key.V)
+        {
+            svc.ToggleStressOverlay();
+            GetViewport()?.SetInputAsHandled();
+            return;
+        }
+
+        if (keyEvt.IsActionPressed("toggle_hud") || keyEvt.Keycode == Key.H)
+        {
+            svc.ToggleHudVisible();
+            GetViewport()?.SetInputAsHandled();
+            return;
+        }
+
+        if (keyEvt.IsActionPressed("toggle_slowmo") || keyEvt.Keycode == Key.Space)
+        {
+            svc.ToggleSlowMo();
+            GetViewport()?.SetInputAsHandled();
+            return;
+        }
+
+        if (keyEvt.IsActionPressed("detonate_c4") || keyEvt.Keycode == Key.G)
+        {
+            TriggerDetonateC4();
+            GetViewport()?.SetInputAsHandled();
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Procedural HUD Construction (4 Locked Architectural Controls)
+    // ------------------------------------------------------------------------
+    private void BuildHudTree()
+    {
+        _root = new Control
+        {
+            Name = "MinimalHudRoot",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Theme = UiThemeFactory.GetOrCreateStudioTheme()
+        };
+        _root.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        AddChild(_root);
+
+        BuildTopCenterIndicators();
+        BuildTopRightWindDial();
+        BuildBottomCenterDock();
+        BuildBottomRightSlowMoControls();
+    }
+
+    // --- 4. Top-Center Dynamic Rewind Bar & Auto-Fading Toasts ---
+    private void BuildTopCenterIndicators()
+    {
+        _topCenterAnchor = new VBoxContainer
+        {
+            Name = "TopCenterIndicators",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            AnchorLeft = 0f,
+            AnchorRight = 0f,
+            AnchorTop = 0f,
+            AnchorBottom = 0f,
+            GrowHorizontal = Control.GrowDirection.Both,
+            GrowVertical = Control.GrowDirection.End,
+            OffsetTop = EdgeMargin,
+            OffsetBottom = EdgeMargin,
+            OffsetLeft = 0f,
+            OffsetRight = 0f,
+            Alignment = BoxContainer.AlignmentMode.Begin
+        };
+        _topCenterAnchor.AddThemeConstantOverride("separation", 8);
+        _root.AddChild(_topCenterAnchor);
+
+        // Reverse-Progress Rewind Bar (hidden unless holding Ctrl+Z)
+        _rewindBarPanel = new PanelContainer
+        {
+            Name = "RewindBar",
+            Visible = false,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            CustomMinimumSize = new Vector2(304f, 0f),
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter
+        };
+        var rewStyle = UiThemeFactory.CreateGlassPanelStyle(UiThemeFactory.GlassDarkElevated, 10, 14, 8, withShadow: true);
+        rewStyle.BorderColor = new Color(UiThemeFactory.AccentAmber.R, UiThemeFactory.AccentAmber.G, UiThemeFactory.AccentAmber.B, 0.55f);
+        _rewindBarPanel.AddThemeStyleboxOverride("panel", rewStyle);
+
+        var rewBox = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        rewBox.AddThemeConstantOverride("separation", 5);
+
+        var rewHdr = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        var rewTitle = new Label
+        {
+            Text = "«  REWINDING  [Ctrl+Z]",
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        rewTitle.AddThemeFontSizeOverride("font_size", 11);
+        rewTitle.AddThemeColorOverride("font_color", UiThemeFactory.AccentAmber);
+
+        _rewindTimeLabel = new Label
+        {
+            Text = "15.0s / 15.0s",
+            HorizontalAlignment = HorizontalAlignment.Right,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _rewindTimeLabel.AddThemeFontSizeOverride("font_size", 11);
+        _rewindTimeLabel.AddThemeColorOverride("font_color", UiThemeFactory.InkLight);
+
+        rewHdr.AddChild(rewTitle);
+        rewHdr.AddChild(_rewindTimeLabel);
+        rewBox.AddChild(rewHdr);
+
+        _rewindProgressBar = new ProgressBar
+        {
+            MinValue = 0.0,
+            MaxValue = MaxRewindSeconds,
+            Value = MaxRewindSeconds,
+            ShowPercentage = false,
+            CustomMinimumSize = new Vector2(0f, 5f),
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        rewBox.AddChild(_rewindProgressBar);
+        _rewindBarPanel.AddChild(rewBox);
+        _topCenterAnchor.AddChild(_rewindBarPanel);
+
+        // Auto-Fading Status Toast Pill
+        _toastPanel = new PanelContainer
+        {
+            Name = "StatusToast",
+            Visible = false,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter
+        };
+        var toastStyle = UiThemeFactory.CreateGlassPanelStyle(UiThemeFactory.GlassLight, 16, 16, 6, withShadow: true);
+        toastStyle.BorderColor = UiThemeFactory.BorderDarkHairline;
+        toastStyle.ShadowSize = 10;
+        _toastPanel.AddThemeStyleboxOverride("panel", toastStyle);
+
+        _toastLabel = new Label
+        {
+            Text = "",
+            HorizontalAlignment = HorizontalAlignment.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _toastLabel.AddThemeFontSizeOverride("font_size", 12);
+        _toastLabel.AddThemeColorOverride("font_color", UiThemeFactory.InkDark);
+        _toastPanel.AddChild(_toastLabel);
+        _topCenterAnchor.AddChild(_toastPanel);
+    }
+
+    // --- 2. Top-Right Compact Wind Dial ---
+    private void BuildTopRightWindDial()
+    {
+        _windCard = new PanelContainer
+        {
+            Name = "WindDialCard",
+            MouseFilter = Control.MouseFilterEnum.Stop,
+            AnchorLeft = 1f,
+            AnchorRight = 1f,
+            AnchorTop = 0f,
+            AnchorBottom = 0f,
+            GrowHorizontal = Control.GrowDirection.Begin,
+            GrowVertical = Control.GrowDirection.End,
+            OffsetTop = EdgeMargin,
+            OffsetBottom = EdgeMargin
+        };
+        var cardStyle = UiThemeFactory.CreateGlassPanelStyle(UiThemeFactory.GlassDark, 12, 10, 8, withShadow: true);
+        _windCard.AddThemeStyleboxOverride("panel", cardStyle);
+        _root.AddChild(_windCard);
+
+        var vbox = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Pass };
+        vbox.AddThemeConstantOverride("separation", 5);
+        _windCard.AddChild(vbox);
+
+        var hdrRow = new HBoxContainer();
+        var title = new Label { Text = "WIND", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        title.AddThemeFontSizeOverride("font_size", 10);
+        title.AddThemeColorOverride("font_color", UiThemeFactory.InkMuted);
+
+        _windReadoutLabel = new Label { Text = "32° · 5.5m/s", HorizontalAlignment = HorizontalAlignment.Right };
+        _windReadoutLabel.AddThemeFontSizeOverride("font_size", 10);
+        _windReadoutLabel.AddThemeColorOverride("font_color", UiThemeFactory.InkLight);
+
+        hdrRow.AddChild(title);
+        hdrRow.AddChild(_windReadoutLabel);
+        vbox.AddChild(hdrRow);
+
+        _windDial = new WindCompassDial
+        {
+            CustomMinimumSize = new Vector2(96f, 96f),
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter,
+            TooltipText = "Click or drag compass to steer live wind direction (0–360°)"
+        };
+        _windDial.DirectionSteered += deg =>
+        {
+            if (Services == null) return;
+            Services.Catalog.Atmosphere.WindDirectionDeg = deg;
+            Services.NotifyCatalogEdited();
+            PushImmediateWindIndicator();
+            SyncWindVisuals();
+        };
+        vbox.AddChild(_windDial);
+
+        var pillRow = new HBoxContainer();
+        pillRow.AddThemeConstantOverride("separation", 3);
+
+        _windCalmBtn = UiThemeFactory.CreatePillButton("Calm", true, "Calm breeze (1.5 m/s)", 10, 6, 3);
+        _windBreezeBtn = UiThemeFactory.CreatePillButton("Breeze", true, "Steady breeze (6.0 m/s)", 10, 6, 3);
+        _windGaleBtn = UiThemeFactory.CreatePillButton("Gale", true, "Strong gale (16.0 m/s)", 10, 6, 3);
+
+        _windCalmBtn.Pressed += () => ApplyWindPreset(1.5f, 0.5f, "Wind: Calm");
+        _windBreezeBtn.Pressed += () => ApplyWindPreset(6.0f, 2.0f, "Wind: Breeze");
+        _windGaleBtn.Pressed += () => ApplyWindPreset(16.0f, 5.5f, "Wind: Gale");
+
+        pillRow.AddChild(_windCalmBtn);
+        pillRow.AddChild(_windBreezeBtn);
+        pillRow.AddChild(_windGaleBtn);
+        vbox.AddChild(pillRow);
+    }
+
+    // --- 1. Bottom-Center Floating Glass Dock ---
+    private void BuildBottomCenterDock()
+    {
+        _bottomCenterAnchor = new VBoxContainer
+        {
+            Name = "BottomCenterDockAnchor",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            AnchorLeft = 0f,
+            AnchorRight = 0f,
+            AnchorTop = 1f,
+            AnchorBottom = 1f,
+            GrowHorizontal = Control.GrowDirection.Both,
+            GrowVertical = Control.GrowDirection.Begin,
+            OffsetLeft = 0f,
+            OffsetRight = 0f,
+            OffsetTop = -EdgeMargin,
+            OffsetBottom = -EdgeMargin,
+            Alignment = BoxContainer.AlignmentMode.End
+        };
+        _bottomCenterAnchor.AddThemeConstantOverride("separation", 8);
+        _root.AddChild(_bottomCenterAnchor);
+
+        BuildPrebuiltPopovers();
+
+        _dockPanel = new PanelContainer
+        {
+            Name = "MainDockPanel",
+            MouseFilter = Control.MouseFilterEnum.Stop,
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter
+        };
+        var dockStyle = UiThemeFactory.CreateGlassPanelStyle(UiThemeFactory.GlassDark, 12, 10, 8, withShadow: true);
+        dockStyle.BorderColor = UiThemeFactory.BorderHairlineStrong;
+        _dockPanel.AddThemeStyleboxOverride("panel", dockStyle);
+        _bottomCenterAnchor.AddChild(_dockPanel);
+
+        var dockVBox = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Pass };
+        dockVBox.AddThemeConstantOverride("separation", 7);
+        _dockPanel.AddChild(dockVBox);
+
+        // Top Mode Tab Strip
+        var modeRow = new HBoxContainer();
+        modeRow.AddThemeConstantOverride("separation", 4);
+
+        (SandboxMode Mode, string Label, string Tip)[] modes =
+        [
+            (SandboxMode.Build, "Build", "Live physics piece snapping with instant stress preview"),
+            (SandboxMode.PrebuiltStamp, "Prebuilts", "Stamp starter or custom JSON blueprints & manage arenas"),
+            (SandboxMode.PropPlace, "Props", "Place explosive barrels, fuel tanks, and drop-weights"),
+            (SandboxMode.Tool, "Tools", "Demolition tools: Cannon, C4, Wrecking Ball, God-Hand, Water, Drop-Weight")
+        ];
+
+        foreach (var (mode, label, tip) in modes)
+        {
+            var m = mode;
+            var btn = UiThemeFactory.CreatePillButton(label, true, tip, 11, 11, 4);
+            btn.Pressed += () =>
+            {
+                ClosePrebuiltPopovers();
+                if (m == SandboxMode.PrebuiltStamp)
+                {
+                    RebuildBlueprintButtons();
+                    SelectAndPreviewCurrentBlueprint();
+                }
+                Services?.SetMode(m);
+            };
+            _modeButtons[m] = btn;
+            modeRow.AddChild(btn);
+        }
+
+        // Right-aligned armed C4 alert badge (shown when C4 armed outside Tools tab)
+        var spacer = new Control
+        {
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        modeRow.AddChild(spacer);
+
+        _detonateHeaderBtn = UiThemeFactory.CreatePillButton("Detonate [G]", false, "Detonate all armed C4 charges (G)", 11, 10, 4);
+        UiThemeFactory.ApplyAccentButtonStyle(
+            _detonateHeaderBtn,
+            UiThemeFactory.AccentVermilion,
+            UiThemeFactory.AccentVermilionHover,
+            Colors.White,
+            6, 10, 4);
+        _detonateHeaderBtn.Visible = false;
+        _detonateHeaderBtn.Pressed += TriggerDetonateC4;
+        modeRow.AddChild(_detonateHeaderBtn);
+
+        dockVBox.AddChild(modeRow);
+        dockVBox.AddChild(new HSeparator());
+
+        // Mode Sub-Rows
+        _buildRow = BuildBuildRow();
+        _prebuiltsRow = BuildPrebuiltsRow();
+        _propsRow = BuildPropsRow();
+        _toolsRow = BuildToolsRow();
+
+        dockVBox.AddChild(_buildRow);
+        dockVBox.AddChild(_prebuiltsRow);
+        dockVBox.AddChild(_propsRow);
+        dockVBox.AddChild(_toolsRow);
+    }
+
+    private Control BuildBuildRow()
+    {
+        var row = new HBoxContainer();
+        row.AddThemeConstantOverride("separation", 5);
+
+        // 8 Pieces
+        var pieceGroup = new HBoxContainer();
+        pieceGroup.AddThemeConstantOverride("separation", 3);
+        foreach (var (id, shortLabel) in OrderedPieces)
+        {
+            string pid = id;
+            string tip = shortLabel;
+            if (Services?.Catalog.Pieces.TryGetValue(pid, out var spec) == true)
+            {
+                tip = $"{spec.DisplayName} ({spec.SizeMeters[0]:0.#}×{spec.SizeMeters[1]:0.#}×{spec.SizeMeters[2]:0.#}m)";
+                if (spec.SupportBonus > 0f) tip += $" · +{spec.SupportBonus:0.##} Support";
+                if (spec.SpanBonus > 0) tip += $" · +{spec.SpanBonus} Span";
+            }
+
+            var btn = UiThemeFactory.CreatePillButton(shortLabel, true, tip, 11, 8, 5);
+            btn.Pressed += () =>
+            {
+                if (Services == null) return;
+                Services.SelectedPieceId = pid;
+                Services.SetMode(SandboxMode.Build);
+                UpdatePieceSelectionVisuals();
+            };
+            _pieceButtons[pid] = btn;
+            pieceGroup.AddChild(btn);
+        }
+        row.AddChild(pieceGroup);
+        row.AddChild(UiThemeFactory.CreateHairlineVDivider(22f));
+
+        // Color-coded PBR Material Swatches (dynamic from Catalog.Materials)
+        _materialSwatchContainer = new HBoxContainer();
+        _materialSwatchContainer.AddThemeConstantOverride("separation", 4);
+        row.AddChild(_materialSwatchContainer);
+        row.AddChild(UiThemeFactory.CreateHairlineVDivider(22f));
+
+        // Rotate R button
+        _rotateButton = UiThemeFactory.CreatePillButton("R 0°", false, "Rotate piece 90° clockwise (R)", 11, 8, 5);
+        _rotateButton.Pressed += () =>
+        {
+            if (Services == null) return;
+            Services.BuildRotY = (Services.BuildRotY + 1) % 4;
+            Services.Audio?.PlayUiClick(1.1f);
+        };
+        row.AddChild(_rotateButton);
+
+        // Y-Slice Indicator (- / Y: All / +)
+        var sliceDown = UiThemeFactory.CreatePillButton("−", false, "Lower Y-Slice Cutaway (PageDown / Shift+Scroll)", 11, 6, 5);
+        sliceDown.Pressed += () => StepSliceLayer(-1);
+
+        _sliceLabelButton = UiThemeFactory.CreatePillButton("Y: All", false, "Click to toggle Y-Layer Cutaway (PageUp/PageDown)", 11, 8, 5);
+        _sliceLabelButton.Pressed += ToggleSliceMode;
+
+        var sliceUp = UiThemeFactory.CreatePillButton("+", false, "Raise Y-Slice Cutaway (PageUp / Shift+Scroll)", 11, 6, 5);
+        sliceUp.Pressed += () => StepSliceLayer(+1);
+
+        row.AddChild(sliceDown);
+        row.AddChild(_sliceLabelButton);
+        row.AddChild(sliceUp);
+
+        return row;
+    }
+
+    private Control BuildPrebuiltsRow()
+    {
+        var row = new HBoxContainer();
+        row.AddThemeConstantOverride("separation", 6);
+
+        _blueprintListContainer = new HBoxContainer();
+        _blueprintListContainer.AddThemeConstantOverride("separation", 4);
+        row.AddChild(_blueprintListContainer);
+
+        row.AddChild(UiThemeFactory.CreateHairlineVDivider(22f));
+
+        var saveBpBtn = UiThemeFactory.CreatePillButton("Save Blueprint", false, "Normalize & save current structure to user://blueprints/", 11, 9, 5);
+        saveBpBtn.Pressed += () =>
+        {
+            bool next = !_saveBpPopover.Visible;
+            CloseAllPopovers();
+            _saveBpPopover.Visible = next;
+            if (next)
+            {
+                _saveBpNameInput.Text = $"custom_bp_{DateTime.Now:HHmmss}";
+                _saveBpNameInput.GrabFocus();
+                _saveBpNameInput.SelectAll();
+            }
+            QueueResponsiveLayout();
+        };
+
+        var arenasBtn = UiThemeFactory.CreatePillButton("Save / Load Arena", false, "Save or load full arena snapshots & F5/F9 quicksave", 11, 9, 5);
+        arenasBtn.Pressed += () =>
+        {
+            bool next = !_arenaPopover.Visible;
+            CloseAllPopovers();
+            if (next) RebuildArenaList();
+            _arenaPopover.Visible = next;
+            QueueResponsiveLayout();
+        };
+
+        row.AddChild(saveBpBtn);
+        row.AddChild(arenasBtn);
+        return row;
+    }
+
+    private Control BuildPropsRow()
+    {
+        var row = new HBoxContainer();
+        row.AddThemeConstantOverride("separation", 6);
+
+        _propsContainer = new HBoxContainer();
+        _propsContainer.AddThemeConstantOverride("separation", 5);
+        row.AddChild(_propsContainer);
+
+        var hint = new Label { Text = "Click on slab or structure to place" };
+        hint.AddThemeFontSizeOverride("font_size", 10);
+        hint.AddThemeColorOverride("font_color", UiThemeFactory.InkMuted);
+        hint.VerticalAlignment = VerticalAlignment.Center;
+        row.AddChild(UiThemeFactory.CreateHairlineVDivider(18f));
+        row.AddChild(hint);
+
+        return row;
+    }
+
+    private Control BuildToolsRow()
+    {
+        var row = new HBoxContainer();
+        row.AddThemeConstantOverride("separation", 4);
+
+        (ToolKind Tool, string Label, string Tip)[] tools =
+        [
+            (ToolKind.Cannon, "Cannon", "Click-drag slingshot cannon with ballistic arc"),
+            (ToolKind.RemoteC4, "C4", "Stick remote C4 charges onto surfaces · Press G to detonate"),
+            (ToolKind.WreckingBall, "Wrecking Ball", "Click-drag overhead crane anchor to swing 650 kg wrecking ball"),
+            (ToolKind.GodHand, "God-Hand", "Lift/fling debris or hold-pull intact pieces to rip them free"),
+            (ToolKind.WaterTool, "Water", "GPU PBF Fire Hose & Flood Dump · RMB toggles mode"),
+            (ToolKind.DropWeight, "Drop-Weight", "Click to drop a 1,400 kg demolition weight from overhead")
+        ];
+
+        foreach (var (tool, label, tip) in tools)
+        {
+            var t = tool;
+            var btn = UiThemeFactory.CreatePillButton(label, true, tip, 11, 10, 5);
+            btn.Pressed += () => Services?.SetTool(t);
+            _toolButtons[t] = btn;
+            row.AddChild(btn);
+
+            if (t == ToolKind.RemoteC4)
+            {
+                _detonateInlineBtn = UiThemeFactory.CreatePillButton("Detonate [G]", false, "Trigger armed C4 charges (G)", 11, 9, 5);
+                UiThemeFactory.ApplyAccentButtonStyle(
+                    _detonateInlineBtn,
+                    UiThemeFactory.AccentVermilion,
+                    UiThemeFactory.AccentVermilionHover,
+                    Colors.White,
+                    6, 9, 5);
+                _detonateInlineBtn.Visible = false;
+                _detonateInlineBtn.Pressed += TriggerDetonateC4;
+                row.AddChild(_detonateInlineBtn);
+            }
+
+            if (t == ToolKind.WaterTool)
+            {
+                _waterModeGroup = new HBoxContainer { Visible = false };
+                _waterModeGroup.AddThemeConstantOverride("separation", 3);
+
+                _waterHoseBtn = UiThemeFactory.CreatePillButton("Hose", true, "High-pressure Fire Hose stream (shatters glass, extinguishes fire)", 10, 7, 4);
+                _waterHoseBtn.Pressed += () => SetWaterMode(WaterMode.FireHose);
+
+                _waterFloodBtn = UiThemeFactory.CreatePillButton("Flood", true, "Instant massive Flood Dump water burst", 10, 7, 4);
+                _waterFloodBtn.Pressed += () => SetWaterMode(WaterMode.FloodDump);
+
+                _waterModeGroup.AddChild(_waterHoseBtn);
+                _waterModeGroup.AddChild(_waterFloodBtn);
+                row.AddChild(_waterModeGroup);
+            }
+        }
+
+        return row;
+    }
+
+    private void BuildPrebuiltPopovers()
+    {
+        // Save Blueprint inline popover
+        _saveBpPopover = new PanelContainer
+        {
+            Name = "SaveBlueprintPopover",
+            Visible = false,
+            MouseFilter = Control.MouseFilterEnum.Stop,
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter
+        };
+        var bpStyle = UiThemeFactory.CreateGlassPanelStyle(UiThemeFactory.GlassDarkElevated, 10, 12, 10, withShadow: true);
+        bpStyle.BorderColor = UiThemeFactory.BorderHairlineStrong;
+        _saveBpPopover.AddThemeStyleboxOverride("panel", bpStyle);
+
+        var bpBox = new HBoxContainer();
+        bpBox.AddThemeConstantOverride("separation", 6);
+
+        var bpLbl = new Label { Text = "Blueprint Name:", VerticalAlignment = VerticalAlignment.Center };
+        bpLbl.AddThemeFontSizeOverride("font_size", 11);
+        bpLbl.AddThemeColorOverride("font_color", UiThemeFactory.InkMuted);
+
+        _saveBpNameInput = new LineEdit
+        {
+            CustomMinimumSize = new Vector2(170f, 0f),
+            PlaceholderText = "my_tower"
+        };
+        _saveBpNameInput.TextSubmitted += _ => SaveCurrentStructureAsBlueprint();
+
+        var bpSaveBtn = UiThemeFactory.CreatePillButton("Save", false, null, 11, 10, 5);
+        UiThemeFactory.ApplyAccentButtonStyle(
+            bpSaveBtn,
+            UiThemeFactory.AccentDraftBlue,
+            UiThemeFactory.AccentDraftBlue.Lightened(0.10f),
+            Colors.White,
+            6, 10, 5);
+        bpSaveBtn.Pressed += SaveCurrentStructureAsBlueprint;
+
+        var bpCancelBtn = UiThemeFactory.CreatePillButton("×", false, "Cancel", 12, 8, 4);
+        bpCancelBtn.Pressed += () => _saveBpPopover.Visible = false;
+
+        bpBox.AddChild(bpLbl);
+        bpBox.AddChild(_saveBpNameInput);
+        bpBox.AddChild(bpSaveBtn);
+        bpBox.AddChild(bpCancelBtn);
+        _saveBpPopover.AddChild(bpBox);
+        _bottomCenterAnchor.AddChild(_saveBpPopover);
+
+        // Save / Load Arena inline popover
+        _arenaPopover = new PanelContainer
+        {
+            Name = "ArenaPopover",
+            Visible = false,
+            MouseFilter = Control.MouseFilterEnum.Stop,
+            CustomMinimumSize = new Vector2(340f, 0f),
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter
+        };
+        var arenaStyle = UiThemeFactory.CreateGlassPanelStyle(UiThemeFactory.GlassDarkElevated, 10, 12, 10, withShadow: true);
+        arenaStyle.BorderColor = UiThemeFactory.BorderHairlineStrong;
+        _arenaPopover.AddThemeStyleboxOverride("panel", arenaStyle);
+
+        var arenaVBox = new VBoxContainer();
+        arenaVBox.AddThemeConstantOverride("separation", 7);
+
+        var topRow = new HBoxContainer();
+        UiThemeFactory.CreateSectionHeader("Save / Load Arena", "F5 / F9 Quick", topRow);
+        var closeArena = UiThemeFactory.CreatePillButton("×", false, "Close", 12, 7, 2);
+        closeArena.Pressed += () => _arenaPopover.Visible = false;
+        topRow.AddChild(closeArena);
+        arenaVBox.AddChild(topRow);
+
+        var quickRow = new HBoxContainer();
+        quickRow.AddThemeConstantOverride("separation", 5);
+        var qsBtn = UiThemeFactory.CreatePillButton("Quick Save [F5]", false, null, 11, 9, 5);
+        qsBtn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        qsBtn.Pressed += () =>
+        {
+            Services?.QuickSaveSnapshot();
+            RebuildArenaList();
+        };
+        var qlBtn = UiThemeFactory.CreatePillButton("Quick Load [F9]", false, null, 11, 9, 5);
+        qlBtn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        qlBtn.Pressed += () =>
+        {
+            Services?.QuickLoadSnapshot();
+            _arenaPopover.Visible = false;
+        };
+        quickRow.AddChild(qsBtn);
+        quickRow.AddChild(qlBtn);
+        arenaVBox.AddChild(quickRow);
+
+        var saveRow = new HBoxContainer();
+        saveRow.AddThemeConstantOverride("separation", 5);
+        _saveArenaNameInput = new LineEdit
+        {
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            PlaceholderText = "named_arena"
+        };
+        _saveArenaNameInput.TextSubmitted += _ => SaveNamedArena();
+        var saveArenaBtn = UiThemeFactory.CreatePillButton("Save Arena", false, null, 11, 10, 5);
+        UiThemeFactory.ApplyAccentButtonStyle(
+            saveArenaBtn,
+            UiThemeFactory.AccentDraftBlue,
+            UiThemeFactory.AccentDraftBlue.Lightened(0.10f),
+            Colors.White,
+            6, 10, 5);
+        saveArenaBtn.Pressed += SaveNamedArena;
+        saveRow.AddChild(_saveArenaNameInput);
+        saveRow.AddChild(saveArenaBtn);
+        arenaVBox.AddChild(saveRow);
+
+        arenaVBox.AddChild(new HSeparator());
+
+        _arenaListContainer = new VBoxContainer();
+        _arenaListContainer.AddThemeConstantOverride("separation", 4);
+        arenaVBox.AddChild(_arenaListContainer);
+
+        _arenaPopover.AddChild(arenaVBox);
+        _bottomCenterAnchor.AddChild(_arenaPopover);
+    }
+
+    // --- 3. Bottom-Right Slow-Mo Pill, F1 Icon, ? Cheat-Sheet & Utilities Popover ---
+    private void BuildBottomRightSlowMoControls()
+    {
+        _bottomRightAnchor = new VBoxContainer
+        {
+            Name = "BottomRightAnchor",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            AnchorLeft = 1f,
+            AnchorRight = 1f,
+            AnchorTop = 1f,
+            AnchorBottom = 1f,
+            GrowHorizontal = Control.GrowDirection.Begin,
+            GrowVertical = Control.GrowDirection.Begin,
+            OffsetTop = -EdgeMargin,
+            OffsetBottom = -EdgeMargin,
+            Alignment = BoxContainer.AlignmentMode.End
+        };
+        _bottomRightAnchor.AddThemeConstantOverride("separation", 8);
+        _root.AddChild(_bottomRightAnchor);
+
+        // Hotkey Cheat-Sheet Popover
+        _helpPopover = new PanelContainer
+        {
+            Name = "HotkeyCheatSheetPopover",
+            Visible = false,
+            MouseFilter = Control.MouseFilterEnum.Stop,
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd
+        };
+        var helpStyle = UiThemeFactory.CreateGlassPanelStyle(UiThemeFactory.GlassDarkElevated, 10, 14, 10, withShadow: true);
+        helpStyle.BorderColor = UiThemeFactory.BorderHairlineStrong;
+        _helpPopover.AddThemeStyleboxOverride("panel", helpStyle);
+
+        var helpVBox = new VBoxContainer();
+        helpVBox.AddThemeConstantOverride("separation", 6);
+        var helpHdr = new HBoxContainer();
+        UiThemeFactory.CreateSectionHeader("Shortcuts & Controls", "ESC to close", helpHdr);
+        helpVBox.AddChild(helpHdr);
+        helpVBox.AddChild(new HSeparator());
+
+        var keyGrid = new GridContainer { Columns = 2 };
+        keyGrid.AddThemeConstantOverride("h_separation", 14);
+        keyGrid.AddThemeConstantOverride("v_separation", 3);
+
+        (string Key, string Desc)[] hotkeys =
+        [
+            ("WASD / MMB", "Pan Camera"),
+            ("Q / E", "Rotate Camera 90°"),
+            ("Scroll", "Ortho Zoom"),
+            ("PgUp/Dn · Shift+Scr", "Y-Layer Cutaway"),
+            ("LMB / RMB", "Place / Pullout (Build)"),
+            ("R / 1–5 (1–6)", "Rotate 90° / Material (Tool)"),
+            ("G", "Detonate Armed C4"),
+            ("Space", "Slow-Mo 0.25x / 1.0x"),
+            ("Hold Ctrl+Z", "15s Continuous Rewind"),
+            ("V", "Structural Stress Heatmap"),
+            ("H", "Hide HUD (Clean Render)"),
+            ("F1", "Live Engine Customizer"),
+            ("F5 / F9", "Quick Save / Restore")
+        ];
+
+        foreach (var (k, d) in hotkeys)
+        {
+            var kl = new Label { Text = k };
+            kl.AddThemeFontSizeOverride("font_size", 11);
+            kl.AddThemeColorOverride("font_color", UiThemeFactory.AccentDraftBlue);
+
+            var dl = new Label { Text = d };
+            dl.AddThemeFontSizeOverride("font_size", 11);
+            dl.AddThemeColorOverride("font_color", UiThemeFactory.InkLight);
+
+            keyGrid.AddChild(kl);
+            keyGrid.AddChild(dl);
+        }
+
+        helpVBox.AddChild(keyGrid);
+        _helpPopover.AddChild(helpVBox);
+        _bottomRightAnchor.AddChild(_helpPopover);
+
+        // Clean Utility Clear Popover
+        _utilityPopover = new PanelContainer
+        {
+            Name = "UtilityClearPopover",
+            Visible = false,
+            MouseFilter = Control.MouseFilterEnum.Stop,
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd
+        };
+        var utilStyle = UiThemeFactory.CreateGlassPanelStyle(UiThemeFactory.GlassDarkElevated, 10, 10, 10, withShadow: true);
+        utilStyle.BorderColor = UiThemeFactory.BorderHairlineStrong;
+        _utilityPopover.AddThemeStyleboxOverride("panel", utilStyle);
+
+        var utilBox = new VBoxContainer { CustomMinimumSize = new Vector2(156f, 0f) };
+        utilBox.AddThemeConstantOverride("separation", 5);
+        utilBox.AddChild(UiThemeFactory.CreateSectionHeader("Arena Utilities"));
+
+        var clearShardsBtn = UiThemeFactory.CreatePillButton("Clear Shards", false, "Remove loose shattered debris shards", 11, 10, 5);
+        clearShardsBtn.Pressed += () =>
+        {
+            Services?.Structural?.ClearTinyShards();
+            Services?.Audio?.PlayUiClick(1.0f);
+            ShowToast("Shards Cleared");
+            _utilityPopover.Visible = false;
+        };
+
+        var extinguishBtn = UiThemeFactory.CreatePillButton("Extinguish", false, "Extinguish all active fires & burning fuel puddles", 11, 10, 5);
+        extinguishBtn.Pressed += () =>
+        {
+            Services?.ElementalFire?.ExtinguishAll();
+            Services?.Audio?.PlayUiClick(1.0f);
+            ShowToast("Fires Extinguished");
+            _utilityPopover.Visible = false;
+        };
+
+        var clearWaterBtn = UiThemeFactory.CreatePillButton("Clear Water", false, "Evaporate all GPU water particles", 11, 10, 5);
+        clearWaterBtn.Pressed += () =>
+        {
+            Services?.FluidWater?.ClearAllWater();
+            Services?.Audio?.PlayUiClick(1.0f);
+            ShowToast("Water Cleared");
+            _utilityPopover.Visible = false;
+        };
+
+        var clearAllBtn = UiThemeFactory.CreatePillButton("Clear All", false, "Wipe structures, rubble, props, water, and fire", 11, 10, 5);
+        UiThemeFactory.ApplyAccentButtonStyle(
+            clearAllBtn,
+            new Color(UiThemeFactory.AccentVermilion.R, UiThemeFactory.AccentVermilion.G, UiThemeFactory.AccentVermilion.B, 0.72f),
+            UiThemeFactory.AccentVermilion,
+            Colors.White,
+            6, 10, 5);
+        clearAllBtn.Pressed += () =>
+        {
+            Services?.ElementalFire?.ExtinguishAll();
+            Services?.FluidWater?.ClearAllWater();
+            Services?.Props?.ClearProps();
+            ClearToolControllerState();
+            Services?.Structural?.ClearAll(clearRubble: true);
+            Services?.TimeRewind?.ClearHistory();
+            Services?.Audio?.PlayUiClick(0.85f);
+            ShowToast("Arena Cleared");
+            _utilityPopover.Visible = false;
+        };
+
+        utilBox.AddChild(clearShardsBtn);
+        utilBox.AddChild(extinguishBtn);
+        utilBox.AddChild(clearWaterBtn);
+        utilBox.AddChild(new HSeparator());
+        utilBox.AddChild(clearAllBtn);
+        _utilityPopover.AddChild(utilBox);
+        _bottomRightAnchor.AddChild(_utilityPopover);
+
+        // Main Bottom-Right Slow-Mo Glass Pill
+        _bottomRightPillPanel = new PanelContainer
+        {
+            Name = "SlowMoPill",
+            MouseFilter = Control.MouseFilterEnum.Stop,
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd
+        };
+        var pillStyle = UiThemeFactory.CreateGlassPanelStyle(UiThemeFactory.GlassDark, 12, 8, 6, withShadow: true);
+        pillStyle.BorderColor = UiThemeFactory.BorderHairlineStrong;
+        _bottomRightPillPanel.AddThemeStyleboxOverride("panel", pillStyle);
+
+        var pillRow = new HBoxContainer();
+        pillRow.AddThemeConstantOverride("separation", 5);
+
+        _slowMoBtn = UiThemeFactory.CreatePillButton("1.0x", true, "Toggle Slow-Mo 0.25x / 1.0x (Space)", 11, 10, 5);
+        _slowMoBtn.Pressed += () => Services?.ToggleSlowMo();
+
+        _customizerBtn = UiThemeFactory.CreatePillButton("F1", true, "Open Live Engine Customizer Drawer (F1)", 11, 9, 5);
+        _customizerBtn.Pressed += () => Services?.ToggleCustomizer();
+
+        _helpBtn = UiThemeFactory.CreatePillButton("?", true, "Hotkey Cheat-Sheet", 11, 8, 5);
+        _helpBtn.Pressed += () =>
+        {
+            bool next = !_helpPopover.Visible;
+            CloseAllPopovers();
+            _helpPopover.Visible = next;
+            _helpBtn.SetPressedNoSignal(next);
+            Services?.Audio?.PlayUiClick(1.08f);
+            QueueResponsiveLayout();
+        };
+
+        _utilityBtn = UiThemeFactory.CreatePillButton("⋯", true, "Utilities: Clear Shards, Extinguish, Clear All", 12, 8, 5);
+        _utilityBtn.Pressed += () =>
+        {
+            bool next = !_utilityPopover.Visible;
+            CloseAllPopovers();
+            _utilityPopover.Visible = next;
+            _utilityBtn.SetPressedNoSignal(next);
+            Services?.Audio?.PlayUiClick(1.04f);
+            QueueResponsiveLayout();
+        };
+
+        pillRow.AddChild(_slowMoBtn);
+        pillRow.AddChild(UiThemeFactory.CreateHairlineVDivider(18f));
+        pillRow.AddChild(_customizerBtn);
+        pillRow.AddChild(_helpBtn);
+        pillRow.AddChild(_utilityBtn);
+
+        _bottomRightPillPanel.AddChild(pillRow);
+        _bottomRightAnchor.AddChild(_bottomRightPillPanel);
+    }
+
+    // ------------------------------------------------------------------------
+    // Dynamic Catalog & Blueprint Builders
+    // ------------------------------------------------------------------------
+    private void RebuildMaterialSwatches()
+    {
+        var svc = Services;
+        if (svc == null) return;
+
+        foreach (Node child in _materialSwatchContainer.GetChildren())
+            child.QueueFree();
+        _materialButtons.Clear();
+
+        int index = 1;
+        foreach (var kv in svc.Catalog.Materials)
+        {
+            var mat = kv.Value;
+            string mid = mat.Id;
+            var swatchColor = UiThemeFactory.ParseHexOrDefault(mat.AlbedoHex, Colors.Gray);
+            string keyHint = index <= 5 ? $"[{index}] " : "";
+            string tip = $"{keyHint}{mat.DisplayName}\nComp: {mat.CompressionLimit:0.#} · Span: {mat.MaxCantileverSpan} · HP: {mat.BaseHp:0}";
+            if (mat.Flammability > 0.05f) tip += " · Flammable";
+
+            var btn = new Button
+            {
+                ToggleMode = true,
+                FocusMode = Control.FocusModeEnum.None,
+                MouseDefaultCursorShape = Control.CursorShape.PointingHand,
+                CustomMinimumSize = new Vector2(26f, 26f),
+                TooltipText = tip,
+                Icon = UiThemeFactory.BuildSwatchTexture(swatchColor, 14),
+                IconAlignment = HorizontalAlignment.Center
+            };
+            btn.AddThemeStyleboxOverride("normal", UiThemeFactory.CreateButtonStyle(UiThemeFactory.SurfaceButton, UiThemeFactory.BorderHairline, 6, 4, 4));
+            btn.AddThemeStyleboxOverride("hover", UiThemeFactory.CreateButtonStyle(UiThemeFactory.SurfaceButtonHover, UiThemeFactory.BorderHairlineStrong, 6, 4, 4));
+            btn.AddThemeStyleboxOverride("pressed", UiThemeFactory.CreateButtonStyle(UiThemeFactory.GlassLight, UiThemeFactory.GlassLight, 6, 4, 4));
+            btn.AddThemeStyleboxOverride("hover_pressed", UiThemeFactory.CreateButtonStyle(UiThemeFactory.GlassLightHover, UiThemeFactory.GlassLightHover, 6, 4, 4));
+
+            btn.Pressed += () =>
+            {
+                if (Services == null) return;
+                Services.SelectedMaterialId = mid;
+                Services.SetMode(SandboxMode.Build);
+                _lastMaterialId = mid;
+                UpdateMaterialSelectionVisuals();
+            };
+
+            _materialButtons[mid] = btn;
+            _materialSwatchContainer.AddChild(btn);
+            index++;
+        }
+
+        UpdateMaterialSelectionVisuals();
+    }
+
+    private void RebuildBlueprintButtons()
+    {
+        var svc = Services;
+        if (svc == null) return;
+
+        foreach (Node child in _blueprintListContainer.GetChildren())
+            child.QueueFree();
+        _blueprintButtons.Clear();
+        _blueprintPaths.Clear();
+
+        void AddDir(string dirPath, bool isCustom)
+        {
+            foreach (string name in BlueprintIO.ListJsonNames(dirPath))
+            {
+                string fullPath = Path.Combine(dirPath, $"{name}.json");
+                if (_blueprintPaths.ContainsKey(name)) continue;
+                _blueprintPaths[name] = fullPath;
+
+                string bpName = name;
+                string display = FormatDisplayName(bpName);
+                string tip = isCustom ? $"Stamp custom blueprint '{display}'" : $"Stamp starter blueprint '{display}'";
+                var btn = UiThemeFactory.CreatePillButton(display, true, tip, 11, 9, 5);
+                btn.Pressed += () =>
+                {
+                    svc.SelectedBlueprintName = bpName;
+                    SelectAndPreviewCurrentBlueprint();
+                    svc.SetMode(SandboxMode.PrebuiltStamp);
+                };
+                _blueprintButtons[bpName] = btn;
+                _blueprintListContainer.AddChild(btn);
+            }
+        }
+
+        AddDir(svc.StarterBlueprintsDir, isCustom: false);
+        AddDir(svc.UserBlueprintsDir, isCustom: true);
+
+        if (_blueprintButtons.Count == 0)
+        {
+            var empty = new Label { Text = "No blueprints found" };
+            empty.AddThemeFontSizeOverride("font_size", 11);
+            empty.AddThemeColorOverride("font_color", UiThemeFactory.InkMuted);
+            _blueprintListContainer.AddChild(empty);
+        }
+        else
+        {
+            UpdateBlueprintSelectionVisuals();
+        }
+    }
+
+    private void RebuildPropButtons()
+    {
+        var svc = Services;
+        if (svc == null) return;
+
+        foreach (Node child in _propsContainer.GetChildren())
+            child.QueueFree();
+        _propButtons.Clear();
+
+        foreach (var kv in svc.Catalog.Props)
+        {
+            var prop = kv.Value;
+            string pid = prop.Id;
+            var dotColor = UiThemeFactory.ParseHexOrDefault(prop.AlbedoHex, UiThemeFactory.AccentAmber);
+            string tip = $"{prop.DisplayName} ({prop.Mass:0} kg)";
+            if (prop.BlastRadius > 0.1f) tip += $" · Blast {prop.BlastRadius:0.#}m";
+            if (prop.SkitterSec > 0.1f) tip += " · Jetting Skitter + Fuel Puddle";
+
+            var btn = UiThemeFactory.CreatePillButton(prop.DisplayName, true, tip, 11, 10, 5);
+            btn.Icon = UiThemeFactory.BuildSwatchTexture(dotColor, 10);
+            btn.Pressed += () =>
+            {
+                svc.SelectedPropId = pid;
+                svc.SetMode(SandboxMode.PropPlace);
+                UpdatePropSelectionVisuals();
+            };
+            _propButtons[pid] = btn;
+            _propsContainer.AddChild(btn);
+        }
+
+        UpdatePropSelectionVisuals();
+    }
+
+    private void RebuildArenaList()
+    {
+        var svc = Services;
+        if (svc == null) return;
+
+        foreach (Node child in _arenaListContainer.GetChildren())
+            child.QueueFree();
+
+        var names = BlueprintIO.ListJsonNames(svc.UserArenasDir)
+            .Where(n => !string.Equals(n, "_quicksave", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (names.Count == 0)
+        {
+            var none = new Label { Text = "No named arenas saved yet." };
+            none.AddThemeFontSizeOverride("font_size", 11);
+            none.AddThemeColorOverride("font_color", UiThemeFactory.InkMuted);
+            _arenaListContainer.AddChild(none);
+            return;
+        }
+
+        foreach (string arenaName in names)
+        {
+            string an = arenaName;
+            var btn = UiThemeFactory.CreatePillButton($"Load: {FormatDisplayName(an)}", false, $"Load arena '{an}'", 11, 10, 5);
+            btn.Alignment = HorizontalAlignment.Left;
+            btn.Pressed += () => LoadNamedArena(an);
+            _arenaListContainer.AddChild(btn);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Actions: Prebuilts, Arenas, Wind, Slice, Water, C4
+    // ------------------------------------------------------------------------
+    private void SelectAndPreviewCurrentBlueprint()
+    {
+        var svc = Services;
+        if (svc == null) return;
+
+        string name = svc.SelectedBlueprintName;
+        if (!_blueprintPaths.TryGetValue(name, out string? path) && _blueprintPaths.Count > 0)
+        {
+            var first = _blueprintPaths.First();
+            name = first.Key;
+            path = first.Value;
+            svc.SelectedBlueprintName = name;
+        }
+
+        if (!string.IsNullOrEmpty(path))
+        {
+            try
+            {
+                var doc = BlueprintIO.LoadFile(path);
+                if (doc != null)
+                    svc.Builder?.SetPreviewBlueprint(doc);
+            }
+            catch (Exception ex)
+            {
+                GD.PushWarning($"[MinimalSandboxHud] Failed to load blueprint '{path}': {ex.Message}");
+            }
+        }
+
+        UpdateBlueprintSelectionVisuals();
+    }
+
+    private void SaveCurrentStructureAsBlueprint()
+    {
+        var svc = Services;
+        if (svc?.Structural == null) return;
+
+        string rawName = SanitizeFileName(_saveBpNameInput.Text, "custom_blueprint");
+        var exported = svc.Structural.ExportToBlueprint(rawName, "blueprint");
+        if (svc.Props != null) exported.Props = svc.Props.ExportProps();
+        if (exported.Pieces.Count == 0)
+        {
+            ShowToast("Nothing to Save (Place pieces first)");
+            return;
+        }
+
+        var normalized = BlueprintIO.NormalizeAsBlueprint(exported, rawName);
+        string dest = Path.Combine(svc.UserBlueprintsDir, $"{rawName}.json");
+        try
+        {
+            BlueprintIO.SaveFile(dest, normalized);
+            svc.SelectedBlueprintName = rawName;
+            RebuildBlueprintButtons();
+            SelectAndPreviewCurrentBlueprint();
+            svc.Audio?.PlayUiClick(1.22f);
+            ShowToast($"Saved Blueprint '{FormatDisplayName(rawName)}' ({normalized.Pieces.Count} pcs)");
+        }
+        catch (Exception ex)
+        {
+            GD.PushError($"[MinimalSandboxHud] Save blueprint failed: {ex.Message}");
+            ShowToast("Failed to Save Blueprint");
+        }
+
+        _saveBpPopover.Visible = false;
+    }
+
+    private void SaveNamedArena()
+    {
+        var svc = Services;
+        if (svc?.Structural == null) return;
+
+        string rawName = SanitizeFileName(_saveArenaNameInput.Text, $"arena_{DateTime.Now:HHmmss}");
+        var doc = svc.Structural.ExportToBlueprint(rawName, "arena");
+        if (svc.Props != null) doc.Props = svc.Props.ExportProps();
+
+        string dest = Path.Combine(svc.UserArenasDir, $"{rawName}.json");
+        try
+        {
+            BlueprintIO.SaveFile(dest, doc);
+            RebuildArenaList();
+            svc.Audio?.PlayUiClick(1.22f);
+            ShowToast($"Saved Arena '{FormatDisplayName(rawName)}' ({doc.Pieces.Count} pcs)");
+        }
+        catch (Exception ex)
+        {
+            GD.PushError($"[MinimalSandboxHud] Save arena failed: {ex.Message}");
+            ShowToast("Failed to Save Arena");
+        }
+    }
+
+    private void LoadNamedArena(string arenaName)
+    {
+        var svc = Services;
+        if (svc?.Structural == null) return;
+
+        string path = Path.Combine(svc.UserArenasDir, $"{arenaName}.json");
+        try
+        {
+            var doc = BlueprintIO.LoadFile(path);
+            if (doc == null)
+            {
+                ShowToast($"Arena '{arenaName}' not found");
+                return;
+            }
+
+            svc.ElementalFire?.ExtinguishAll();
+            svc.FluidWater?.ClearAllWater();
+            svc.Props?.ClearProps();
+            svc.TimeRewind?.ClearHistory();
+            svc.Structural.StampBlueprint(doc, new GridPos(0, 0, 0), 0, clearFirst: true);
+            if (svc.Props != null)
+            {
+                foreach (var p in doc.Props)
+                    svc.Props.SpawnProp(p.Prop, new Vector3(p.Pos[0], p.Pos[1], p.Pos[2]), p.RotDeg);
+            }
+
+            svc.Audio?.PlayUiClick(0.95f);
+            ShowToast($"Loaded Arena '{FormatDisplayName(arenaName)}'");
+            _arenaPopover.Visible = false;
+        }
+        catch (Exception ex)
+        {
+            GD.PushError($"[MinimalSandboxHud] Load arena failed: {ex.Message}");
+            ShowToast("Failed to Load Arena");
+        }
+    }
+
+    private void StepSliceLayer(int delta)
+    {
+        var cam = Services?.Camera;
+        if (cam == null) return;
+        int cur = cam.ActiveSliceLayer;
+        int next = cur >= 900
+            ? (delta < 0 ? 4 : 0)
+            : Math.Clamp(cur + delta, 0, 24);
+        cam.SetSliceLayer(next);
+        Services?.Audio?.PlayUiClick(1.06f);
+    }
+
+    private void ToggleSliceMode()
+    {
+        var cam = Services?.Camera;
+        if (cam == null) return;
+        cam.SetSliceLayer(cam.ActiveSliceLayer >= 900 ? 2 : 999);
+        Services?.Audio?.PlayUiClick(1.02f);
+    }
+
+    private void SetWaterMode(WaterMode mode)
+    {
+        var svc = Services;
+        if (svc == null) return;
+        svc.Catalog.Tools.Water.Mode = mode;
+        _lastWaterMode = mode;
+        svc.NotifyCatalogEdited();
+        UpdateWaterModeVisuals();
+        svc.Audio?.PlayUiClick(1.1f);
+    }
+
+    private void ApplyWindPreset(float speed, float gust, string toast)
+    {
+        var svc = Services;
+        if (svc == null) return;
+        svc.Catalog.Atmosphere.WindSpeed = speed;
+        svc.Catalog.Atmosphere.WindGustAmplitude = gust;
+        svc.NotifyCatalogEdited();
+        PushImmediateWindIndicator();
+        SyncWindVisuals();
+        svc.Audio?.PlayUiClick(1.08f);
+        ShowToast(toast);
+    }
+
+    private void PushImmediateWindIndicator()
+    {
+        var svc = Services;
+        if (svc == null) return;
+        var atm = svc.Catalog.Atmosphere;
+        float rad = Mathf.DegToRad(atm.WindDirectionDeg);
+        var windVec = new Vector3(Mathf.Cos(rad) * atm.WindSpeed, 0f, Mathf.Sin(rad) * atm.WindSpeed);
+        svc.TestbedPlate?.SetWindIndicator(windVec);
+        RenderingServer.GlobalShaderParameterSet("u_wind_vec", windVec);
+    }
+
+    private void ClearToolControllerState()
+    {
+        ResolveToolController();
+        if (_toolControllerNode != null && _clearToolStateMethod != null)
+        {
+            try { _clearToolStateMethod.Invoke(_toolControllerNode, null); }
+            catch { /* non-fatal */ }
+        }
+        _lastArmedC4Count = 0;
+        UpdateArmedC4Badges(0);
+    }
+
+    private void TriggerDetonateC4()
+    {
+        ResolveToolController();
+        if (_toolControllerNode != null && _detonateMethod != null)
+        {
+            try
+            {
+                _detonateMethod.Invoke(_toolControllerNode, null);
+                int remaining = QueryArmedC4Count();
+                _lastArmedC4Count = remaining;
+                UpdateArmedC4Badges(remaining);
+            }
+            catch (Exception ex)
+            {
+                GD.PushWarning($"[MinimalSandboxHud] C4 detonation invoke warning: {ex.Message}");
+            }
+        }
+    }
+
+    private void ResolveToolController()
+    {
+        if (_toolControllerNode != null && IsInstanceValid(_toolControllerNode)) return;
+        _toolControllerNode = GetTree()?.GetFirstNodeInGroup("tool_controller");
+        if (_toolControllerNode == null) return;
+
+        var type = _toolControllerNode.GetType();
+        _armedC4Prop = type.GetProperty("ArmedC4Count", BindingFlags.Public | BindingFlags.Instance);
+        _detonateMethod = type.GetMethod("DetonateAll", BindingFlags.Public | BindingFlags.Instance, Type.EmptyTypes)
+            ?? type.GetMethod("DetonateC4", BindingFlags.Public | BindingFlags.Instance, Type.EmptyTypes);
+        _clearToolStateMethod = type.GetMethod("ClearAllToolState", BindingFlags.Public | BindingFlags.Instance, Type.EmptyTypes);
+    }
+
+    private int QueryArmedC4Count()
+    {
+        ResolveToolController();
+        if (_toolControllerNode == null || _armedC4Prop == null) return 0;
+        try
+        {
+            return _armedC4Prop.GetValue(_toolControllerNode) is int count ? count : 0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Visual State Synchronization
+    // ------------------------------------------------------------------------
+    private void SyncAllHudState()
+    {
+        var svc = Services;
+        if (svc == null) return;
+
+        OnModeChanged(svc.ActiveMode);
+        OnToolChanged(svc.ActiveTool);
+        OnSlowMoChanged(svc.SlowMoEnabled);
+        OnCustomizerVisibilityChanged(svc.CustomizerOpen);
+        UpdatePieceSelectionVisuals();
+        UpdateMaterialSelectionVisuals();
+        UpdatePropSelectionVisuals();
+        UpdateWaterModeVisuals();
+        SyncWindVisuals();
+        UpdateArmedC4Badges(QueryArmedC4Count());
+    }
+
+    private void OnModeChanged(SandboxMode mode)
+    {
+        foreach (var kv in _modeButtons)
+            kv.Value.SetPressedNoSignal(kv.Key == mode);
+
+        _buildRow.Visible = mode == SandboxMode.Build;
+        _prebuiltsRow.Visible = mode == SandboxMode.PrebuiltStamp;
+        _propsRow.Visible = mode == SandboxMode.PropPlace;
+        _toolsRow.Visible = mode == SandboxMode.Tool;
+
+        UpdateArmedC4Badges(Math.Max(0, _lastArmedC4Count));
+        QueueResponsiveLayout();
+    }
+
+    private void OnToolChanged(ToolKind tool)
+    {
+        foreach (var kv in _toolButtons)
+            kv.Value.SetPressedNoSignal(kv.Key == tool);
+
+        _waterModeGroup.Visible = tool == ToolKind.WaterTool;
+        UpdateWaterModeVisuals();
+        QueueResponsiveLayout();
+    }
+
+    private void OnSlowMoChanged(bool enabled)
+    {
+        _slowMoBtn.SetPressedNoSignal(enabled);
+        _slowMoBtn.Text = enabled ? "0.25x" : "1.0x";
+        if (enabled)
+        {
+            UiThemeFactory.ApplyAccentButtonStyle(
+                _slowMoBtn,
+                UiThemeFactory.AccentAmberBg,
+                UiThemeFactory.AccentAmber,
+                UiThemeFactory.InkDark,
+                6, 10, 5);
+        }
+        else
+        {
+            _slowMoBtn.AddThemeStyleboxOverride("normal", UiThemeFactory.CreateButtonStyle(UiThemeFactory.SurfaceButton, UiThemeFactory.BorderHairline, 6, 10, 5));
+            _slowMoBtn.AddThemeStyleboxOverride("hover", UiThemeFactory.CreateButtonStyle(UiThemeFactory.SurfaceButtonHover, UiThemeFactory.BorderHairlineStrong, 6, 10, 5));
+            _slowMoBtn.AddThemeColorOverride("font_color", UiThemeFactory.InkLight);
+            _slowMoBtn.AddThemeColorOverride("font_hover_color", Colors.White);
+        }
+        QueueResponsiveLayout();
+    }
+
+    private void OnHudVisibilityChanged(bool visible)
+    {
+        _root.Visible = visible;
+        if (!visible) CloseAllPopovers();
+    }
+
+    private void OnCustomizerVisibilityChanged(bool open)
+    {
+        _customizerBtn.SetPressedNoSignal(open);
+    }
+
+    private void OnCatalogChanged()
+    {
+        RebuildMaterialSwatches();
+        SyncWindVisuals();
+        UpdateWaterModeVisuals();
+        QueueResponsiveLayout();
+    }
+
+    private void OnStatusToastRequested(string message)
+    {
+        // Suppress premature 33ms frame governor toast during the initial 2.0s startup warmup
+        if ((_startupElapsedSec < 2.0f || (Services?.SimTime ?? 0f) < 2.0f)
+            && message.Contains("Frame Governor", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        ShowToast(message);
+    }
+
+    private void UpdatePieceSelectionVisuals()
+    {
+        string sel = Services?.SelectedPieceId ?? "wall";
+        foreach (var kv in _pieceButtons)
+            kv.Value.SetPressedNoSignal(string.Equals(kv.Key, sel, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void UpdateMaterialSelectionVisuals()
+    {
+        string sel = Services?.SelectedMaterialId ?? "concrete";
+        foreach (var kv in _materialButtons)
+            kv.Value.SetPressedNoSignal(string.Equals(kv.Key, sel, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void UpdateBlueprintSelectionVisuals()
+    {
+        string sel = Services?.SelectedBlueprintName ?? "";
+        foreach (var kv in _blueprintButtons)
+            kv.Value.SetPressedNoSignal(string.Equals(kv.Key, sel, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void UpdatePropSelectionVisuals()
+    {
+        string sel = Services?.SelectedPropId ?? "explosive_barrel";
+        foreach (var kv in _propButtons)
+            kv.Value.SetPressedNoSignal(string.Equals(kv.Key, sel, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void UpdateWaterModeVisuals()
+    {
+        var mode = Services?.Catalog.Tools.Water.Mode ?? WaterMode.FireHose;
+        _waterHoseBtn.SetPressedNoSignal(mode == WaterMode.FireHose);
+        _waterFloodBtn.SetPressedNoSignal(mode == WaterMode.FloodDump);
+    }
+
+    private void UpdateArmedC4Badges(int armedCount)
+    {
+        bool hasArmed = armedCount > 0;
+        string text = hasArmed ? $"Detonate ({armedCount}) [G]" : "Detonate [G]";
+        _detonateInlineBtn.Text = text;
+        _detonateHeaderBtn.Text = text;
+
+        bool inToolMode = Services?.ActiveMode == SandboxMode.Tool;
+        _detonateInlineBtn.Visible = hasArmed;
+        _detonateHeaderBtn.Visible = hasArmed && !inToolMode;
+        QueueResponsiveLayout();
+    }
+
+    private void SyncWindVisuals()
+    {
+        var atm = Services?.Catalog.Atmosphere;
+        if (atm == null) return;
+
+        float deg = ((atm.WindDirectionDeg % 360f) + 360f) % 360f;
+        _windReadoutLabel.Text = $"{deg.ToString("0", CultureInfo.InvariantCulture)}° · {atm.WindSpeed.ToString("0.0", CultureInfo.InvariantCulture)}m/s";
+        _windDial.SetWindState(deg, atm.WindSpeed, atm.WindGustAmplitude);
+
+        _windCalmBtn.SetPressedNoSignal(atm.WindSpeed <= 3.0f);
+        _windBreezeBtn.SetPressedNoSignal(atm.WindSpeed > 3.0f && atm.WindSpeed <= 11.0f);
+        _windGaleBtn.SetPressedNoSignal(atm.WindSpeed > 11.0f);
+    }
+
+    private void QueueResponsiveLayout()
+    {
+        if (_layoutDeferredQueued || !IsInsideTree()) return;
+        _layoutDeferredQueued = true;
+        Callable.From(RunDeferredResponsiveLayout).CallDeferred();
+    }
+
+    private void RunDeferredResponsiveLayout()
+    {
+        _layoutDeferredQueued = false;
+        ApplyResponsiveLayout();
+    }
+
+    private void ApplyResponsiveLayout()
+    {
+        if (!IsInsideTree() || _windCard == null || _bottomCenterAnchor == null || _bottomRightAnchor == null || _topCenterAnchor == null)
+            return;
+
+        var vp = GetViewport();
+        float vpW = vp != null ? vp.GetVisibleRect().Size.X : 1600f;
+        if (vpW < 320f) vpW = 1600f;
+
+        float eased = 1f - Mathf.Pow(1f - Mathf.Clamp(_drawerShiftT, 0f, 1f), 3f);
+        float drawerReserve = eased * DrawerShiftWidth;
+        float availW = MathF.Max(320f, vpW - drawerReserve);
+        float rightEdgeFromVpRight = -(EdgeMargin + drawerReserve);
+
+        // 1. Top-Right Wind Dial Card hugs right edge of available viewport left of F1 drawer
+        Vector2 windMin = _windCard.GetCombinedMinimumSize();
+        float windW = MathF.Max(136f, windMin.X);
+        float windH = MathF.Max(140f, windMin.Y);
+        _windCard.OffsetRight = rightEdgeFromVpRight;
+        _windCard.OffsetLeft = rightEdgeFromVpRight - windW;
+        _windCard.OffsetTop = EdgeMargin;
+        _windCard.OffsetBottom = EdgeMargin + windH;
+
+        // 2. Top-Center Rewind Bar & Toast centered inside remaining viewport, clamped clear of Wind Dial
+        Vector2 topCenterMin = _topCenterAnchor.GetCombinedMinimumSize();
+        float topCenterW = MathF.Max(304f, topCenterMin.X);
+        float windLeftX = availW - EdgeMargin - windW;
+        float maxTopCenterX = MathF.Max(EdgeMargin + topCenterW * 0.5f, windLeftX - 16f - topCenterW * 0.5f);
+        float topCenterX = MathF.Min(availW * 0.5f, maxTopCenterX);
+        _topCenterAnchor.OffsetLeft = topCenterX - topCenterW * 0.5f;
+        _topCenterAnchor.OffsetRight = topCenterX + topCenterW * 0.5f;
+        _topCenterAnchor.OffsetTop = EdgeMargin;
+        _topCenterAnchor.OffsetBottom = EdgeMargin + topCenterMin.Y;
+
+        // 3. Bottom-Center Build/Tools Dock + Bottom-Right Slow-Mo Pill with guaranteed >= 16px separation
+        Vector2 dockMin = _dockPanel.GetCombinedMinimumSize();
+        Vector2 dockAnchorMin = _bottomCenterAnchor.GetCombinedMinimumSize();
+        Vector2 pillMin = _bottomRightPillPanel.GetCombinedMinimumSize();
+        Vector2 brAnchorMin = _bottomRightAnchor.GetCombinedMinimumSize();
+
+        float dockW = MathF.Max(360f, dockMin.X);
+        float dockH = MathF.Max(78f, dockMin.Y);
+        float dockAnchorW = MathF.Max(dockW, dockAnchorMin.X);
+        float dockAnchorH = MathF.Max(dockH, dockAnchorMin.Y);
+        float pillW = MathF.Max(156f, pillMin.X);
+        float brAnchorW = MathF.Max(pillW, brAnchorMin.X);
+        float brAnchorH = MathF.Max(36f, brAnchorMin.Y);
+
+        const float minGap = 16f;
+        float pillLeftX = availW - EdgeMargin - pillW;
+        float maxDockWidthSideBySide = pillLeftX - minGap - EdgeMargin;
+
+        if (dockW <= maxDockWidthSideBySide)
+        {
+            // Center dock within remaining canvas (viewportWidth - drawerReserve), clamped >= 16px clear of Slow-Mo pill
+            float idealDockLeft = (availW - dockW) * 0.5f;
+            float clampedDockLeft = MathF.Max(EdgeMargin, MathF.Min(idealDockLeft, pillLeftX - minGap - dockW));
+            float dockCenterX = clampedDockLeft + dockW * 0.5f;
+
+            _bottomCenterAnchor.OffsetLeft = dockCenterX - dockAnchorW * 0.5f;
+            _bottomCenterAnchor.OffsetRight = dockCenterX + dockAnchorW * 0.5f;
+            _bottomCenterAnchor.OffsetBottom = -EdgeMargin;
+            _bottomCenterAnchor.OffsetTop = -EdgeMargin - dockAnchorH;
+
+            _bottomRightAnchor.OffsetRight = rightEdgeFromVpRight;
+            _bottomRightAnchor.OffsetLeft = rightEdgeFromVpRight - brAnchorW;
+            _bottomRightAnchor.OffsetBottom = -EdgeMargin;
+            _bottomRightAnchor.OffsetTop = -EdgeMargin - brAnchorH;
+        }
+        else
+        {
+            // Narrow available width fallback: center dock at bottom and cleanly stack Slow-Mo pill above dock right edge
+            float dockCenterX = MathF.Max(EdgeMargin + dockW * 0.5f, availW * 0.5f);
+            _bottomCenterAnchor.OffsetLeft = dockCenterX - dockAnchorW * 0.5f;
+            _bottomCenterAnchor.OffsetRight = dockCenterX + dockAnchorW * 0.5f;
+            _bottomCenterAnchor.OffsetBottom = -EdgeMargin;
+            _bottomCenterAnchor.OffsetTop = -EdgeMargin - dockAnchorH;
+
+            float liftedBottom = -(EdgeMargin + dockH + 10f);
+            _bottomRightAnchor.OffsetRight = rightEdgeFromVpRight;
+            _bottomRightAnchor.OffsetLeft = rightEdgeFromVpRight - brAnchorW;
+            _bottomRightAnchor.OffsetBottom = liftedBottom;
+            _bottomRightAnchor.OffsetTop = liftedBottom - brAnchorH;
+        }
+    }
+
+    private void ShowToast(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return;
+        _toastLabel.Text = message;
+        _toastTimer = 0f;
+        _toastDuration = 2.6f;
+        _toastActive = true;
+        _toastPanel.Visible = true;
+        _toastPanel.Modulate = new Color(1f, 1f, 1f, 0f);
+        QueueResponsiveLayout();
+    }
+
+    private void UpdateToast(float unscaledDt)
+    {
+        if (!_toastActive) return;
+
+        _toastTimer += unscaledDt;
+        const float fadeIn = 0.14f;
+        const float fadeOut = 0.45f;
+
+        float alpha;
+        if (_toastTimer < fadeIn)
+            alpha = _toastTimer / fadeIn;
+        else if (_toastTimer < _toastDuration - fadeOut)
+            alpha = 1f;
+        else if (_toastTimer < _toastDuration)
+            alpha = 1f - (_toastTimer - (_toastDuration - fadeOut)) / fadeOut;
+        else
+        {
+            _toastActive = false;
+            _toastPanel.Visible = false;
+            return;
+        }
+
+        _toastPanel.Modulate = new Color(1f, 1f, 1f, Mathf.Clamp(alpha, 0f, 1f));
+    }
+
+    private bool CloseAllPopovers()
+    {
+        bool closedAny = _helpPopover.Visible || _utilityPopover.Visible || _saveBpPopover.Visible || _arenaPopover.Visible;
+        _helpPopover.Visible = false;
+        _utilityPopover.Visible = false;
+        _saveBpPopover.Visible = false;
+        _arenaPopover.Visible = false;
+        _helpBtn.SetPressedNoSignal(false);
+        _utilityBtn.SetPressedNoSignal(false);
+        if (closedAny) QueueResponsiveLayout();
+        return closedAny;
+    }
+
+    private void ClosePrebuiltPopovers()
+    {
+        bool closed = _saveBpPopover.Visible || _arenaPopover.Visible;
+        _saveBpPopover.Visible = false;
+        _arenaPopover.Visible = false;
+        if (closed) QueueResponsiveLayout();
+    }
+
+    private static string FormatDisplayName(string raw)
+    {
+        var words = raw.Replace('_', ' ').Replace('-', ' ').Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return string.Join(' ', words.Select(w =>
+            char.ToUpper(w[0], CultureInfo.InvariantCulture) + (w.Length > 1 ? w[1..] : "")));
+    }
+
+    private static string SanitizeFileName(string? input, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(input)) return fallback;
+        var chars = input.Trim().ToLowerInvariant()
+            .Select(c => char.IsLetterOrDigit(c) || c == '_' || c == '-' ? c : '_')
+            .ToArray();
+        string cleaned = new string(chars).Trim('_');
+        return string.IsNullOrWhiteSpace(cleaned) ? fallback : cleaned;
+    }
+}
