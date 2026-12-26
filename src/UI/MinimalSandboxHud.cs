@@ -101,6 +101,11 @@ public partial class MinimalSandboxHud : CanvasLayer
     private float _toastDuration;
     private bool _toastActive;
 
+    // 5. Top-Left Cinema Mood & Camera Lens Strip
+    private PanelContainer _cinemaStripCard = null!;
+    private readonly Dictionary<LightingPresetKind, Button> _lightingButtons = new();
+    private readonly Dictionary<CameraLensMode, Button> _lensButtons = new();
+
     // Runtime sync & ToolController loose binding
     private bool _rewindKeyHeld;
     private float _drawerShiftT;
@@ -139,6 +144,8 @@ public partial class MinimalSandboxHud : CanvasLayer
             svc.CustomizerVisibilityChanged += OnCustomizerVisibilityChanged;
             svc.CatalogChanged += OnCatalogChanged;
             svc.StatusToastRequested += OnStatusToastRequested;
+            svc.LightingPresetChanged += OnLightingPresetChanged;
+            svc.LensModeChanged += OnLensModeChanged;
 
             _root.Visible = svc.HudVisible;
             _drawerShiftT = svc.CustomizerOpen ? 1f : 0f;
@@ -178,6 +185,8 @@ public partial class MinimalSandboxHud : CanvasLayer
             svc.CustomizerVisibilityChanged -= OnCustomizerVisibilityChanged;
             svc.CatalogChanged -= OnCatalogChanged;
             svc.StatusToastRequested -= OnStatusToastRequested;
+            svc.LightingPresetChanged -= OnLightingPresetChanged;
+            svc.LensModeChanged -= OnLensModeChanged;
         }
     }
 
@@ -402,10 +411,79 @@ public partial class MinimalSandboxHud : CanvasLayer
         _root.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         AddChild(_root);
 
+        BuildTopLeftCinemaStrip();
         BuildTopCenterIndicators();
         BuildTopRightWindDial();
         BuildBottomCenterDock();
         BuildBottomRightSlowMoControls();
+    }
+
+    // --- Top-Left Compact Cinema Mood & Camera Lens Strip ---
+    private void BuildTopLeftCinemaStrip()
+    {
+        _cinemaStripCard = new PanelContainer
+        {
+            Name = "CinemaMoodLensStrip",
+            MouseFilter = Control.MouseFilterEnum.Stop,
+            AnchorLeft = 0f,
+            AnchorRight = 0f,
+            AnchorTop = 0f,
+            AnchorBottom = 0f,
+            OffsetLeft = EdgeMargin,
+            OffsetTop = EdgeMargin
+        };
+        var stripStyle = UiThemeFactory.CreateGlassPanelStyle(UiThemeFactory.GlassDark, 12, 8, 6, withShadow: true);
+        stripStyle.BorderColor = UiThemeFactory.BorderHairlineStrong;
+        _cinemaStripCard.AddThemeStyleboxOverride("panel", stripStyle);
+        _root.AddChild(_cinemaStripCard);
+
+        var row = new HBoxContainer();
+        row.AddThemeConstantOverride("separation", 4);
+
+        (LightingPresetKind Preset, string Label, string Tip)[] moods =
+        [
+            (LightingPresetKind.DaylightPhotoStudio, "Daylight", "Daylight Photo Studio lighting (AgX)"),
+            (LightingPresetKind.GoldenHourCinematic, "Golden", "Golden Hour Cinematic sun & warm sky"),
+            (LightingPresetKind.DarkHolodeck, "Holodeck", "Dark Holodeck — vivid cyan hologram frontier")
+        ];
+        foreach (var (preset, label, tip) in moods)
+        {
+            var p = preset;
+            var btn = UiThemeFactory.CreatePillButton(label, true, tip, 11, 8, 4);
+            btn.Pressed += () =>
+            {
+                if (Services == null) return;
+                Services.ApplyLightingPreset(p);
+                Services.Audio?.PlayUiClick(1.10f);
+                SyncCinemaStripVisuals();
+            };
+            _lightingButtons[p] = btn;
+            row.AddChild(btn);
+        }
+
+        row.AddChild(UiThemeFactory.CreateHairlineVDivider(18f));
+
+        (CameraLensMode Mode, string Label, string Tip)[] lenses =
+        [
+            (CameraLensMode.TelephotoIsometric, "Tele 16°", "Telephoto Isometric lens (16° FOV cinema depth)"),
+            (CameraLensMode.TrueOrthographic, "Ortho", "True Orthographic architectural lens")
+        ];
+        foreach (var (mode, label, tip) in lenses)
+        {
+            var m = mode;
+            var btn = UiThemeFactory.CreatePillButton(label, true, tip, 11, 8, 4);
+            btn.Pressed += () =>
+            {
+                if (Services == null) return;
+                Services.SetCameraLensMode(m);
+                Services.Audio?.PlayUiClick(1.06f);
+                SyncCinemaStripVisuals();
+            };
+            _lensButtons[m] = btn;
+            row.AddChild(btn);
+        }
+
+        _cinemaStripCard.AddChild(row);
     }
 
     // --- 4. Top-Center Dynamic Rewind Bar & Auto-Fading Toasts ---
@@ -1605,6 +1683,7 @@ public partial class MinimalSandboxHud : CanvasLayer
         OnToolChanged(svc.ActiveTool);
         OnSlowMoChanged(svc.SlowMoEnabled);
         OnCustomizerVisibilityChanged(svc.CustomizerOpen);
+        SyncCinemaStripVisuals();
         UpdatePieceSelectionVisuals();
         UpdateMaterialSelectionVisuals();
         UpdatePropSelectionVisuals();
@@ -1674,9 +1753,34 @@ public partial class MinimalSandboxHud : CanvasLayer
     private void OnCatalogChanged()
     {
         RebuildMaterialSwatches();
+        SyncCinemaStripVisuals();
         SyncWindVisuals();
         UpdateWaterModeVisuals();
         QueueResponsiveLayout();
+    }
+
+    private void OnLightingPresetChanged(LightingPresetKind preset)
+    {
+        SyncCinemaStripVisuals();
+    }
+
+    private void OnLensModeChanged(CameraLensMode mode)
+    {
+        SyncCinemaStripVisuals();
+    }
+
+    private void SyncCinemaStripVisuals()
+    {
+        var svc = Services;
+        if (svc == null) return;
+
+        var activePreset = svc.Catalog.Atmosphere.LightingPreset;
+        foreach (var kv in _lightingButtons)
+            kv.Value.SetPressedNoSignal(kv.Key == activePreset);
+
+        var activeLens = svc.Camera?.LensMode ?? svc.Catalog.Atmosphere.LensMode;
+        foreach (var kv in _lensButtons)
+            kv.Value.SetPressedNoSignal(kv.Key == activeLens);
     }
 
     private void OnStatusToastRequested(string message)
@@ -1687,6 +1791,10 @@ public partial class MinimalSandboxHud : CanvasLayer
         {
             return;
         }
+
+        // Suppress frame-0 bootstrap initialization toasts so opening showcase frame stays spotless
+        if (_startupElapsedSec < 0.08f)
+            return;
 
         ShowToast(message);
     }
@@ -1768,7 +1876,7 @@ public partial class MinimalSandboxHud : CanvasLayer
 
     private void ApplyResponsiveLayout()
     {
-        if (!IsInsideTree() || _windCard == null || _bottomCenterAnchor == null || _bottomRightAnchor == null || _topCenterAnchor == null)
+        if (!IsInsideTree() || _windCard == null || _bottomCenterAnchor == null || _bottomRightAnchor == null || _topCenterAnchor == null || _cinemaStripCard == null)
             return;
 
         var vp = GetViewport();
@@ -1780,6 +1888,15 @@ public partial class MinimalSandboxHud : CanvasLayer
         float availW = MathF.Max(320f, vpW - drawerReserve);
         float rightEdgeFromVpRight = -(EdgeMargin + drawerReserve);
 
+        // 0. Top-Left Cinema Mood & Camera Lens Strip
+        Vector2 cinemaMin = _cinemaStripCard.GetCombinedMinimumSize();
+        float cinemaW = MathF.Max(260f, cinemaMin.X);
+        float cinemaH = MathF.Max(34f, cinemaMin.Y);
+        _cinemaStripCard.OffsetLeft = EdgeMargin;
+        _cinemaStripCard.OffsetRight = EdgeMargin + cinemaW;
+        _cinemaStripCard.OffsetTop = EdgeMargin;
+        _cinemaStripCard.OffsetBottom = EdgeMargin + cinemaH;
+
         // 1. Top-Right Wind Dial Card hugs right edge of available viewport left of F1 drawer
         Vector2 windMin = _windCard.GetCombinedMinimumSize();
         float windW = MathF.Max(136f, windMin.X);
@@ -1789,16 +1906,30 @@ public partial class MinimalSandboxHud : CanvasLayer
         _windCard.OffsetTop = EdgeMargin;
         _windCard.OffsetBottom = EdgeMargin + windH;
 
-        // 2. Top-Center Rewind Bar & Toast centered inside remaining viewport, clamped clear of Wind Dial
+        // 2. Top-Center Rewind Bar & Toast centered inside remaining viewport, clamped clear of BOTH Top-Left Cinema Strip & Top-Right Wind Dial
         Vector2 topCenterMin = _topCenterAnchor.GetCombinedMinimumSize();
         float topCenterW = MathF.Max(304f, topCenterMin.X);
+        float cinemaRightX = EdgeMargin + cinemaW;
         float windLeftX = availW - EdgeMargin - windW;
-        float maxTopCenterX = MathF.Max(EdgeMargin + topCenterW * 0.5f, windLeftX - 16f - topCenterW * 0.5f);
-        float topCenterX = MathF.Min(availW * 0.5f, maxTopCenterX);
+        float minTopCenterX = cinemaRightX + 16f + topCenterW * 0.5f;
+        float maxTopCenterX = windLeftX - 16f - topCenterW * 0.5f;
+
+        float topCenterX;
+        float topCenterY;
+        if (minTopCenterX <= maxTopCenterX)
+        {
+            topCenterX = Math.Clamp(availW * 0.5f, minTopCenterX, maxTopCenterX);
+            topCenterY = EdgeMargin;
+        }
+        else
+        {
+            topCenterX = MathF.Max(EdgeMargin + topCenterW * 0.5f, MathF.Min(availW * 0.5f, maxTopCenterX));
+            topCenterY = EdgeMargin + cinemaH + 8f;
+        }
         _topCenterAnchor.OffsetLeft = topCenterX - topCenterW * 0.5f;
         _topCenterAnchor.OffsetRight = topCenterX + topCenterW * 0.5f;
-        _topCenterAnchor.OffsetTop = EdgeMargin;
-        _topCenterAnchor.OffsetBottom = EdgeMargin + topCenterMin.Y;
+        _topCenterAnchor.OffsetTop = topCenterY;
+        _topCenterAnchor.OffsetBottom = topCenterY + topCenterMin.Y;
 
         // 3. Bottom-Center Build/Tools Dock + Bottom-Right Slow-Mo Pill with guaranteed >= 16px separation
         Vector2 dockMin = _dockPanel.GetCombinedMinimumSize();

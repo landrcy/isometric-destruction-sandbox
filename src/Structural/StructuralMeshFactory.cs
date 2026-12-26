@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using DestructionSandbox.Core;
 using DestructionSandbox.Data;
 using DestructionSandbox.Render;
 using Godot;
@@ -24,9 +25,22 @@ public static class StructuralLayers
     public const uint ShardMask = Baseplate | StaticStructure | CompoundIsland | VoronoiShard | InteractiveProp | ToolProjectile;
 }
 
+/// <summary>
+/// Canonical multi-surface material roles authored in Blender GLBs and mapped to PbrMaterialFactory.
+/// </summary>
+public enum SurfaceSlotRole : byte
+{
+    OuterFacade = 0,
+    FractureInterior = 1,
+    Rebar = 2,
+    FrameMetal = 3,
+    GlassPane = 4
+}
+
 public sealed class IntactPieceTemplate
 {
     public required Mesh MainMesh { get; init; }
+    public required SurfaceSlotRole[] MainSurfaceRoles { get; init; }
     public Transform3D MainTransform { get; init; } = Transform3D.Identity;
     public required Shape3D CollisionShape { get; init; }
     public Transform3D ShapeTransform { get; init; } = Transform3D.Identity;
@@ -40,6 +54,7 @@ public sealed class IntactPieceTemplate
 public sealed class FractureChunkTemplate
 {
     public required Mesh ChunkMesh { get; init; }
+    public required SurfaceSlotRole[] SurfaceRoles { get; init; }
     public required Shape3D ChunkShape { get; init; }
     public Vector3 LocalOffset { get; init; }
     public float MassFraction { get; init; } = 0.125f;
@@ -47,8 +62,9 @@ public sealed class FractureChunkTemplate
 }
 
 /// <summary>
-/// Loads and caches intact and Voronoi-fractured .glb meshes with graceful beveled procedural
-/// fallbacks so Engine 1 looks sharp even before Blender exports are imported.
+/// Loads and caches multi-surface intact and sharp triangular Voronoi-fractured .glb meshes
+/// (preserving OuterFacade / FractureInterior / Rebar / FrameMetal / GlassPane slots)
+/// with graceful architectural and jagged triangular rebar procedural fallbacks.
 /// </summary>
 public sealed class StructuralMeshFactory
 {
@@ -63,6 +79,57 @@ public sealed class StructuralMeshFactory
 
     public static float RotYToRadians(int rotY) =>
         -(((rotY % 4) + 4) % 4) * (Mathf.Pi * 0.5f);
+
+    public static float GetSolidCoreHalfExtent()
+    {
+        int sizeMeters = SandboxServices.Instance?.TestbedPlate?.SizeMeters
+            ?? SandboxServices.Instance?.Catalog?.Atmosphere.BaseplateSizeMeters
+            ?? 64;
+        return Mathf.Max(8.0f, sizeMeters * 0.5f);
+    }
+
+    public static bool IsPastHologramFrontier(Vector3 worldPos, float halfCore) =>
+        Mathf.Max(Mathf.Abs(worldPos.X), Mathf.Abs(worldPos.Z)) > halfCore + 1.0f;
+
+    public static bool ShouldIncludeRebar(MaterialSpec mat) =>
+        mat.FractureStyle != FractureArchetype.Splinter
+        && mat.FractureStyle != FractureArchetype.GlassShatter
+        && !mat.Id.Equals("wood", StringComparison.OrdinalIgnoreCase)
+        && !mat.Id.Equals("glass", StringComparison.OrdinalIgnoreCase);
+
+    public static Color GetMaterialDustTint(MaterialSpec mat)
+    {
+        if (mat.Id.Equals("concrete", StringComparison.OrdinalIgnoreCase))
+            return new Color(0.76f, 0.75f, 0.72f, 1.0f);
+        if (mat.Id.Equals("brick", StringComparison.OrdinalIgnoreCase))
+            return new Color(0.75f, 0.44f, 0.34f, 1.0f);
+        if (mat.Id.Equals("wood", StringComparison.OrdinalIgnoreCase))
+            return new Color(0.70f, 0.56f, 0.38f, 1.0f);
+        if (mat.Id.Equals("steel", StringComparison.OrdinalIgnoreCase))
+            return new Color(0.52f, 0.56f, 0.62f, 1.0f);
+        if (mat.Id.Equals("glass", StringComparison.OrdinalIgnoreCase))
+            return new Color(0.84f, 0.92f, 0.96f, 1.0f);
+
+        try
+        {
+            Color baseCol = Color.FromHtml(mat.AlbedoHex);
+            return baseCol.Lerp(new Color(0.74f, 0.72f, 0.69f, 1.0f), 0.45f);
+        }
+        catch
+        {
+            return new Color(0.75f, 0.74f, 0.71f, 1.0f);
+        }
+    }
+
+    public static float GetMaterialDustIntensityScale(MaterialSpec mat) => mat.FractureStyle switch
+    {
+        FractureArchetype.Slab => 1.15f,
+        FractureArchetype.Masonry => 1.25f,
+        FractureArchetype.Splinter => 0.72f,
+        FractureArchetype.MetalBend => 0.38f,
+        FractureArchetype.GlassShatter => 0.32f,
+        _ => 0.90f
+    };
 
     public static void ApplyInstanceThermalStress(
         GeometryInstance3D inst,
@@ -79,38 +146,124 @@ public sealed class StructuralMeshFactory
         inst.SetInstanceShaderParameter("u_local_triplanar", localTriplanar ? 1.0f : 0.0f);
     }
 
-    public static Material GetSharedPbrMaterial(MaterialSpec spec, bool isGlassPane = false)
+    public static Material GetSharedPbrMaterial(MaterialSpec spec, SurfaceSlotRole role)
     {
         try
         {
-            return isGlassPane
-                ? PbrMaterialFactory.GetGlassPaneMaterial()
-                : PbrMaterialFactory.GetMaterial(spec);
+            return role switch
+            {
+                SurfaceSlotRole.GlassPane => PbrMaterialFactory.GetGlassPaneMaterial(),
+                SurfaceSlotRole.FractureInterior => PbrMaterialFactory.GetInteriorFractureMaterial(spec),
+                SurfaceSlotRole.Rebar => PbrMaterialFactory.GetRebarMaterial(),
+                SurfaceSlotRole.FrameMetal => PbrMaterialFactory.GetFrameMetalMaterial(),
+                _ => PbrMaterialFactory.GetMaterial(spec)
+            };
         }
         catch
         {
-            return BuildFallbackStandardMaterial(spec, isGlassPane);
+            return BuildFallbackStandardMaterial(spec, role);
         }
     }
 
-    private static StandardMaterial3D BuildFallbackStandardMaterial(MaterialSpec spec, bool isGlassPane)
+    public static Material GetSharedPbrMaterial(MaterialSpec spec, bool isGlassPane = false) =>
+        GetSharedPbrMaterial(spec, isGlassPane ? SurfaceSlotRole.GlassPane : SurfaceSlotRole.OuterFacade);
+
+    /// <summary>
+    /// Assigns per-surface PBR materials cleanly without clobbering multi-slot meshes via MaterialOverride.
+    /// </summary>
+    public static void ApplySurfaceMaterials(
+        MeshInstance3D meshInst,
+        SurfaceSlotRole[]? surfaceRoles,
+        MaterialSpec spec,
+        bool isGlassPane = false)
     {
-        var mat = new StandardMaterial3D
+        if (meshInst == null || !GodotObject.IsInstanceValid(meshInst)) return;
+
+        meshInst.MaterialOverride = null;
+        Mesh? mesh = meshInst.Mesh;
+        if (mesh == null) return;
+
+        int surfCount = mesh.GetSurfaceCount();
+        for (int s = 0; s < surfCount; s++)
         {
-            AlbedoColor = isGlassPane
-                ? new Color(0.75f, 0.90f, 0.94f, 0.34f)
-                : Color.FromHtml(spec.AlbedoHex),
-            Roughness = isGlassPane ? 0.08f : spec.Roughness,
-            Metallic = isGlassPane ? 0.05f : spec.Metallic
-        };
-        if (isGlassPane || spec.Transmission > 0.1f)
-        {
-            mat.Transparency = BaseMaterial3D.TransparencyEnum.Alpha;
-            var c = mat.AlbedoColor;
-            c.A = Mathf.Clamp(1.0f - spec.Transmission * 0.72f, 0.22f, 0.85f);
-            mat.AlbedoColor = c;
+            SurfaceSlotRole role;
+            if (isGlassPane)
+            {
+                role = SurfaceSlotRole.GlassPane;
+            }
+            else if (surfaceRoles != null && s < surfaceRoles.Length)
+            {
+                role = surfaceRoles[s];
+            }
+            else
+            {
+                role = SurfaceSlotRole.OuterFacade;
+            }
+
+            meshInst.SetSurfaceOverrideMaterial(s, GetSharedPbrMaterial(spec, role));
         }
-        return mat;
+    }
+
+    private static StandardMaterial3D BuildFallbackStandardMaterial(MaterialSpec spec, SurfaceSlotRole role)
+    {
+        switch (role)
+        {
+            case SurfaceSlotRole.Rebar:
+                return new StandardMaterial3D
+                {
+                    AlbedoColor = new Color(0.24f, 0.17f, 0.14f, 1.0f),
+                    Roughness = 0.72f,
+                    Metallic = 0.76f
+                };
+
+            case SurfaceSlotRole.FrameMetal:
+                return new StandardMaterial3D
+                {
+                    AlbedoColor = new Color(0.14f, 0.16f, 0.19f, 1.0f),
+                    Roughness = 0.34f,
+                    Metallic = 0.85f
+                };
+
+            case SurfaceSlotRole.FractureInterior:
+            {
+                Color baseCol = Color.FromHtml(spec.AlbedoHex);
+                return new StandardMaterial3D
+                {
+                    AlbedoColor = baseCol.Lerp(new Color(0.72f, 0.70f, 0.66f, 1.0f), 0.25f),
+                    Roughness = Mathf.Clamp(spec.Roughness + 0.12f, 0.25f, 0.98f),
+                    Metallic = spec.Metallic * 0.5f
+                };
+            }
+
+            case SurfaceSlotRole.GlassPane:
+            {
+                return new StandardMaterial3D
+                {
+                    AlbedoColor = new Color(0.60f, 0.84f, 0.92f, 0.36f),
+                    Roughness = 0.06f,
+                    Metallic = 0.08f,
+                    Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+                };
+            }
+
+            default:
+            {
+                var mat = new StandardMaterial3D
+                {
+                    AlbedoColor = Color.FromHtml(spec.AlbedoHex),
+                    Roughness = spec.Roughness,
+                    Metallic = spec.Metallic
+                };
+                if (spec.Transmission > 0.1f)
+                {
+                    mat.Transparency = BaseMaterial3D.TransparencyEnum.Alpha;
+                    var c = mat.AlbedoColor;
+                    c.A = Mathf.Clamp(1.0f - spec.Transmission * 0.72f, 0.22f, 0.85f);
+                    mat.AlbedoColor = c;
+                }
+                return mat;
+            }
+        }
     }
 
     public void ClearCaches()
@@ -135,13 +288,14 @@ public sealed class StructuralMeshFactory
         string[] paths = piece.FractureVariantPaths;
         int variantIdx = paths.Length > 0 ? Math.Abs(variantSeed) % paths.Length : 0;
         string path = paths.Length > 0 ? paths[variantIdx] : string.Empty;
-        string cacheKey = $"{piece.Id}|v{variantIdx}|{mat.FractureStyle}|{piece.FractureChunkCount}";
+        bool includeRebar = ShouldIncludeRebar(mat);
+        string cacheKey = $"{piece.Id}|v{variantIdx}|r{(includeRebar ? 1 : 0)}|{mat.FractureStyle}|{piece.FractureChunkCount}";
 
         if (_fractureCache.TryGetValue(cacheKey, out var cached))
             return cached;
 
-        FractureChunkTemplate[]? loaded = !string.IsNullOrEmpty(path) ? TryLoadFractureGlb(path) : null;
-        var chunks = loaded ?? BuildProceduralFractureChunks(piece, mat, variantSeed);
+        FractureChunkTemplate[]? loaded = !string.IsNullOrEmpty(path) ? TryLoadFractureGlb(path, includeRebar) : null;
+        var chunks = loaded ?? BuildProceduralFractureChunks(piece, mat, variantSeed, includeRebar);
         _fractureCache[cacheKey] = chunks;
         return chunks;
     }
@@ -152,32 +306,32 @@ public sealed class StructuralMeshFactory
         if (_fractureCache.TryGetValue(key, out var cached))
             return cached;
 
-        FractureChunkTemplate[]? loaded = TryLoadFractureGlb(GlassPaneFracturePath);
+        FractureChunkTemplate[]? loaded = TryLoadFractureGlb(GlassPaneFracturePath, includeRebar: false);
         if (loaded != null && loaded.Length > 0)
         {
             _fractureCache[key] = loaded;
             return loaded;
         }
 
-        // Procedural crisp glass pane shards centered in the window opening (1.16m x 1.16m x 0.05m at y=1.0m)
+        // Procedural sharp triangular glass daggers centered in the window opening (1.16m x 1.16m x 0.04m at y=1.0m)
         var pseudoPiece = new PieceSpec
         {
             Id = "glass_pane",
-            SizeMeters = [1.16f, 1.16f, 0.05f],
-            BevelWidth = 0.004f,
-            FractureChunkCount = 8,
+            SizeMeters = [1.16f, 1.16f, 0.045f],
+            BevelWidth = 0.003f,
+            FractureChunkCount = 12,
             GrainStretch = [1.0f, 1.0f, 0.25f]
         };
         var glassMat = new MaterialSpec { Id = "glass", FractureStyle = FractureArchetype.GlassShatter };
-        var rawChunks = BuildProceduralFractureChunks(pseudoPiece, glassMat, variantSeed + 17);
+        var rawChunks = BuildProceduralFractureChunks(pseudoPiece, glassMat, variantSeed + 17, includeRebar: false);
 
-        // Offset procedural glass shards upward so they match window opening center (Y=0.42..1.58)
         var shifted = new FractureChunkTemplate[rawChunks.Length];
         for (int i = 0; i < rawChunks.Length; i++)
         {
             shifted[i] = new FractureChunkTemplate
             {
                 ChunkMesh = rawChunks[i].ChunkMesh,
+                SurfaceRoles = [SurfaceSlotRole.GlassPane],
                 ChunkShape = rawChunks[i].ChunkShape,
                 LocalOffset = rawChunks[i].LocalOffset + new Vector3(0f, 0.42f, 0f),
                 MassFraction = rawChunks[i].MassFraction,
@@ -190,8 +344,47 @@ public sealed class StructuralMeshFactory
     }
 
     // -------------------------------------------------------------------------
-    // GLB Loaders (Blender Forge Integration)
+    // Multi-Surface GLB Loaders (Blender Forge Wave 4 Contract)
     // -------------------------------------------------------------------------
+
+    private static SurfaceSlotRole ClassifySurfaceRole(string? matName, string? nodeName, int surfaceIdx, bool isFractured)
+    {
+        string m = matName ?? string.Empty;
+        string n = nodeName ?? string.Empty;
+
+        if (m.Contains("Rebar", StringComparison.OrdinalIgnoreCase) || n.Contains("Rebar", StringComparison.OrdinalIgnoreCase))
+            return SurfaceSlotRole.Rebar;
+        if (m.Contains("FrameMetal", StringComparison.OrdinalIgnoreCase) || m.Contains("Mullion", StringComparison.OrdinalIgnoreCase)
+            || n.Contains("FrameMetal", StringComparison.OrdinalIgnoreCase) || n.Contains("Mullion", StringComparison.OrdinalIgnoreCase))
+            return SurfaceSlotRole.FrameMetal;
+        if (m.Contains("FractureInterior", StringComparison.OrdinalIgnoreCase) || m.Contains("Interior", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("CutFace", StringComparison.OrdinalIgnoreCase))
+            return SurfaceSlotRole.FractureInterior;
+        if (m.Contains("GlassPane", StringComparison.OrdinalIgnoreCase) || m.Contains("Glass", StringComparison.OrdinalIgnoreCase)
+            || n.Contains("GlassPane", StringComparison.OrdinalIgnoreCase))
+            return SurfaceSlotRole.GlassPane;
+        if (m.Contains("OuterFacade", StringComparison.OrdinalIgnoreCase) || m.Contains("Outer", StringComparison.OrdinalIgnoreCase))
+            return SurfaceSlotRole.OuterFacade;
+
+        if (isFractured)
+        {
+            return surfaceIdx switch
+            {
+                1 => SurfaceSlotRole.FractureInterior,
+                2 => SurfaceSlotRole.Rebar,
+                _ => SurfaceSlotRole.OuterFacade
+            };
+        }
+
+        return surfaceIdx == 1 ? SurfaceSlotRole.FrameMetal : SurfaceSlotRole.OuterFacade;
+    }
+
+    private sealed class SurfaceBucket
+    {
+        public readonly List<Vector3> Verts = new(96);
+        public readonly List<Vector3> Norms = new(96);
+        public readonly List<Vector2> Uvs = new(96);
+    }
 
     private static IntactPieceTemplate? TryLoadIntactGlb(PieceSpec piece)
     {
@@ -206,32 +399,73 @@ public sealed class StructuralMeshFactory
             Node root = packed.Instantiate();
             try
             {
-                var mainMeshes = new List<(Mesh Mesh, Transform3D Xform)>();
-                Mesh? glassMesh = null;
-                Transform3D glassXform = Transform3D.Identity;
+                var found = new List<(Mesh Mesh, Transform3D Xform, string NodeName)>();
+                CollectAllMeshesRecursive(root, Transform3D.Identity, found);
+                if (found.Count == 0) return null;
 
-                CollectMeshesRecursive(root, Transform3D.Identity, mainMeshes, ref glassMesh, ref glassXform);
-                if (mainMeshes.Count == 0) return null;
+                var roleBuckets = new Dictionary<SurfaceSlotRole, SurfaceBucket>();
+                var glassBucket = new SurfaceBucket();
 
-                Mesh combinedMain;
-                Transform3D mainXform;
-                if (mainMeshes.Count == 1)
+                foreach (var (mesh, xform, nodeName) in found)
                 {
-                    combinedMain = mainMeshes[0].Mesh;
-                    mainXform = mainMeshes[0].Xform;
+                    int surfCount = mesh.GetSurfaceCount();
+                    for (int s = 0; s < surfCount; s++)
+                    {
+                        string? matName = mesh.SurfaceGetMaterial(s)?.ResourceName;
+                        if (string.IsNullOrEmpty(matName)) matName = (mesh as ArrayMesh)?.SurfaceGetName(s);
+
+                        var role = ClassifySurfaceRole(matName, nodeName, s, isFractured: false);
+                        if (role == SurfaceSlotRole.GlassPane)
+                        {
+                            AppendSurfaceToBucket(mesh, s, xform, glassBucket);
+                        }
+                        else
+                        {
+                            if (!roleBuckets.TryGetValue(role, out var bucket))
+                            {
+                                bucket = new SurfaceBucket();
+                                roleBuckets[role] = bucket;
+                            }
+                            AppendSurfaceToBucket(mesh, s, xform, bucket);
+                        }
+                    }
                 }
-                else
+
+                if (roleBuckets.Count == 0) return null;
+
+                // Commit multi-surface intact mesh in deterministic role order: OuterFacade (0), FrameMetal (1), ...
+                var combinedMain = new ArrayMesh();
+                var roleList = new List<SurfaceSlotRole>(roleBuckets.Count);
+                SurfaceSlotRole[] orderedRoles =
+                [
+                    SurfaceSlotRole.OuterFacade,
+                    SurfaceSlotRole.FrameMetal,
+                    SurfaceSlotRole.FractureInterior,
+                    SurfaceSlotRole.Rebar
+                ];
+                foreach (var role in orderedRoles)
                 {
-                    combinedMain = CombineMeshes(mainMeshes);
-                    mainXform = Transform3D.Identity;
+                    if (roleBuckets.TryGetValue(role, out var b) && b.Verts.Count > 0)
+                    {
+                        CommitBucketSurface(combinedMain, b, Vector3.Zero);
+                        roleList.Add(role);
+                    }
                 }
+
+                if (roleList.Count == 0) return null;
 
                 Shape3D mainShape = BuildBestCollisionShape(piece, combinedMain, out Transform3D shapeXform);
+                Mesh? glassMesh = null;
+                Transform3D glassXform = Transform3D.Identity;
                 Shape3D? glassShape = null;
-                Transform3D glassShapeXform = glassXform;
-                if (glassMesh != null)
+                Transform3D glassShapeXform = Transform3D.Identity;
+
+                if (glassBucket.Verts.Count > 0)
                 {
-                    var gaabb = glassMesh.GetAabb();
+                    var gm = new ArrayMesh();
+                    CommitBucketSurface(gm, glassBucket, Vector3.Zero);
+                    glassMesh = gm;
+                    var gaabb = gm.GetAabb();
                     glassShape = new BoxShape3D
                     {
                         Size = new Vector3(
@@ -239,12 +473,11 @@ public sealed class StructuralMeshFactory
                             Mathf.Max(0.08f, gaabb.Size.Y),
                             Mathf.Max(0.08f, gaabb.Size.Z))
                     };
-                    glassShapeXform = glassXform * new Transform3D(Basis.Identity, gaabb.GetCenter());
+                    glassShapeXform = new Transform3D(Basis.Identity, gaabb.GetCenter());
                 }
                 else if (piece.HasGlassPane)
                 {
                     glassMesh = BuildBeveledBoxMesh(new Vector3(1.16f, 1.16f, 0.05f), 0.004f, new Vector3(0f, 1.0f, 0f));
-                    glassXform = Transform3D.Identity;
                     glassShape = new BoxShape3D { Size = new Vector3(1.16f, 1.16f, 0.08f) };
                     glassShapeXform = new Transform3D(Basis.Identity, new Vector3(0f, 1.0f, 0f));
                 }
@@ -252,7 +485,8 @@ public sealed class StructuralMeshFactory
                 return new IntactPieceTemplate
                 {
                     MainMesh = combinedMain,
-                    MainTransform = mainXform,
+                    MainSurfaceRoles = roleList.ToArray(),
+                    MainTransform = Transform3D.Identity,
                     CollisionShape = mainShape,
                     ShapeTransform = shapeXform,
                     GlassPaneMesh = glassMesh,
@@ -273,7 +507,7 @@ public sealed class StructuralMeshFactory
         }
     }
 
-    private static FractureChunkTemplate[]? TryLoadFractureGlb(string resPath)
+    private static FractureChunkTemplate[]? TryLoadFractureGlb(string resPath, bool includeRebar)
     {
         if (string.IsNullOrWhiteSpace(resPath) || !ResourceLoader.Exists(resPath))
             return null;
@@ -286,58 +520,132 @@ public sealed class StructuralMeshFactory
             Node root = packed.Instantiate();
             try
             {
-                var found = new List<(Mesh Mesh, Transform3D Xform)>();
-                Mesh? unusedGlass = null;
-                Transform3D unusedXform = Transform3D.Identity;
-                CollectMeshesRecursive(root, Transform3D.Identity, found, ref unusedGlass, ref unusedXform, separateGlass: false);
+                // Collect each fractured chunk node (grouping any child rebar/submesh under its parent chunk)
+                var chunkGroups = new List<List<(Mesh Mesh, Transform3D Xform, string NodeName)>>();
+                CollectFractureChunkGroups(root, Transform3D.Identity, chunkGroups);
 
-                if (found.Count == 0) return null;
+                if (chunkGroups.Count == 0) return null;
 
-                var chunks = new List<FractureChunkTemplate>(found.Count);
+                var builtChunks = new List<(ArrayMesh Mesh, SurfaceSlotRole[] Roles, Shape3D Shape, Vector3 Centroid, float Vol, float Radius)>(chunkGroups.Count);
                 float totalVol = 0f;
-                var volumes = new float[found.Count];
 
-                for (int i = 0; i < found.Count; i++)
+                foreach (var group in chunkGroups)
                 {
-                    var (mesh, xform) = found[i];
-                    var aabb = mesh.GetAabb();
-                    float vol = Mathf.Max(0.002f, aabb.Size.X * aabb.Size.Y * aabb.Size.Z);
-                    volumes[i] = vol;
+                    var roleBuckets = new Dictionary<SurfaceSlotRole, SurfaceBucket>();
+                    foreach (var (mesh, xform, nodeName) in group)
+                    {
+                        int surfCount = mesh.GetSurfaceCount();
+                        for (int s = 0; s < surfCount; s++)
+                        {
+                            string? matName = mesh.SurfaceGetMaterial(s)?.ResourceName;
+                            if (string.IsNullOrEmpty(matName)) matName = (mesh as ArrayMesh)?.SurfaceGetName(s);
+                            var role = ClassifySurfaceRole(matName, nodeName, s, isFractured: true);
+
+                            if (role == SurfaceSlotRole.Rebar && !includeRebar)
+                                continue;
+
+                            if (!roleBuckets.TryGetValue(role, out var bucket))
+                            {
+                                bucket = new SurfaceBucket();
+                                roleBuckets[role] = bucket;
+                            }
+                            AppendSurfaceToBucket(mesh, s, xform, bucket);
+                        }
+                    }
+
+                    // Compute AABB centroid, volume, and physics hull strictly from non-Rebar structural surfaces!
+                    Vector3 minV = new(float.MaxValue, float.MaxValue, float.MaxValue);
+                    Vector3 maxV = new(float.MinValue, float.MinValue, float.MinValue);
+                    int structuralVertCount = 0;
+
+                    foreach (var kv in roleBuckets)
+                    {
+                        if (kv.Key == SurfaceSlotRole.Rebar) continue;
+                        var verts = kv.Value.Verts;
+                        for (int i = 0; i < verts.Count; i++)
+                        {
+                            minV = minV.Min(verts[i]);
+                            maxV = maxV.Max(verts[i]);
+                            structuralVertCount++;
+                        }
+                    }
+
+                    if (structuralVertCount == 0) continue;
+
+                    Vector3 centroid = (minV + maxV) * 0.5f;
+                    Vector3 span = maxV - minV;
+                    float vol = Mathf.Max(0.002f, span.X * span.Y * span.Z);
+                    float radius = Mathf.Max(0.08f, span.Length() * 0.5f);
                     totalVol += vol;
-                }
 
-                for (int i = 0; i < found.Count; i++)
-                {
-                    var (mesh, xform) = found[i];
-                    Mesh centeredMesh = RecenterMeshToOrigin(mesh, xform, out Vector3 worldCentroid, out float radius);
+                    // Build recentered multi-surface visual ArrayMesh (OuterFacade=0, FractureInterior=1, Rebar=2)
+                    var visualMesh = new ArrayMesh();
+                    var roles = new List<SurfaceSlotRole>(roleBuckets.Count);
+                    SurfaceSlotRole[] orderedRoles =
+                    [
+                        SurfaceSlotRole.OuterFacade,
+                        SurfaceSlotRole.FractureInterior,
+                        SurfaceSlotRole.Rebar,
+                        SurfaceSlotRole.FrameMetal,
+                        SurfaceSlotRole.GlassPane
+                    ];
+
+                    // Build structural-only mesh (excluding Rebar) strictly for compact Jolt ConvexPolygonShape3D
+                    var hullMesh = new ArrayMesh();
+                    foreach (var role in orderedRoles)
+                    {
+                        if (!roleBuckets.TryGetValue(role, out var bucket) || bucket.Verts.Count == 0) continue;
+                        CommitBucketSurface(visualMesh, bucket, centroid);
+                        roles.Add(role);
+
+                        if (role != SurfaceSlotRole.Rebar)
+                        {
+                            CommitBucketSurface(hullMesh, bucket, centroid);
+                        }
+                    }
+
+                    if (roles.Count == 0) continue;
+
                     Shape3D shape;
                     try
                     {
-                        shape = centeredMesh.CreateConvexShape(clean: true, simplify: true);
+                        shape = hullMesh.CreateConvexShape(clean: true, simplify: true);
+                        if (shape is ConvexPolygonShape3D convex)
+                        {
+                            convex.Margin = 0.004f;
+                        }
                     }
                     catch
                     {
-                        var caabb = centeredMesh.GetAabb();
                         shape = new BoxShape3D
                         {
                             Size = new Vector3(
-                                Mathf.Max(0.06f, caabb.Size.X),
-                                Mathf.Max(0.06f, caabb.Size.Y),
-                                Mathf.Max(0.06f, caabb.Size.Z))
+                                Mathf.Max(0.06f, span.X),
+                                Mathf.Max(0.06f, span.Y),
+                                Mathf.Max(0.06f, span.Z))
                         };
                     }
 
-                    chunks.Add(new FractureChunkTemplate
-                    {
-                        ChunkMesh = centeredMesh,
-                        ChunkShape = shape,
-                        LocalOffset = worldCentroid,
-                        MassFraction = totalVol > 0.0001f ? volumes[i] / totalVol : 1f / found.Count,
-                        BoundingRadius = radius
-                    });
+                    builtChunks.Add((visualMesh, roles.ToArray(), shape, centroid, vol, radius));
                 }
 
-                return chunks.ToArray();
+                if (builtChunks.Count == 0) return null;
+
+                var result = new FractureChunkTemplate[builtChunks.Count];
+                for (int i = 0; i < builtChunks.Count; i++)
+                {
+                    var c = builtChunks[i];
+                    result[i] = new FractureChunkTemplate
+                    {
+                        ChunkMesh = c.Mesh,
+                        SurfaceRoles = c.Roles,
+                        ChunkShape = c.Shape,
+                        LocalOffset = c.Centroid,
+                        MassFraction = totalVol > 0.0001f ? c.Vol / totalVol : 1f / builtChunks.Count,
+                        BoundingRadius = c.Radius
+                    };
+                }
+                return result;
             }
             finally
             {
@@ -351,138 +659,95 @@ public sealed class StructuralMeshFactory
         }
     }
 
-    private static void CollectMeshesRecursive(
+    private static void CollectAllMeshesRecursive(
         Node node,
         Transform3D parentXform,
-        List<(Mesh Mesh, Transform3D Xform)> outMeshes,
-        ref Mesh? glassMesh,
-        ref Transform3D glassXform,
-        bool separateGlass = true)
+        List<(Mesh Mesh, Transform3D Xform, string NodeName)> outMeshes)
     {
-        Transform3D curXform = parentXform;
-        if (node is Node3D n3)
-        {
-            curXform = parentXform * n3.Transform;
-        }
-
+        Transform3D curXform = node is Node3D n3 ? parentXform * n3.Transform : parentXform;
         if (node is MeshInstance3D mi && mi.Mesh != null)
         {
-            if (separateGlass && node.Name.ToString().Contains("GlassPane", StringComparison.OrdinalIgnoreCase))
-            {
-                glassMesh = mi.Mesh;
-                glassXform = curXform;
-            }
-            else
-            {
-                outMeshes.Add((mi.Mesh, curXform));
-            }
+            outMeshes.Add((mi.Mesh, curXform, node.Name.ToString()));
         }
 
         int childCount = node.GetChildCount();
         for (int i = 0; i < childCount; i++)
         {
-            CollectMeshesRecursive(node.GetChild(i), curXform, outMeshes, ref glassMesh, ref glassXform, separateGlass);
+            CollectAllMeshesRecursive(node.GetChild(i), curXform, outMeshes);
         }
     }
 
-    private static Mesh CombineMeshes(List<(Mesh Mesh, Transform3D Xform)> parts)
+    private static void CollectFractureChunkGroups(
+        Node node,
+        Transform3D parentXform,
+        List<List<(Mesh Mesh, Transform3D Xform, string NodeName)>> outGroups)
     {
-        var st = new SurfaceTool();
-        st.Begin(Mesh.PrimitiveType.Triangles);
+        Transform3D curXform = node is Node3D n3 ? parentXform * n3.Transform : parentXform;
 
-        foreach (var (mesh, xform) in parts)
+        if (node is MeshInstance3D mi && mi.Mesh != null)
         {
-            int surfCount = mesh.GetSurfaceCount();
-            for (int s = 0; s < surfCount; s++)
+            // This MeshInstance3D represents a fracture chunk (collect any child rebar/submeshes with it)
+            var group = new List<(Mesh, Transform3D, string)>(2)
             {
-                var mdt = new MeshDataTool();
-                if (mdt.CreateFromSurface(mesh as ArrayMesh ?? BakeToArrayMesh(mesh, s), 0) != Error.Ok)
-                    continue;
-
-                var normalBasis = xform.Basis.Inverse().Transposed();
-                int faceCount = mdt.GetFaceCount();
-                for (int f = 0; f < faceCount; f++)
-                {
-                    for (int k = 0; k < 3; k++)
-                    {
-                        int vi = mdt.GetFaceVertex(f, k);
-                        st.SetNormal((normalBasis * mdt.GetVertexNormal(vi)).Normalized());
-                        st.SetUV(mdt.GetVertexUV(vi));
-                        st.AddVertex(xform * mdt.GetVertex(vi));
-                    }
-                }
+                (mi.Mesh, curXform, node.Name.ToString())
+            };
+            int subCount = node.GetChildCount();
+            for (int i = 0; i < subCount; i++)
+            {
+                CollectAllMeshesRecursive(node.GetChild(i), curXform, group);
             }
+            outGroups.Add(group);
+            return;
         }
 
-        return st.Commit();
+        int childCount = node.GetChildCount();
+        for (int i = 0; i < childCount; i++)
+        {
+            CollectFractureChunkGroups(node.GetChild(i), curXform, outGroups);
+        }
     }
 
-    private static ArrayMesh BakeToArrayMesh(Mesh src, int surfaceIdx)
+    private static void AppendSurfaceToBucket(Mesh src, int surfaceIdx, Transform3D xform, SurfaceBucket bucket)
     {
-        var arr = new ArrayMesh();
         var arrays = src.SurfaceGetArrays(surfaceIdx);
-        arr.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
-        return arr;
+        if (arrays.Count <= (int)Mesh.ArrayType.Vertex || arrays[(int)Mesh.ArrayType.Vertex].VariantType == Variant.Type.Nil)
+            return;
+
+        var vArr = (Vector3[])arrays[(int)Mesh.ArrayType.Vertex];
+        var nArr = arrays[(int)Mesh.ArrayType.Normal].VariantType != Variant.Type.Nil
+            ? (Vector3[])arrays[(int)Mesh.ArrayType.Normal]
+            : null;
+        var uvArr = arrays[(int)Mesh.ArrayType.TexUV].VariantType != Variant.Type.Nil
+            ? (Vector2[])arrays[(int)Mesh.ArrayType.TexUV]
+            : null;
+        var idxArr = arrays[(int)Mesh.ArrayType.Index].VariantType != Variant.Type.Nil
+            ? (int[])arrays[(int)Mesh.ArrayType.Index]
+            : null;
+
+        Basis normalBasis = xform.Basis.Inverse().Transposed();
+        int count = idxArr != null ? idxArr.Length : vArr.Length;
+        for (int k = 0; k < count; k++)
+        {
+            int vi = idxArr != null ? idxArr[k] : k;
+            bucket.Verts.Add(xform * vArr[vi]);
+            Vector3 nrm = nArr != null && vi < nArr.Length ? (normalBasis * nArr[vi]).Normalized() : Vector3.Up;
+            bucket.Norms.Add(nrm.LengthSquared() > 0.001f ? nrm : Vector3.Up);
+            bucket.Uvs.Add(uvArr != null && vi < uvArr.Length ? uvArr[vi] : Vector2.Zero);
+        }
     }
 
-    private static Mesh RecenterMeshToOrigin(Mesh src, Transform3D xform, out Vector3 centroid, out float radius)
+    private static void CommitBucketSurface(ArrayMesh dst, SurfaceBucket bucket, Vector3 offsetToSubtract)
     {
-        // Transform vertices into piece-local space, compute exact AABB center, then shift vertices so origin = centroid
-        var verts = new List<Vector3>(64);
-        var norms = new List<Vector3>(64);
-        var uvs = new List<Vector2>(64);
-        var normalBasis = xform.Basis.Inverse().Transposed();
-
-        Vector3 minV = new(float.MaxValue, float.MaxValue, float.MaxValue);
-        Vector3 maxV = new(float.MinValue, float.MinValue, float.MinValue);
-
-        int surfCount = src.GetSurfaceCount();
-        for (int s = 0; s < surfCount; s++)
-        {
-            var arrays = src.SurfaceGetArrays(s);
-            var vArr = (Vector3[])arrays[(int)Mesh.ArrayType.Vertex];
-            var nArr = arrays[(int)Mesh.ArrayType.Normal].VariantType != Variant.Type.Nil
-                ? (Vector3[])arrays[(int)Mesh.ArrayType.Normal]
-                : null;
-            var uvArr = arrays[(int)Mesh.ArrayType.TexUV].VariantType != Variant.Type.Nil
-                ? (Vector2[])arrays[(int)Mesh.ArrayType.TexUV]
-                : null;
-            var idxArr = arrays[(int)Mesh.ArrayType.Index].VariantType != Variant.Type.Nil
-                ? (int[])arrays[(int)Mesh.ArrayType.Index]
-                : null;
-
-            int count = idxArr != null ? idxArr.Length : vArr.Length;
-            for (int k = 0; k < count; k++)
-            {
-                int vi = idxArr != null ? idxArr[k] : k;
-                Vector3 wp = xform * vArr[vi];
-                minV = minV.Min(wp);
-                maxV = maxV.Max(wp);
-                verts.Add(wp);
-                norms.Add(nArr != null && vi < nArr.Length ? (normalBasis * nArr[vi]).Normalized() : Vector3.Up);
-                uvs.Add(uvArr != null && vi < uvArr.Length ? uvArr[vi] : Vector2.Zero);
-            }
-        }
-
-        if (verts.Count == 0)
-        {
-            centroid = xform.Origin;
-            radius = 0.2f;
-            return src;
-        }
-
-        centroid = (minV + maxV) * 0.5f;
-        radius = Mathf.Max(0.08f, (maxV - minV).Length() * 0.5f);
-
         var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Triangles);
-        for (int i = 0; i < verts.Count; i++)
+        int count = bucket.Verts.Count;
+        for (int i = 0; i < count; i++)
         {
-            st.SetNormal(norms[i]);
-            st.SetUV(uvs[i]);
-            st.AddVertex(verts[i] - centroid);
+            st.SetNormal(bucket.Norms[i]);
+            st.SetUV(bucket.Uvs[i]);
+            st.AddVertex(bucket.Verts[i] - offsetToSubtract);
         }
-        return st.Commit();
+        st.Commit(dst);
     }
 
     private static Shape3D BuildBestCollisionShape(PieceSpec piece, Mesh mainMesh, out Transform3D shapeXform)
@@ -511,7 +776,7 @@ public sealed class StructuralMeshFactory
     }
 
     // -------------------------------------------------------------------------
-    // Procedural Beveled Architectural Intact Meshes (Bottom-Center Origin 0,0,0)
+    // Procedural Architectural Fallbacks (Multi-Surface + Bottom-Center Origin)
     // -------------------------------------------------------------------------
 
     private static IntactPieceTemplate BuildProceduralIntactTemplate(PieceSpec piece)
@@ -522,6 +787,7 @@ public sealed class StructuralMeshFactory
         float bevel = Mathf.Clamp(piece.BevelWidth, 0.008f, 0.04f);
 
         Mesh mainMesh;
+        SurfaceSlotRole[] mainRoles = [SurfaceSlotRole.OuterFacade];
         Shape3D mainShape;
         Transform3D shapeXform;
         Mesh? glassMesh = null;
@@ -532,21 +798,41 @@ public sealed class StructuralMeshFactory
         {
             case "window_wall":
             {
-                var st = new SurfaceTool();
-                st.Begin(Mesh.PrimitiveType.Triangles);
-                // Bottom sill, top lintel, left jamb, right jamb surrounding 1.16m x 1.16m opening
-                AppendBeveledBox(st, new Vector3(sx, 0.42f, sz), bevel, new Vector3(0f, 0.21f, 0f));
-                AppendBeveledBox(st, new Vector3(sx, 0.42f, sz), bevel, new Vector3(0f, sy - 0.21f, 0f));
+                var arrMesh = new ArrayMesh();
+
+                // Surface 0: OuterFacade wall frame + extruded stone sill & lintel
+                var stOuter = new SurfaceTool();
+                stOuter.Begin(Mesh.PrimitiveType.Triangles);
+                AppendBeveledBox(stOuter, new Vector3(sx, 0.42f, sz), bevel, new Vector3(0f, 0.21f, 0f));
+                AppendBeveledBox(stOuter, new Vector3(sx, 0.42f, sz), bevel, new Vector3(0f, sy - 0.21f, 0f));
                 float sideW = (sx - 1.16f) * 0.5f;
-                AppendBeveledBox(st, new Vector3(sideW, 1.16f, sz), bevel, new Vector3(-(1.16f + sideW) * 0.5f, 1.0f, 0f));
-                AppendBeveledBox(st, new Vector3(sideW, 1.16f, sz), bevel, new Vector3((1.16f + sideW) * 0.5f, 1.0f, 0f));
-                mainMesh = st.Commit();
+                AppendBeveledBox(stOuter, new Vector3(sideW, 1.16f, sz), bevel, new Vector3(-(1.16f + sideW) * 0.5f, 1.0f, 0f));
+                AppendBeveledBox(stOuter, new Vector3(sideW, 1.16f, sz), bevel, new Vector3((1.16f + sideW) * 0.5f, 1.0f, 0f));
+                // Extruded stone sill & lintel ledges
+                AppendBeveledBox(stOuter, new Vector3(1.30f, 0.08f, sz + 0.08f), 0.01f, new Vector3(0f, 0.42f, 0f));
+                AppendBeveledBox(stOuter, new Vector3(1.30f, 0.08f, sz + 0.08f), 0.01f, new Vector3(0f, sy - 0.42f, 0f));
+                stOuter.Commit(arrMesh);
+
+                // Surface 1: FrameMetal dark anodized aluminum window frame + 2x2 mullions
+                var stMetal = new SurfaceTool();
+                stMetal.Begin(Mesh.PrimitiveType.Triangles);
+                AppendBeveledBox(stMetal, new Vector3(1.18f, 0.055f, 0.14f), 0.006f, new Vector3(0f, 0.45f, 0f));
+                AppendBeveledBox(stMetal, new Vector3(1.18f, 0.055f, 0.14f), 0.006f, new Vector3(0f, 1.55f, 0f));
+                AppendBeveledBox(stMetal, new Vector3(0.055f, 1.16f, 0.14f), 0.006f, new Vector3(-0.56f, 1.0f, 0f));
+                AppendBeveledBox(stMetal, new Vector3(0.055f, 1.16f, 0.14f), 0.006f, new Vector3(0.56f, 1.0f, 0f));
+                // 2x2 interior mullions
+                AppendBeveledBox(stMetal, new Vector3(0.036f, 1.12f, 0.09f), 0.004f, new Vector3(0f, 1.0f, 0f));
+                AppendBeveledBox(stMetal, new Vector3(1.12f, 0.036f, 0.09f), 0.004f, new Vector3(0f, 1.0f, 0f));
+                stMetal.Commit(arrMesh);
+
+                mainMesh = arrMesh;
+                mainRoles = [SurfaceSlotRole.OuterFacade, SurfaceSlotRole.FrameMetal];
 
                 mainShape = new BoxShape3D { Size = new Vector3(sx, sy, sz) };
                 shapeXform = new Transform3D(Basis.Identity, new Vector3(0f, sy * 0.5f, 0f));
 
-                glassMesh = BuildBeveledBoxMesh(new Vector3(1.16f, 1.16f, 0.05f), 0.004f, new Vector3(0f, 1.0f, 0f));
-                glassShape = new BoxShape3D { Size = new Vector3(1.16f, 1.16f, 0.10f) };
+                glassMesh = BuildBeveledBoxMesh(new Vector3(1.14f, 1.14f, 0.04f), 0.003f, new Vector3(0f, 1.0f, 0f));
+                glassShape = new BoxShape3D { Size = new Vector3(1.14f, 1.14f, 0.09f) };
                 glassShapeXform = new Transform3D(Basis.Identity, new Vector3(0f, 1.0f, 0f));
                 break;
             }
@@ -567,7 +853,6 @@ public sealed class StructuralMeshFactory
 
             case "beam":
             {
-                // Architectural I-beam profile along X
                 var st = new SurfaceTool();
                 st.Begin(Mesh.PrimitiveType.Triangles);
                 float flangeH = sy * 0.22f;
@@ -592,7 +877,7 @@ public sealed class StructuralMeshFactory
 
             case "stairs":
             {
-                const int steps = 6;
+                const int steps = 8;
                 var st = new SurfaceTool();
                 st.Begin(Mesh.PrimitiveType.Triangles);
                 float stepD = sz / steps;
@@ -613,10 +898,8 @@ public sealed class StructuralMeshFactory
             {
                 var st = new SurfaceTool();
                 st.Begin(Mesh.PrimitiveType.Triangles);
-                // Top chord, bottom chord, vertical post, and stepped diagonal truss segments
                 AppendBeveledBox(st, new Vector3(sx, 0.24f, sz), bevel * 0.7f, new Vector3(0f, sy - 0.12f, 0f));
                 AppendBeveledBox(st, new Vector3(0.24f, sy, sz), bevel * 0.7f, new Vector3(-sx * 0.5f + 0.12f, sy * 0.5f, 0f));
-                // Diagonal brace bar built as rotated box vertices
                 AppendRotatedBox(
                     st,
                     new Vector3(sx * 1.18f, 0.22f, sz * 0.85f),
@@ -640,6 +923,7 @@ public sealed class StructuralMeshFactory
         return new IntactPieceTemplate
         {
             MainMesh = mainMesh,
+            MainSurfaceRoles = mainRoles,
             MainTransform = Transform3D.Identity,
             CollisionShape = mainShape,
             ShapeTransform = shapeXform,
@@ -651,66 +935,30 @@ public sealed class StructuralMeshFactory
     }
 
     // -------------------------------------------------------------------------
-    // Procedural Beveled Voronoi Sub-Block Fallback Fracture Generator
+    // Procedural Sharp Triangular Wedge Fallback Fracture Generator (+ Rebar)
     // -------------------------------------------------------------------------
 
-    private static FractureChunkTemplate[] BuildProceduralFractureChunks(PieceSpec piece, MaterialSpec mat, int seed)
+    private static FractureChunkTemplate[] BuildProceduralFractureChunks(PieceSpec piece, MaterialSpec mat, int seed, bool includeRebar)
     {
         float sx = piece.SizeMeters.Length > 0 ? piece.SizeMeters[0] : 2.0f;
         float sy = piece.SizeMeters.Length > 1 ? piece.SizeMeters[1] : 2.0f;
         float sz = piece.SizeMeters.Length > 2 ? piece.SizeMeters[2] : 0.35f;
 
-        int targetCount = Math.Clamp(piece.FractureChunkCount, 4, 14);
         var rng = new Random(seed * 48611 ^ piece.Id.GetHashCode() ^ (int)mat.FractureStyle * 919);
 
-        // Choose subdivision grid tailored to piece shape & fracture archetype
-        int nx, ny, nz;
-        switch (mat.FractureStyle)
-        {
-            case FractureArchetype.Splinter:
-                // Elongated timber splinters along dominant piece axis
-                if (sy >= sx && sy >= sz) { nx = 2; ny = 2; nz = 1; }
-                else { nx = 2; ny = 1; nz = Math.Max(2, targetCount / 2); }
-                break;
-            case FractureArchetype.Masonry:
-                // Crisp brick masonry blocks
-                nx = sx >= 1.2f ? 3 : 2;
-                ny = sy >= 1.2f ? 3 : 1;
-                nz = sz >= 1.2f ? 2 : 1;
-                break;
-            case FractureArchetype.GlassShatter:
-                nx = 3;
-                ny = sy >= 0.8f ? 3 : 1;
-                nz = sz >= 0.8f ? 2 : 1;
-                break;
-            case FractureArchetype.MetalBend:
-                nx = sx >= 1.2f ? 2 : 1;
-                ny = sy >= 1.2f ? 2 : 1;
-                nz = sz >= 1.2f ? 2 : 1;
-                break;
-            default:
-                // Slab / concrete chunks
-                nx = sx >= 1.2f ? 3 : 1;
-                ny = sy >= 1.2f ? 2 : 1;
-                nz = sz >= 1.2f ? 2 : 1;
-                break;
-        }
-
-        // Guarantee at least 4 chunks
-        if (nx * ny * nz < 4)
-        {
-            if (sx >= sy && sx >= sz) nx = Math.Max(nx, 2);
-            if (sy >= sz) ny = Math.Max(ny, 2);
-            else nz = Math.Max(nz, 2);
-        }
+        int nx = sx >= 1.2f ? 2 : 1;
+        int ny = sy >= 1.2f ? 2 : 1;
+        int nz = sz >= 1.2f ? 2 : 1;
+        if (mat.FractureStyle == FractureArchetype.GlassShatter) { nx = 3; ny = 2; nz = 1; }
 
         float[] cutsX = BuildJitteredCuts(-sx * 0.5f, sx * 0.5f, nx, rng);
         float[] cutsY = BuildJitteredCuts(0f, sy, ny, rng);
         float[] cutsZ = BuildJitteredCuts(-sz * 0.5f, sz * 0.5f, nz, rng);
 
-        var chunks = new List<FractureChunkTemplate>(nx * ny * nz);
+        bool pieceHasRebar = includeRebar && piece.Id is "wall" or "floor_slab" or "pillar" or "window_wall";
+        var chunks = new List<FractureChunkTemplate>(nx * ny * nz * 2);
+        var rawCells = new List<(Vector3 Center, Vector3 Size, float Vol, bool UpperHalf)>(nx * ny * nz * 2);
         float totalVol = 0f;
-        var rawBoxes = new List<(Vector3 Center, Vector3 Size, float Vol)>(nx * ny * nz);
 
         for (int ix = 0; ix < nx; ix++)
         {
@@ -725,43 +973,131 @@ public sealed class StructuralMeshFactory
                     float minZ = cutsZ[iz] + JoltShrinkMargin;
                     float maxZ = cutsZ[iz + 1] - JoltShrinkMargin;
 
-                    float w = Mathf.Max(0.05f, maxX - minX);
-                    float h = Mathf.Max(0.05f, maxY - minY);
+                    float w = Mathf.Max(0.06f, maxX - minX);
+                    float h = Mathf.Max(0.06f, maxY - minY);
                     float d = Mathf.Max(0.05f, maxZ - minZ);
                     Vector3 center = new((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f);
-                    float vol = w * h * d;
-                    totalVol += vol;
-                    rawBoxes.Add((center, new Vector3(w, h, d), vol));
+                    float vol = w * h * d * 0.5f;
+
+                    // Split each cell diagonally into 2 sharp triangular prism wedges!
+                    totalVol += vol * 2f;
+                    rawCells.Add((center + new Vector3(-w * 0.14f, -h * 0.14f, 0f), new Vector3(w, h, d), vol, false));
+                    rawCells.Add((center + new Vector3(w * 0.14f, h * 0.14f, 0f), new Vector3(w, h, d), vol, true));
                 }
             }
         }
 
-        foreach (var (center, size, vol) in rawBoxes)
+        foreach (var (center, size, vol, upperHalf) in rawCells)
         {
-            float bevel = Mathf.Min(piece.BevelWidth, Mathf.Min(size.X, Mathf.Min(size.Y, size.Z)) * 0.18f);
-            // Slight angular shear per Voronoi chunk so shards look fractured rather than uniform cubes
-            Mesh chunkMesh = BuildSkewedBeveledShardMesh(size, bevel, rng);
+            var chunkMesh = BuildTriangularWedgeShardMesh(size, upperHalf, pieceHasRebar, rng, out ArrayMesh hullMesh, out SurfaceSlotRole[] roles);
             Shape3D chunkShape;
             try
             {
-                chunkShape = chunkMesh.CreateConvexShape(clean: true, simplify: true);
+                chunkShape = hullMesh.CreateConvexShape(clean: true, simplify: true);
             }
             catch
             {
-                chunkShape = new BoxShape3D { Size = size };
+                chunkShape = new BoxShape3D { Size = size * 0.75f };
             }
 
             chunks.Add(new FractureChunkTemplate
             {
                 ChunkMesh = chunkMesh,
+                SurfaceRoles = roles,
                 ChunkShape = chunkShape,
                 LocalOffset = center,
-                MassFraction = totalVol > 0.0001f ? vol / totalVol : 1f / rawBoxes.Count,
-                BoundingRadius = size.Length() * 0.5f
+                MassFraction = totalVol > 0.0001f ? vol / totalVol : 1f / rawCells.Count,
+                BoundingRadius = size.Length() * 0.45f
             });
         }
 
         return chunks.ToArray();
+    }
+
+    private static ArrayMesh BuildTriangularWedgeShardMesh(
+        Vector3 size,
+        bool upperHalf,
+        bool addRebar,
+        Random rng,
+        out ArrayMesh hullMesh,
+        out SurfaceSlotRole[] roles)
+    {
+        Vector3 h = size * 0.5f;
+        float jx = ((float)rng.NextDouble() - 0.5f) * size.X * 0.16f;
+        float jy = ((float)rng.NextDouble() - 0.5f) * size.Y * 0.16f;
+
+        // Sharp diagonal triangular prism vertices centered around origin
+        Vector3 p0, p1, p2;
+        if (!upperHalf)
+        {
+            p0 = new(-h.X, -h.Y, 0f);
+            p1 = new(h.X + jx * 0.3f, -h.Y, 0f);
+            p2 = new(-h.X, h.Y + jy * 0.3f, 0f);
+        }
+        else
+        {
+            p0 = new(h.X, h.Y, 0f);
+            p1 = new(-h.X + jx * 0.3f, h.Y, 0f);
+            p2 = new(h.X, -h.Y + jy * 0.3f, 0f);
+        }
+
+        Vector3 centroid = (p0 + p1 + p2) * (1f / 3f);
+        p0 -= centroid;
+        p1 -= centroid;
+        p2 -= centroid;
+
+        Vector3 f0 = p0 + new Vector3(0f, 0f, h.Z);
+        Vector3 f1 = p1 + new Vector3(0f, 0f, h.Z);
+        Vector3 f2 = p2 + new Vector3(0f, 0f, h.Z);
+        Vector3 b0 = p0 - new Vector3(0f, 0f, h.Z);
+        Vector3 b1 = p1 - new Vector3(0f, 0f, h.Z);
+        Vector3 b2 = p2 - new Vector3(0f, 0f, h.Z);
+
+        var mesh = new ArrayMesh();
+        hullMesh = new ArrayMesh();
+
+        // Surface 0: OuterFacade (front, back, exterior legs)
+        var stOuter = new SurfaceTool();
+        stOuter.Begin(Mesh.PrimitiveType.Triangles);
+        AppendTriOutward(stOuter, f0, f1, f2, Vector3.Zero);
+        AppendTriOutward(stOuter, b0, b2, b1, Vector3.Zero);
+        AppendQuadOutward(stOuter, f0, f1, b1, b0, Vector3.Zero);
+        AppendQuadOutward(stOuter, f2, f0, b0, b2, Vector3.Zero);
+        stOuter.Commit(mesh);
+        stOuter.Commit(hullMesh);
+
+        // Surface 1: FractureInterior (sharp diagonal cut plane!)
+        var stInner = new SurfaceTool();
+        stInner.Begin(Mesh.PrimitiveType.Triangles);
+        AppendQuadOutward(stInner, f1, f2, b2, b1, Vector3.Zero);
+        stInner.Commit(mesh);
+        stInner.Commit(hullMesh);
+
+        if (addRebar)
+        {
+            // Surface 2: Rebar — 2 protruding bent steel reinforcing bars along cut diagonal
+            var stRebar = new SurfaceTool();
+            stRebar.Begin(Mesh.PrimitiveType.Triangles);
+            Vector3 cutMid = (p1 + p2) * 0.5f;
+            Vector3 cutOut = (cutMid - p0).Normalized();
+            for (int r = 0; r < 2; r++)
+            {
+                float t = 0.28f + r * 0.44f;
+                Vector3 anchor = p1.Lerp(p2, t) + new Vector3(0f, 0f, (r == 0 ? -0.25f : 0.25f) * h.Z);
+                float rodLen = 0.22f + (float)rng.NextDouble() * 0.16f;
+                Vector3 dir = (cutOut + new Vector3(((float)rng.NextDouble() - 0.5f) * 0.35f, ((float)rng.NextDouble() - 0.5f) * 0.35f, ((float)rng.NextDouble() - 0.5f) * 0.2f)).Normalized();
+                Basis rodBasis = Basis.LookingAt(dir, Mathf.Abs(dir.Y) > 0.9f ? Vector3.Right : Vector3.Up);
+                AppendRotatedBox(stRebar, new Vector3(0.022f, 0.022f, rodLen), new Transform3D(rodBasis, anchor + dir * (rodLen * 0.4f)));
+            }
+            stRebar.Commit(mesh);
+            roles = [SurfaceSlotRole.OuterFacade, SurfaceSlotRole.FractureInterior, SurfaceSlotRole.Rebar];
+        }
+        else
+        {
+            roles = [SurfaceSlotRole.OuterFacade, SurfaceSlotRole.FractureInterior];
+        }
+
+        return mesh;
     }
 
     private static float[] BuildJitteredCuts(float minVal, float maxVal, int count, Random rng)
@@ -781,7 +1117,7 @@ public sealed class StructuralMeshFactory
     }
 
     // -------------------------------------------------------------------------
-    // Clean Beveled Geometry Builders (Box-Projected UVs + Flat/Sharp Normals)
+    // Clean Beveled Geometry Builders (Box-Projected UVs + Outward Normals)
     // -------------------------------------------------------------------------
 
     private static ArrayMesh BuildBeveledBoxMesh(Vector3 size, float bevel, Vector3 center)
@@ -789,41 +1125,6 @@ public sealed class StructuralMeshFactory
         var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Triangles);
         AppendBeveledBox(st, size, bevel, center);
-        return st.Commit();
-    }
-
-    private static ArrayMesh BuildSkewedBeveledShardMesh(Vector3 size, float bevel, Random rng)
-    {
-        // Build a slightly irregular convex faceted block (Voronoi-like beveled shard centered at origin)
-        Vector3 half = size * 0.5f;
-        float jx = ((float)rng.NextDouble() - 0.5f) * size.X * 0.14f;
-        float jy = ((float)rng.NextDouble() - 0.5f) * size.Y * 0.14f;
-        float jz = ((float)rng.NextDouble() - 0.5f) * size.Z * 0.14f;
-
-        Vector3[] c =
-        [
-            new(-half.X + jx * 0.4f, -half.Y, -half.Z - jz * 0.3f),
-            new( half.X - jx * 0.3f, -half.Y + jy * 0.2f, -half.Z),
-            new( half.X, -half.Y,  half.Z + jz * 0.4f),
-            new(-half.X - jx * 0.2f, -half.Y - jy * 0.2f,  half.Z),
-            new(-half.X,  half.Y - jy * 0.3f, -half.Z + jz * 0.3f),
-            new( half.X + jx * 0.3f,  half.Y, -half.Z - jz * 0.2f),
-            new( half.X - jx * 0.4f,  half.Y + jy * 0.2f,  half.Z),
-            new(-half.X + jx * 0.2f,  half.Y,  half.Z - jz * 0.3f),
-        ];
-
-        // Inset slightly by bevel for crisp micro-chamfer silhouette without risking degenerate tris
-        var st = new SurfaceTool();
-        st.Begin(Mesh.PrimitiveType.Triangles);
-
-        // 6 faces oriented outward from shard center (0,0,0)
-        AppendQuadOutward(st, c[4], c[5], c[6], c[7], Vector3.Zero); // +Y
-        AppendQuadOutward(st, c[0], c[3], c[2], c[1], Vector3.Zero); // -Y
-        AppendQuadOutward(st, c[1], c[2], c[6], c[5], Vector3.Zero); // +X
-        AppendQuadOutward(st, c[3], c[0], c[4], c[7], Vector3.Zero); // -X
-        AppendQuadOutward(st, c[2], c[3], c[7], c[6], Vector3.Zero); // +Z
-        AppendQuadOutward(st, c[0], c[1], c[5], c[4], Vector3.Zero); // -Z
-
         return st.Commit();
     }
 
@@ -837,7 +1138,6 @@ public sealed class StructuralMeshFactory
         float iy = hy - b;
         float iz = hz - b;
 
-        // 6 main inset faces
         AppendQuadOutward(st, center + new Vector3(-ix, hy, -iz), center + new Vector3(ix, hy, -iz), center + new Vector3(ix, hy, iz), center + new Vector3(-ix, hy, iz), center);
         AppendQuadOutward(st, center + new Vector3(-ix, -hy, iz), center + new Vector3(ix, -hy, iz), center + new Vector3(ix, -hy, -iz), center + new Vector3(-ix, -hy, -iz), center);
         AppendQuadOutward(st, center + new Vector3(hx, -iy, iz), center + new Vector3(hx, -iy, -iz), center + new Vector3(hx, iy, -iz), center + new Vector3(hx, iy, iz), center);
@@ -845,7 +1145,6 @@ public sealed class StructuralMeshFactory
         AppendQuadOutward(st, center + new Vector3(-ix, -iy, hz), center + new Vector3(ix, -iy, hz), center + new Vector3(ix, iy, hz), center + new Vector3(-ix, iy, hz), center);
         AppendQuadOutward(st, center + new Vector3(ix, -iy, -hz), center + new Vector3(-ix, -iy, -hz), center + new Vector3(-ix, iy, -hz), center + new Vector3(ix, iy, -hz), center);
 
-        // 12 crisp 45-degree chamfer strips
         AppendQuadOutward(st, center + new Vector3(-ix, hy, iz), center + new Vector3(ix, hy, iz), center + new Vector3(ix, iy, hz), center + new Vector3(-ix, iy, hz), center);
         AppendQuadOutward(st, center + new Vector3(ix, hy, -iz), center + new Vector3(-ix, hy, -iz), center + new Vector3(-ix, iy, -hz), center + new Vector3(ix, iy, -hz), center);
         AppendQuadOutward(st, center + new Vector3(ix, hy, iz), center + new Vector3(ix, hy, -iz), center + new Vector3(hx, iy, -iz), center + new Vector3(hx, iy, iz), center);
@@ -861,7 +1160,6 @@ public sealed class StructuralMeshFactory
         AppendQuadOutward(st, center + new Vector3(-ix, -iy, -hz), center + new Vector3(-hx, -iy, -iz), center + new Vector3(-hx, iy, -iz), center + new Vector3(-ix, iy, -hz), center);
         AppendQuadOutward(st, center + new Vector3(-hx, -iy, iz), center + new Vector3(-ix, -iy, hz), center + new Vector3(-ix, iy, hz), center + new Vector3(-hx, iy, iz), center);
 
-        // 8 corner bevel triangles (watertight closed shell)
         AppendTriOutward(st, center + new Vector3(ix, hy, iz), center + new Vector3(hx, iy, iz), center + new Vector3(ix, iy, hz), center);
         AppendTriOutward(st, center + new Vector3(ix, hy, -iz), center + new Vector3(ix, iy, -hz), center + new Vector3(hx, iy, -iz), center);
         AppendTriOutward(st, center + new Vector3(-ix, hy, -iz), center + new Vector3(-hx, iy, -iz), center + new Vector3(-ix, iy, -hz), center);
@@ -910,17 +1208,16 @@ public sealed class StructuralMeshFactory
         Vector3 t0 = new(-hx, sy, -hz);
         Vector3 t1 = new( hx, sy, -hz);
 
-        // Interior centroid of the wedge prism
         Vector3 center = new(0f, sy * 0.33f, -hz * 0.25f);
 
         var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Triangles);
 
-        AppendQuadOutward(st, b0, b3, b2, b1, center); // Bottom
-        AppendQuadOutward(st, b1, b0, t0, t1, center); // Back vertical face (-Z)
-        AppendQuadOutward(st, t0, b3, b2, t1, center); // Sloped roof face
-        AppendTriOutward(st, b0, t0, b3, center);      // Left gable (-X)
-        AppendTriOutward(st, b1, b2, t1, center);      // Right gable (+X)
+        AppendQuadOutward(st, b0, b3, b2, b1, center);
+        AppendQuadOutward(st, b1, b0, t0, t1, center);
+        AppendQuadOutward(st, t0, b3, b2, t1, center);
+        AppendTriOutward(st, b0, t0, b3, center);
+        AppendTriOutward(st, b1, b2, t1, center);
 
         return st.Commit();
     }
@@ -933,7 +1230,6 @@ public sealed class StructuralMeshFactory
 
     private static void AppendTriOutward(SurfaceTool st, Vector3 a, Vector3 b, Vector3 c, Vector3 solidCenter)
     {
-        // Godot front-face winding is clockwise when viewed from outside: outward normal = (c - a) x (b - a)
         Vector3 normal = (c - a).Cross(b - a);
         if (normal.LengthSquared() < 1e-10f) return;
 

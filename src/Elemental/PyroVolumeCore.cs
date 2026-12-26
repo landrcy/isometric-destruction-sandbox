@@ -1,0 +1,1187 @@
+using System;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace DestructionSandbox.Elemental;
+
+/// <summary>
+/// Pure-C# 3D Eulerian Navier-Stokes Pyro Fluid Core (ZERO Godot dependencies).
+/// Simulates unified volumetric Fire (Temperature + Fuel combustion), Dark Soot Smoke,
+/// Dense Rising White Steam, and Mineral Demolition Dust on a 64x44x64 3D voxel grid
+/// with buoyancy, global wind shear, vorticity confinement, Jacobi divergence projection,
+/// solid structural obstacle deflection, semi-Lagrangian advection, and tight sparse
+/// active-AABB domain tracking for ultra-fast real-time solves.
+/// </summary>
+public sealed class PyroVolumeCore
+{
+    public const int DefaultNx = 64;
+    public const int DefaultNy = 44;
+    public const int DefaultNz = 64;
+    public const float DefaultSimHz = 24.0f;
+
+    public int Nx { get; }
+    public int Ny { get; }
+    public int Nz { get; }
+    public int SliceSize { get; }
+    public int TotalVoxels { get; }
+
+    public Vector3 WorldMin { get; }
+    public Vector3 WorldMax { get; }
+    public Vector3 WorldSize { get; }
+    public float CellSizeX { get; }
+    public float CellSizeY { get; }
+    public float CellSizeZ { get; }
+    public float InvCellX { get; }
+    public float InvCellY { get; }
+    public float InvCellZ { get; }
+
+    // Velocity fields (m/s), ping-ponged each advection step
+    private float[] _vx;
+    private float[] _vy;
+    private float[] _vz;
+    private float[] _vxTmp;
+    private float[] _vyTmp;
+    private float[] _vzTmp;
+
+    // Vorticity confinement scratch buffers
+    private float[] _curlX;
+    private float[] _curlY;
+    private float[] _curlZ;
+    private float[] _curlMag;
+
+    // Pressure projection scratch buffers
+    private float[] _div;
+    private float[] _pressure;
+    private float[] _pressureTmp;
+
+    // Unified volumetric scalar fields (ping-ponged)
+    private float[] _fuel;
+    private float[] _fuelTmp;
+    private float[] _temp;   // Packed to RGBAHalf R (blackbody fire + glow)
+    private float[] _tempTmp;
+    private float[] _smoke;  // Packed to RGBAHalf G (dark soot smoke)
+    private float[] _smokeTmp;
+    private float[] _steam;  // Packed to RGBAHalf B (radiant white water vapor)
+    private float[] _steamTmp;
+    private float[] _dust;   // Packed to RGBAHalf A (mineral demolition dust)
+    private float[] _dustTmp;
+
+    // Solid obstacle voxel mask (0 = open air, 1 = solid structure)
+    private readonly byte[] _solid;
+
+    // Tight sparse active voxel AABB tracking (eliminates wasted work on empty air!)
+    private struct VoxelBox
+    {
+        public int MinX, MaxX, MinY, MaxY, MinZ, MaxZ;
+        public bool IsEmpty => MinX > MaxX || MinY > MaxY || MinZ > MaxZ;
+
+        public static VoxelBox Empty => new()
+        {
+            MinX = int.MaxValue, MaxX = int.MinValue,
+            MinY = int.MaxValue, MaxY = int.MinValue,
+            MinZ = int.MaxValue, MaxZ = int.MinValue
+        };
+
+        public void Encapsulate(int minX, int maxX, int minY, int maxY, int minZ, int maxZ)
+        {
+            if (minX < MinX) MinX = minX;
+            if (maxX > MaxX) MaxX = maxX;
+            if (minY < MinY) MinY = minY;
+            if (maxY > MaxY) MaxY = maxY;
+            if (minZ < MinZ) MinZ = minZ;
+            if (maxZ > MaxZ) MaxZ = maxZ;
+        }
+
+        public void Encapsulate(VoxelBox other)
+        {
+            if (other.IsEmpty) return;
+            Encapsulate(other.MinX, other.MaxX, other.MinY, other.MaxY, other.MinZ, other.MaxZ);
+        }
+
+        public VoxelBox Expanded(int pad, int nx, int ny, int nz)
+        {
+            if (IsEmpty) return Empty;
+            return new VoxelBox
+            {
+                MinX = Math.Clamp(MinX - pad, 1, nx - 2),
+                MaxX = Math.Clamp(MaxX + pad, 1, nx - 2),
+                MinY = Math.Clamp(MinY - pad, 0, ny - 2),
+                MaxY = Math.Clamp(MaxY + pad, 0, ny - 2),
+                MinZ = Math.Clamp(MinZ - pad, 1, nz - 2),
+                MaxZ = Math.Clamp(MaxZ + pad, 1, nz - 2)
+            };
+        }
+    }
+
+    private VoxelBox _activeBox = VoxelBox.Empty;
+    private VoxelBox _prevDirtyBox = VoxelBox.Empty;
+    private int _prevPackedMinZ = int.MaxValue;
+    private int _prevPackedMaxZ = int.MinValue;
+
+    private float _accumulatorSec;
+    private int _activeVoxelEstimate;
+    private bool _hasInjectedSinceLastStep;
+
+    public bool IsIdle => _activeVoxelEstimate == 0 && !_hasInjectedSinceLastStep && _activeBox.IsEmpty;
+    public int ActiveVoxelEstimate => _activeVoxelEstimate;
+    public int LastPackedMinZ { get; private set; }
+    public int LastPackedMaxZ { get; private set; } = -1;
+    public int JacobiIterations { get; set; } = 5;
+    public float FixedStepSec { get; set; } = 1.0f / DefaultSimHz;
+
+    public PyroVolumeCore(
+        int nx = DefaultNx,
+        int ny = DefaultNy,
+        int nz = DefaultNz,
+        Vector3? worldMin = null,
+        Vector3? worldMax = null)
+    {
+        Nx = Math.Max(16, nx);
+        Ny = Math.Max(16, ny);
+        Nz = Math.Max(16, nz);
+        SliceSize = Nx * Ny;
+        TotalVoxels = SliceSize * Nz;
+
+        WorldMin = worldMin ?? new Vector3(-28.0f, 0.0f, -28.0f);
+        WorldMax = worldMax ?? new Vector3(28.0f, 34.0f, 28.0f);
+        WorldSize = WorldMax - WorldMin;
+
+        CellSizeX = WorldSize.X / Nx;
+        CellSizeY = WorldSize.Y / Ny;
+        CellSizeZ = WorldSize.Z / Nz;
+        InvCellX = 1.0f / CellSizeX;
+        InvCellY = 1.0f / CellSizeY;
+        InvCellZ = 1.0f / CellSizeZ;
+
+        _vx = new float[TotalVoxels];
+        _vy = new float[TotalVoxels];
+        _vz = new float[TotalVoxels];
+        _vxTmp = new float[TotalVoxels];
+        _vyTmp = new float[TotalVoxels];
+        _vzTmp = new float[TotalVoxels];
+
+        _curlX = new float[TotalVoxels];
+        _curlY = new float[TotalVoxels];
+        _curlZ = new float[TotalVoxels];
+        _curlMag = new float[TotalVoxels];
+
+        _div = new float[TotalVoxels];
+        _pressure = new float[TotalVoxels];
+        _pressureTmp = new float[TotalVoxels];
+
+        _fuel = new float[TotalVoxels];
+        _fuelTmp = new float[TotalVoxels];
+        _temp = new float[TotalVoxels];
+        _tempTmp = new float[TotalVoxels];
+        _smoke = new float[TotalVoxels];
+        _smokeTmp = new float[TotalVoxels];
+        _steam = new float[TotalVoxels];
+        _steamTmp = new float[TotalVoxels];
+        _dust = new float[TotalVoxels];
+        _dustTmp = new float[TotalVoxels];
+
+        _solid = new byte[TotalVoxels];
+    }
+
+    public int Index(int x, int y, int z) => (z * Ny + y) * Nx + x;
+
+    /// <summary>
+    /// Copies structural occupancy bytes (canonical layout <c>x + z * sizeX + y * sizeX * sizeZ</c>)
+    /// into the solver's solid obstacle mask. Value 1 = solid obstacle; 0 or 2 (window glass) stays open/vented.
+    /// </summary>
+    public void UpdateSolidObstaclesFromOccupancy(
+        byte[] occupancy,
+        int occX,
+        int occY,
+        int occZ,
+        Vector3 occOrigin,
+        float occCellSize)
+    {
+        if (occupancy.Length < occX * occY * occZ || occCellSize <= 0.001f)
+            return;
+
+        float invOcc = 1.0f / occCellSize;
+        int occSliceY = occX * occZ;
+
+        Parallel.For(0, Nz, z =>
+        {
+            float wz = WorldMin.Z + (z + 0.5f) * CellSizeZ;
+            int oz = (int)MathF.Floor((wz - occOrigin.Z) * invOcc);
+            int zOff = z * SliceSize;
+
+            for (int y = 0; y < Ny; y++)
+            {
+                float wy = WorldMin.Y + (y + 0.5f) * CellSizeY;
+                int oy = (int)MathF.Floor((wy - occOrigin.Y) * invOcc);
+                int rowOff = zOff + y * Nx;
+
+                if (oz < 0 || oz >= occZ || oy < 0 || oy >= occY)
+                {
+                    Array.Clear(_solid, rowOff, Nx);
+                    continue;
+                }
+
+                int occRow = oy * occSliceY + oz * occX;
+                for (int x = 0; x < Nx; x++)
+                {
+                    float wx = WorldMin.X + (x + 0.5f) * CellSizeX;
+                    int ox = (int)MathF.Floor((wx - occOrigin.X) * invOcc);
+                    if (ox >= 0 && ox < occX)
+                        _solid[rowOff + x] = occupancy[occRow + ox] == 1 ? (byte)1 : (byte)0;
+                    else
+                        _solid[rowOff + x] = 0;
+                }
+            }
+        });
+    }
+
+    public void ClearAll()
+    {
+        Array.Clear(_vx);
+        Array.Clear(_vy);
+        Array.Clear(_vz);
+        Array.Clear(_vxTmp);
+        Array.Clear(_vyTmp);
+        Array.Clear(_vzTmp);
+        Array.Clear(_fuel);
+        Array.Clear(_fuelTmp);
+        Array.Clear(_temp);
+        Array.Clear(_tempTmp);
+        Array.Clear(_smoke);
+        Array.Clear(_smokeTmp);
+        Array.Clear(_steam);
+        Array.Clear(_steamTmp);
+        Array.Clear(_dust);
+        Array.Clear(_dustTmp);
+        Array.Clear(_pressure);
+        Array.Clear(_pressureTmp);
+        _activeBox = VoxelBox.Empty;
+        _prevDirtyBox = VoxelBox.Empty;
+        _prevPackedMinZ = 0;
+        _prevPackedMaxZ = Nz - 1;
+        _accumulatorSec = 0f;
+        _activeVoxelEstimate = 0;
+        _hasInjectedSinceLastStep = false;
+    }
+
+    /// <summary>
+    /// Smoothly dissolves active volumetric plumes during Time Rewind so reconstructed intact
+    /// structures are revealed cleanly without stale blast smoke lingering over them.
+    /// </summary>
+    public bool ApplyRewindFade(float dt)
+    {
+        if (IsIdle || dt <= 0f) return false;
+
+        var box = _activeBox;
+        if (box.IsEmpty)
+        {
+            _activeVoxelEstimate = 0;
+            _hasInjectedSinceLastStep = false;
+            return false;
+        }
+
+        float fade = MathF.Exp(-2.8f * dt);
+        int active = 0;
+        var nextBox = VoxelBox.Empty;
+        object boxLock = new();
+
+        Parallel.For(box.MinZ, box.MaxZ + 1, () => (count: 0, localBox: VoxelBox.Empty), (z, _, state) =>
+        {
+            int zOff = z * SliceSize;
+            for (int y = box.MinY; y <= box.MaxY; y++)
+            {
+                int rowOff = zOff + y * Nx;
+                for (int x = box.MinX; x <= box.MaxX; x++)
+                {
+                    int i = rowOff + x;
+                    float t = _temp[i] * fade;
+                    float s = _smoke[i] * fade;
+                    float st = _steam[i] * fade;
+                    float d = _dust[i] * fade;
+                    float f = _fuel[i] * fade;
+
+                    _temp[i] = t < 0.004f ? 0f : t;
+                    _smoke[i] = s < 0.004f ? 0f : s;
+                    _steam[i] = st < 0.004f ? 0f : st;
+                    _dust[i] = d < 0.004f ? 0f : d;
+                    _fuel[i] = f < 0.004f ? 0f : f;
+
+                    if (_temp[i] > 0f || _smoke[i] > 0f || _steam[i] > 0f || _dust[i] > 0f || _fuel[i] > 0f)
+                    {
+                        state.count++;
+                        state.localBox.Encapsulate(x, x, y, y, z, z);
+                    }
+                    else
+                    {
+                        _vx[i] = 0f; _vy[i] = 0f; _vz[i] = 0f;
+                    }
+                }
+            }
+            return state;
+        }, state =>
+        {
+            if (state.count > 0)
+            {
+                Interlocked.Add(ref active, state.count);
+                lock (boxLock) nextBox.Encapsulate(state.localBox);
+            }
+        });
+
+        _prevDirtyBox.Encapsulate(box);
+        _activeBox = nextBox;
+        _activeVoxelEstimate = active;
+        _hasInjectedSinceLastStep = false;
+        return true;
+    }
+
+    /// <summary>
+    /// Injects continuous fire combustion (fuel + temperature + dark soot smoke + buoyant updraft)
+    /// from burning structural nodes, burning debris, or fuel puddles.
+    /// </summary>
+    public void InjectFireSource(
+        Vector3 worldPos,
+        float radius,
+        float tempRate,
+        float fuelRate,
+        float smokeRate,
+        float upwardVel,
+        float dt,
+        float jitterPhase = 0f)
+    {
+        float r = Math.Clamp(radius, 0.7f, 12.0f);
+        ComputeVoxelBounds(worldPos, r, out int minX, out int maxX, out int minY, out int maxY, out int minZ, out int maxZ);
+        if (minX > maxX || minY > maxY || minZ > maxZ) return;
+
+        float invR = 1.0f / r;
+        float dtScale = Math.Clamp(dt, 0.004f, 0.1f);
+        bool touched = false;
+
+        for (int z = minZ; z <= maxZ; z++)
+        {
+            float dz = (WorldMin.Z + (z + 0.5f) * CellSizeZ) - worldPos.Z;
+            int zOff = z * SliceSize;
+            for (int y = minY; y <= maxY; y++)
+            {
+                float dy = (WorldMin.Y + (y + 0.5f) * CellSizeY) - worldPos.Y;
+                int rowOff = zOff + y * Nx;
+                for (int x = minX; x <= maxX; x++)
+                {
+                    int idx = rowOff + x;
+                    if (_solid[idx] != 0) continue;
+
+                    float dx = (WorldMin.X + (x + 0.5f) * CellSizeX) - worldPos.X;
+                    float dist = MathF.Sqrt(dx * dx + dy * dy + dz * dz);
+                    if (dist >= r) continue;
+
+                    float w = 1.0f - dist * invR;
+                    w *= w;
+
+                    float n = 0.72f + 0.34f * MathF.Sin(x * 2.31f + y * 1.91f + z * 2.67f + jitterPhase * 7.9f);
+                    float wn = w * n;
+
+                    float addFuel = fuelRate * wn * dtScale;
+                    float targetTemp = tempRate * wn;
+                    float addSmoke = smokeRate * wn * dtScale;
+
+                    _fuel[idx] = MathF.Min(1.85f, _fuel[idx] + addFuel);
+                    _temp[idx] = MathF.Min(3.60f, MathF.Max(_temp[idx], targetTemp * 0.85f) + targetTemp * dtScale * 1.45f);
+                    _smoke[idx] = MathF.Min(1.55f, _smoke[idx] + addSmoke);
+                    _vy[idx] = MathF.Min(28.0f, _vy[idx] + upwardVel * wn * dtScale * 4.5f);
+                    touched = true;
+                }
+            }
+        }
+
+        if (touched)
+        {
+            _activeBox.Encapsulate(minX, maxX, minY, maxY, minZ, maxZ);
+            _hasInjectedSinceLastStep = true;
+        }
+    }
+
+    /// <summary>
+    /// Injects a crisp 3D spherical explosion fireball (clamped <= 4.2m core), strong upward buoyant
+    /// vortex velocity, and dark carbonaceous soot shell straight into the Eulerian pyro grid.
+    /// Stacked blasts are strictly capped (Temp <= 3.8, Fuel <= 2.2, Smoke <= 1.65) so domino
+    /// detonations never inflate into an opaque orange pillow.
+    /// </summary>
+    public void InjectExplosionVolume(
+        Vector3 worldPos,
+        float radius,
+        float temperature,
+        float fuel,
+        float radialVelocity)
+    {
+        float r = Math.Clamp(radius, 1.4f, 4.2f);
+        float outerR = r * 1.24f;
+        ComputeVoxelBounds(worldPos, outerR, out int minX, out int maxX, out int minY, out int maxY, out int minZ, out int maxZ);
+        if (minX > maxX || minY > maxY || minZ > maxZ) return;
+
+        float invOuter = 1.0f / outerR;
+        float invCore = 1.0f / (r * 0.78f);
+        float clampedTemp = Math.Clamp(temperature, 1.2f, 3.8f);
+        float clampedFuel = Math.Clamp(fuel, 0.4f, 2.2f);
+        float clampedVel = Math.Clamp(radialVelocity, 6.0f, 26.0f);
+        bool touched = false;
+
+        for (int z = minZ; z <= maxZ; z++)
+        {
+            float dz = (WorldMin.Z + (z + 0.5f) * CellSizeZ) - worldPos.Z;
+            int zOff = z * SliceSize;
+            for (int y = minY; y <= maxY; y++)
+            {
+                float dy = (WorldMin.Y + (y + 0.5f) * CellSizeY) - worldPos.Y;
+                int rowOff = zOff + y * Nx;
+                for (int x = minX; x <= maxX; x++)
+                {
+                    int idx = rowOff + x;
+                    if (_solid[idx] != 0) continue;
+
+                    float dx = (WorldMin.X + (x + 0.5f) * CellSizeX) - worldPos.X;
+                    float dist = MathF.Sqrt(dx * dx + dy * dy + dz * dz);
+                    if (dist >= outerR) continue;
+
+                    // Strong irregular lumpy detonation tongues so blast never looks like a smooth sphere
+                    float lump = 0.76f
+                               + 0.18f * MathF.Sin(dx * 1.75f + dy * 2.1f) * MathF.Cos(dz * 1.85f)
+                               + 0.14f * MathF.Sin((dx - dz) * 2.9f + dy * 2.4f);
+                    float effDist = dist / MathF.Max(0.50f, lump);
+
+                    float outerW = Math.Clamp(1.0f - effDist * invOuter, 0f, 1f);
+                    float coreW = Math.Clamp(1.0f - effDist * invCore, 0f, 1f);
+
+                    if (coreW > 0f)
+                    {
+                        float cw = coreW * coreW;
+                        float localT = clampedTemp * (0.48f + 0.62f * cw);
+                        float localF = clampedFuel * cw * 0.85f;
+                        // Soft-max cap prevents 8-11 chained barrels from saturating the whole dome!
+                        _temp[idx] = MathF.Min(3.80f, MathF.Max(_temp[idx], localT) + localT * 0.16f);
+                        _fuel[idx] = MathF.Min(2.20f, MathF.Max(_fuel[idx], localF) + localF * 0.14f);
+                    }
+
+                    // Thick dark charcoal soot concentrated on the outer billowing shell
+                    float shellW = outerW * (0.35f + 0.65f * (1.0f - coreW * 0.72f));
+                    float localSmoke = 1.35f * shellW;
+                    _smoke[idx] = MathF.Min(1.65f, MathF.Max(_smoke[idx], localSmoke) + localSmoke * 0.20f);
+
+                    // Compact radial expansion + strong upward buoyant vortex swirl
+                    float invDist = dist > 0.05f ? 1.0f / dist : 0f;
+                    float horizDist = MathF.Sqrt(dx * dx + dz * dz);
+                    float invH = horizDist > 0.05f ? 1.0f / horizDist : 0f;
+                    float velMag = clampedVel * outerW;
+
+                    // Tangential swirl term seeds crisp mushroom-stem vortices immediately
+                    float swirl = 4.2f * outerW;
+                    _vx[idx] = Math.Clamp(_vx[idx] + dx * invDist * velMag * 0.55f - dz * invH * swirl, -28f, 28f);
+                    _vy[idx] = Math.Clamp(_vy[idx] + (0.68f + 0.45f * coreW) * velMag, -16f, 32f);
+                    _vz[idx] = Math.Clamp(_vz[idx] + dz * invDist * velMag * 0.55f + dx * invH * swirl, -28f, 28f);
+                    touched = true;
+                }
+            }
+        }
+
+        if (touched)
+        {
+            _activeBox.Encapsulate(minX, maxX, minY, maxY, minZ, maxZ);
+            _hasInjectedSinceLastStep = true;
+        }
+    }
+
+    /// <summary>
+    /// Injects wispy rising white volumetric steam (B channel) and quenches overlapping fire
+    /// when water contacts burning zones.
+    /// </summary>
+    public void InjectSteamBurst(Vector3 worldPos, float radius, float intensity, float upwardVel = 8.5f)
+    {
+        float r = Math.Clamp(radius, 0.85f, 3.4f);
+        ComputeVoxelBounds(worldPos, r, out int minX, out int maxX, out int minY, out int maxY, out int minZ, out int maxZ);
+        if (minX > maxX || minY > maxY || minZ > maxZ) return;
+
+        float invR = 1.0f / r;
+        float clampedInt = Math.Clamp(intensity, 0.15f, 2.2f);
+        bool touched = false;
+
+        for (int z = minZ; z <= maxZ; z++)
+        {
+            float dz = (WorldMin.Z + (z + 0.5f) * CellSizeZ) - worldPos.Z;
+            int zOff = z * SliceSize;
+            for (int y = minY; y <= maxY; y++)
+            {
+                float dy = (WorldMin.Y + (y + 0.5f) * CellSizeY) - worldPos.Y;
+                int rowOff = zOff + y * Nx;
+                for (int x = minX; x <= maxX; x++)
+                {
+                    int idx = rowOff + x;
+                    if (_solid[idx] != 0) continue;
+
+                    float dx = (WorldMin.X + (x + 0.5f) * CellSizeX) - worldPos.X;
+                    float dist = MathF.Sqrt(dx * dx + dy * dy + dz * dz);
+                    if (dist >= r) continue;
+
+                    float w = 1.0f - dist * invR;
+                    float w2 = w * (0.40f + 0.60f * w);
+
+                    // Quench flame temperature & fuel sharply where water vaporizes
+                    _temp[idx] *= Math.Clamp(1.0f - 0.72f * w, 0.08f, 1.0f);
+                    _fuel[idx] *= Math.Clamp(1.0f - 0.80f * w, 0.05f, 1.0f);
+
+                    // Cap steam cleanly so it rises as vivid wispy vapor rather than a solid clay ball
+                    float localSteam = clampedInt * 1.32f * w2;
+                    _steam[idx] = MathF.Min(2.40f, MathF.Max(_steam[idx], localSteam) + localSteam * 0.28f);
+                    float invDist = dist > 0.05f ? 1.0f / dist : 0f;
+                    _vx[idx] = Math.Clamp(_vx[idx] + dx * invDist * 1.6f * w, -24f, 24f);
+                    _vy[idx] = Math.Clamp(_vy[idx] + upwardVel * w2, -16f, 28f);
+                    _vz[idx] = Math.Clamp(_vz[idx] + dz * invDist * 1.6f * w, -24f, 24f);
+                    touched = true;
+                }
+            }
+        }
+
+        if (touched)
+        {
+            _activeBox.Encapsulate(minX, maxX, minY, maxY, minZ, maxZ);
+            _hasInjectedSinceLastStep = true;
+        }
+    }
+
+    /// <summary>
+    /// Injects warm mineral demolition dust clouds (A channel) from structural collapses,
+    /// shattering masonry/concrete, and blast ground impacts.
+    /// </summary>
+    public void InjectDustPlume(Vector3 worldPos, float radius, float intensity, float outwardVel = 4.2f)
+    {
+        float r = Math.Clamp(radius, 0.9f, 5.5f);
+        ComputeVoxelBounds(worldPos, r, out int minX, out int maxX, out int minY, out int maxY, out int minZ, out int maxZ);
+        if (minX > maxX || minY > maxY || minZ > maxZ) return;
+
+        float invR = 1.0f / r;
+        float clampedInt = Math.Clamp(intensity, 0.15f, 2.0f);
+        bool touched = false;
+
+        for (int z = minZ; z <= maxZ; z++)
+        {
+            float dz = (WorldMin.Z + (z + 0.5f) * CellSizeZ) - worldPos.Z;
+            int zOff = z * SliceSize;
+            for (int y = minY; y <= maxY; y++)
+            {
+                float dy = (WorldMin.Y + (y + 0.5f) * CellSizeY) - worldPos.Y;
+                int rowOff = zOff + y * Nx;
+                for (int x = minX; x <= maxX; x++)
+                {
+                    int idx = rowOff + x;
+                    if (_solid[idx] != 0) continue;
+
+                    float dx = (WorldMin.X + (x + 0.5f) * CellSizeX) - worldPos.X;
+                    float dist = MathF.Sqrt(dx * dx + dy * dy + dz * dz);
+                    if (dist >= r) continue;
+
+                    float w = 1.0f - dist * invR;
+                    float w2 = w * (0.40f + 0.60f * w);
+
+                    float localDust = clampedInt * 0.85f * w2;
+                    _dust[idx] = MathF.Min(1.75f, MathF.Max(_dust[idx], localDust) + localDust * 0.22f);
+                    float horizDist = MathF.Sqrt(dx * dx + dz * dz);
+                    float invH = horizDist > 0.05f ? 1.0f / horizDist : 0f;
+                    _vx[idx] = Math.Clamp(_vx[idx] + dx * invH * outwardVel * w, -24f, 24f);
+                    _vy[idx] = Math.Clamp(_vy[idx] + outwardVel * 0.36f * w, -16f, 18f);
+                    _vz[idx] = Math.Clamp(_vz[idx] + dz * invH * outwardVel * w, -24f, 24f);
+                    touched = true;
+                }
+            }
+        }
+
+        if (touched)
+        {
+            _activeBox.Encapsulate(minX, maxX, minY, maxY, minZ, maxZ);
+            _hasInjectedSinceLastStep = true;
+        }
+    }
+
+    /// <summary>
+    /// Advances the 3D Eulerian Navier-Stokes solver at fixed <see cref="FixedStepSec"/>
+    /// (at most 1 substep per render frame to keep software Vulkan snappy).
+    /// Returns true if the volume data changed and needs GPU texture upload.
+    /// </summary>
+    public bool Advance(
+        float deltaSec,
+        Vector3 windVec,
+        float curlTurbulence,
+        float smokeDensityScale,
+        float steamDensityScale)
+    {
+        if (IsIdle)
+        {
+            _accumulatorSec = 0f;
+            return false;
+        }
+
+        bool dirty = _hasInjectedSinceLastStep;
+        _accumulatorSec += MathF.Min(MathF.Max(0f, deltaSec), FixedStepSec * 1.5f);
+
+        if (_accumulatorSec >= FixedStepSec)
+        {
+            _accumulatorSec -= FixedStepSec;
+            StepFixed(FixedStepSec, windVec, curlTurbulence, smokeDensityScale, steamDensityScale);
+            dirty = true;
+        }
+
+        return dirty;
+    }
+
+    /// <summary>
+    /// Executes one full 3D Navier-Stokes pyro step strictly inside the active padded AABB:
+    /// Forces -> Vorticity Confinement -> Jacobi Pressure Projection -> Semi-Lagrangian Advection -> Combustion &amp; Cooling.
+    /// </summary>
+    public void StepFixed(
+        float dt,
+        Vector3 windVec,
+        float curlTurbulence,
+        float smokeDensityScale,
+        float steamDensityScale)
+    {
+        _hasInjectedSinceLastStep = false;
+        if (dt <= 0f || _activeBox.IsEmpty)
+            return;
+
+        // Work box covers active domain expanded by 2-voxel advection halo + previous ping-pong dirty box
+        // so stale ping-pong entries are guaranteed zeroed without ever touching empty outer air.
+        var workBox = _activeBox.Expanded(2, Nx, Ny, Nz);
+        workBox.Encapsulate(_prevDirtyBox);
+
+        int minX = Math.Clamp(workBox.MinX, 1, Nx - 2);
+        int maxX = Math.Clamp(workBox.MaxX, 1, Nx - 2);
+        int minY = Math.Clamp(workBox.MinY, 0, Ny - 2);
+        int maxY = Math.Clamp(workBox.MaxY, 0, Ny - 2);
+        int minZ = Math.Clamp(workBox.MinZ, 1, Nz - 2);
+        int maxZ = Math.Clamp(workBox.MaxZ, 1, Nz - 2);
+        int minYInner = Math.Max(1, minY);
+
+        float drag = MathF.Exp(-0.52f * dt);
+        float windX = windVec.X;
+        float windZ = windVec.Z;
+
+        // 1. Buoyancy, global wind shear, drag & solid obstacle masking
+        Parallel.For(minZ, maxZ + 1, z =>
+        {
+            int zOff = z * SliceSize;
+            for (int y = minY; y <= maxY; y++)
+            {
+                float heightWind = Math.Clamp((y + 0.5f) / 5.5f, 0.28f, 1.0f);
+                float windPull = Math.Clamp(1.65f * heightWind * dt, 0f, 0.45f);
+                int rowOff = zOff + y * Nx;
+
+                for (int x = minX; x <= maxX; x++)
+                {
+                    int i = rowOff + x;
+                    if (_solid[i] != 0)
+                    {
+                        _vx[i] = 0f; _vy[i] = 0f; _vz[i] = 0f;
+                        continue;
+                    }
+
+                    float temp = _temp[i];
+                    float smoke = _smoke[i];
+                    float steam = _steam[i];
+                    float dust = _dust[i];
+
+                    float vx = _vx[i] * drag;
+                    float vy = _vy[i] * drag;
+                    float vz = _vz[i] * drag;
+
+                    float buoy = temp * 6.5f + steam * 3.8f + smoke * 0.85f - dust * 0.55f;
+                    vy += buoy * dt;
+
+                    if (temp + smoke + steam + dust > 0.01f)
+                    {
+                        vx += (windX - vx) * windPull;
+                        vz += (windZ - vz) * windPull;
+                    }
+
+                    _vx[i] = Math.Clamp(vx, -36f, 36f);
+                    _vy[i] = Math.Clamp(vy, -24f, 36f);
+                    _vz[i] = Math.Clamp(vz, -36f, 36f);
+                }
+            }
+        });
+
+        // 2. Vorticity Confinement (Houdini swirling pyro vortices)
+        float vortStrength = 4.6f * Math.Clamp(curlTurbulence, 0.25f, 3.2f);
+        if (vortStrength > 0.05f && minYInner <= maxY)
+        {
+            float halfInvX = 0.5f * InvCellX;
+            float halfInvY = 0.5f * InvCellY;
+            float halfInvZ = 0.5f * InvCellZ;
+
+            Parallel.For(minZ, maxZ + 1, z =>
+            {
+                int zOff = z * SliceSize;
+                for (int y = minYInner; y <= maxY; y++)
+                {
+                    int rowOff = zOff + y * Nx;
+                    for (int x = minX; x <= maxX; x++)
+                    {
+                        int i = rowOff + x;
+                        if (_solid[i] != 0)
+                        {
+                            _curlX[i] = 0f; _curlY[i] = 0f; _curlZ[i] = 0f; _curlMag[i] = 0f;
+                            continue;
+                        }
+
+                        float cx = (_vz[i + Nx] - _vz[i - Nx]) * halfInvY - (_vy[i + SliceSize] - _vy[i - SliceSize]) * halfInvZ;
+                        float cy = (_vx[i + SliceSize] - _vx[i - SliceSize]) * halfInvZ - (_vz[i + 1] - _vz[i - 1]) * halfInvX;
+                        float cz = (_vy[i + 1] - _vy[i - 1]) * halfInvX - (_vx[i + Nx] - _vx[i - Nx]) * halfInvY;
+
+                        _curlX[i] = cx;
+                        _curlY[i] = cy;
+                        _curlZ[i] = cz;
+                        _curlMag[i] = MathF.Sqrt(cx * cx + cy * cy + cz * cz);
+                    }
+                }
+            });
+
+            Parallel.For(minZ, maxZ + 1, z =>
+            {
+                int zOff = z * SliceSize;
+                for (int y = minYInner; y <= maxY; y++)
+                {
+                    int rowOff = zOff + y * Nx;
+                    for (int x = minX; x <= maxX; x++)
+                    {
+                        int i = rowOff + x;
+                        if (_solid[i] != 0) continue;
+
+                        float gx = (_curlMag[i + 1] - _curlMag[i - 1]) * halfInvX;
+                        float gy = (_curlMag[i + Nx] - _curlMag[i - Nx]) * halfInvY;
+                        float gz = (_curlMag[i + SliceSize] - _curlMag[i - SliceSize]) * halfInvZ;
+                        float invLen = 1.0f / (MathF.Sqrt(gx * gx + gy * gy + gz * gz) + 1e-5f);
+
+                        float nx = gx * invLen;
+                        float ny = gy * invLen;
+                        float nz = gz * invLen;
+
+                        float cx = _curlX[i];
+                        float cy = _curlY[i];
+                        float cz = _curlZ[i];
+
+                        float localBoost = (_temp[i] > 0.1f || _smoke[i] > 0.08f || _steam[i] > 0.08f) ? 1.35f : 0.45f;
+                        float scale = vortStrength * localBoost * dt;
+
+                        _vx[i] = Math.Clamp(_vx[i] + (ny * cz - nz * cy) * scale, -36f, 36f);
+                        _vy[i] = Math.Clamp(_vy[i] + (nz * cx - nx * cz) * scale, -24f, 36f);
+                        _vz[i] = Math.Clamp(_vz[i] + (nx * cy - ny * cx) * scale, -36f, 36f);
+                    }
+                }
+            });
+        }
+
+        // 3. Divergence + Jacobi Pressure Projection
+        ProjectVelocity(minX, maxX, minYInner, maxY, minZ, maxZ);
+
+        // 4. Semi-Lagrangian Advection + Combustion + Cooling + Dissipation
+        var nextActiveBox = VoxelBox.Empty;
+        int activeCount = AdvectAndCombust(minX, maxX, minY, maxY, minZ, maxZ, dt, smokeDensityScale, steamDensityScale, ref nextActiveBox);
+
+        _prevDirtyBox = _activeBox;
+        _activeBox = nextActiveBox;
+        _activeVoxelEstimate = activeCount;
+    }
+
+    /// <summary>
+    /// Packs the 4 volumetric channels <c>(Temperature, Smoke, Steam, Dust)</c> into
+    /// pre-allocated RGBA16F (<c>Image.Format.Rgbah</c>) Z-slice byte arrays with zero GC allocations,
+    /// touching only active and previously-dirty Z slices!
+    /// </summary>
+    public void PackToRgbaHalfSlices(byte[][] sliceBuffers)
+    {
+        if (sliceBuffers.Length != Nz)
+            throw new ArgumentException($"Expected {Nz} slice buffers, got {sliceBuffers.Length}.");
+
+        int curMinZ = _activeBox.IsEmpty ? Nz : Math.Clamp(_activeBox.MinZ, 0, Nz - 1);
+        int curMaxZ = _activeBox.IsEmpty ? -1 : Math.Clamp(_activeBox.MaxZ, 0, Nz - 1);
+        int packMinZ = Math.Min(curMinZ, _prevPackedMinZ);
+        int packMaxZ = Math.Max(curMaxZ, _prevPackedMaxZ);
+
+        if (packMinZ <= packMaxZ)
+        {
+            packMinZ = Math.Clamp(packMinZ, 0, Nz - 1);
+            packMaxZ = Math.Clamp(packMaxZ, 0, Nz - 1);
+            LastPackedMinZ = packMinZ;
+            LastPackedMaxZ = packMaxZ;
+
+            Parallel.For(packMinZ, packMaxZ + 1, z =>
+            {
+                byte[] dst = sliceBuffers[z];
+                if (z < curMinZ || z > curMaxZ)
+                {
+                    Array.Clear(dst, 0, dst.Length);
+                    return;
+                }
+
+                Span<ushort> dstU16 = MemoryMarshal.Cast<byte, ushort>(dst);
+                int srcBase = z * SliceSize;
+
+                for (int i = 0; i < SliceSize; i++)
+                {
+                    int idx = srcBase + i;
+                    float t = _temp[idx];
+                    float s = _smoke[idx];
+                    float st = _steam[idx];
+                    float d = _dust[idx];
+                    int o = i << 2;
+
+                    if (t == 0f && s == 0f && st == 0f && d == 0f)
+                    {
+                        dstU16[o] = 0;
+                        dstU16[o + 1] = 0;
+                        dstU16[o + 2] = 0;
+                        dstU16[o + 3] = 0;
+                    }
+                    else
+                    {
+                        dstU16[o] = BitConverter.HalfToUInt16Bits((Half)t);
+                        dstU16[o + 1] = BitConverter.HalfToUInt16Bits((Half)s);
+                        dstU16[o + 2] = BitConverter.HalfToUInt16Bits((Half)st);
+                        dstU16[o + 3] = BitConverter.HalfToUInt16Bits((Half)d);
+                    }
+                }
+            });
+        }
+        else
+        {
+            LastPackedMinZ = 0;
+            LastPackedMaxZ = -1;
+        }
+
+        _prevPackedMinZ = curMinZ;
+        _prevPackedMaxZ = curMaxZ;
+    }
+
+    public Vector4 SampleAtWorld(Vector3 worldPos)
+    {
+        float fx = (worldPos.X - WorldMin.X) * InvCellX - 0.5f;
+        float fy = (worldPos.Y - WorldMin.Y) * InvCellY - 0.5f;
+        float fz = (worldPos.Z - WorldMin.Z) * InvCellZ - 0.5f;
+        if (fx < 0 || fx >= Nx - 1 || fy < 0 || fy >= Ny - 1 || fz < 0 || fz >= Nz - 1)
+            return Vector4.Zero;
+
+        int x0 = (int)MathF.Floor(fx);
+        int y0 = (int)MathF.Floor(fy);
+        int z0 = (int)MathF.Floor(fz);
+        int idx = Index(x0, y0, z0);
+        return new Vector4(_temp[idx], _smoke[idx], _steam[idx], _dust[idx]);
+    }
+
+    private void ProjectVelocity(int minX, int maxX, int minY, int maxY, int minZ, int maxZ)
+    {
+        if (minY > maxY) return;
+
+        float halfInvX = 0.5f * InvCellX;
+        float halfInvY = 0.5f * InvCellY;
+        float halfInvZ = 0.5f * InvCellZ;
+
+        Parallel.For(minZ, maxZ + 1, z =>
+        {
+            int zOff = z * SliceSize;
+            for (int y = minY; y <= maxY; y++)
+            {
+                int rowOff = zOff + y * Nx;
+                for (int x = minX; x <= maxX; x++)
+                {
+                    int i = rowOff + x;
+                    if (_solid[i] != 0)
+                    {
+                        _div[i] = 0f;
+                        _pressure[i] = 0f;
+                        continue;
+                    }
+
+                    float vxR = _solid[i + 1] != 0 ? 0f : _vx[i + 1];
+                    float vxL = _solid[i - 1] != 0 ? 0f : _vx[i - 1];
+                    float vyU = _solid[i + Nx] != 0 ? 0f : _vy[i + Nx];
+                    float vyD = (y == 1 || _solid[i - Nx] != 0) ? 0f : _vy[i - Nx];
+                    float vzF = _solid[i + SliceSize] != 0 ? 0f : _vz[i + SliceSize];
+                    float vzB = _solid[i - SliceSize] != 0 ? 0f : _vz[i - SliceSize];
+
+                    float expansion = _fuel[i] * 0.85f;
+                    _div[i] = -((vxR - vxL) * halfInvX + (vyU - vyD) * halfInvY + (vzF - vzB) * halfInvZ) + expansion;
+                    _pressure[i] *= 0.60f;
+                }
+            }
+        });
+
+        int iters = Math.Clamp(JacobiIterations, 3, 12);
+        float avgCellSq = CellSizeX * CellSizeX;
+
+        for (int iter = 0; iter < iters; iter++)
+        {
+            Parallel.For(minZ, maxZ + 1, z =>
+            {
+                int zOff = z * SliceSize;
+                for (int y = minY; y <= maxY; y++)
+                {
+                    int rowOff = zOff + y * Nx;
+                    for (int x = minX; x <= maxX; x++)
+                    {
+                        int i = rowOff + x;
+                        if (_solid[i] != 0)
+                        {
+                            _pressureTmp[i] = 0f;
+                            continue;
+                        }
+
+                        float pC = _pressure[i];
+                        float pR = _solid[i + 1] != 0 ? pC : _pressure[i + 1];
+                        float pL = _solid[i - 1] != 0 ? pC : _pressure[i - 1];
+                        float pU = _solid[i + Nx] != 0 ? pC : _pressure[i + Nx];
+                        float pD = (y == 1 || _solid[i - Nx] != 0) ? pC : _pressure[i - Nx];
+                        float pF = _solid[i + SliceSize] != 0 ? pC : _pressure[i + SliceSize];
+                        float pB = _solid[i - SliceSize] != 0 ? pC : _pressure[i - SliceSize];
+
+                        _pressureTmp[i] = (pR + pL + pU + pD + pF + pB + _div[i] * avgCellSq) * (1.0f / 6.0f);
+                    }
+                }
+            });
+
+            (_pressure, _pressureTmp) = (_pressureTmp, _pressure);
+        }
+
+        Parallel.For(minZ, maxZ + 1, z =>
+        {
+            int zOff = z * SliceSize;
+            for (int y = minY; y <= maxY; y++)
+            {
+                int rowOff = zOff + y * Nx;
+                for (int x = minX; x <= maxX; x++)
+                {
+                    int i = rowOff + x;
+                    if (_solid[i] != 0)
+                    {
+                        _vx[i] = 0f; _vy[i] = 0f; _vz[i] = 0f;
+                        continue;
+                    }
+
+                    float pC = _pressure[i];
+                    float pR = _solid[i + 1] != 0 ? pC : _pressure[i + 1];
+                    float pL = _solid[i - 1] != 0 ? pC : _pressure[i - 1];
+                    float pU = _solid[i + Nx] != 0 ? pC : _pressure[i + Nx];
+                    float pD = (y == 1 || _solid[i - Nx] != 0) ? pC : _pressure[i - Nx];
+                    float pF = _solid[i + SliceSize] != 0 ? pC : _pressure[i + SliceSize];
+                    float pB = _solid[i - SliceSize] != 0 ? pC : _pressure[i - SliceSize];
+
+                    _vx[i] = Math.Clamp(_vx[i] - (pR - pL) * halfInvX, -36f, 36f);
+                    _vy[i] = Math.Clamp(_vy[i] - (pU - pD) * halfInvY, -24f, 36f);
+                    _vz[i] = Math.Clamp(_vz[i] - (pF - pB) * halfInvZ, -36f, 36f);
+                }
+            }
+        });
+    }
+
+    private int AdvectAndCombust(
+        int minX, int maxX, int minY, int maxY, int minZ, int maxZ,
+        float dt, float smokeDensityScale, float steamDensityScale,
+        ref VoxelBox nextActiveBox)
+    {
+        float smokeDecay = MathF.Exp(-0.28f * dt);
+        float steamDecay = MathF.Exp(-0.36f * dt);
+        float dustDecay = MathF.Exp(-0.26f * dt);
+        float burnFraction = MathF.Min(1.0f, 4.4f * dt);
+        float smokeGenScale = 0.90f * Math.Clamp(smokeDensityScale, 0.25f, 2.0f);
+        float steamClamp = 2.40f * Math.Clamp(steamDensityScale, 0.25f, 1.8f);
+
+        int maxXIdx = Nx - 2;
+        int maxYIdx = Ny - 2;
+        int maxZIdx = Nz - 2;
+        int totalActive = 0;
+        var mergedBox = VoxelBox.Empty;
+        object boxLock = new();
+
+        Parallel.For(minZ, maxZ + 1, () => (count: 0, localBox: VoxelBox.Empty), (z, _, state) =>
+        {
+            int zOff = z * SliceSize;
+
+            for (int y = minY; y <= maxY; y++)
+            {
+                int rowOff = zOff + y * Nx;
+
+                for (int x = minX; x <= maxX; x++)
+                {
+                    int i = rowOff + x;
+                    if (_solid[i] != 0)
+                    {
+                        _vxTmp[i] = 0f; _vyTmp[i] = 0f; _vzTmp[i] = 0f;
+                        _fuelTmp[i] = 0f; _tempTmp[i] = 0f;
+                        _smokeTmp[i] = 0f; _steamTmp[i] = 0f; _dustTmp[i] = 0f;
+                        continue;
+                    }
+
+                    float bx = Math.Clamp(x - _vx[i] * dt * InvCellX, 0.5f, maxXIdx + 0.5f);
+                    float by = Math.Clamp(y - _vy[i] * dt * InvCellY, 0.0f, maxYIdx + 0.5f);
+                    float bz = Math.Clamp(z - _vz[i] * dt * InvCellZ, 0.5f, maxZIdx + 0.5f);
+
+                    int x0 = (int)bx;
+                    int y0 = (int)by;
+                    int z0 = (int)bz;
+                    int x1 = Math.Min(x0 + 1, Nx - 1);
+                    int y1 = Math.Min(y0 + 1, Ny - 1);
+                    int z1 = Math.Min(z0 + 1, Nz - 1);
+
+                    int i000 = (z0 * Ny + y0) * Nx + x0;
+                    if (_solid[i000] != 0)
+                    {
+                        x0 = x; y0 = y; z0 = z;
+                        x1 = x; y1 = y; z1 = z;
+                        i000 = i;
+                    }
+
+                    float tx = bx - x0;
+                    float ty = by - y0;
+                    float tz = bz - z0;
+                    float itx = 1.0f - tx;
+                    float ity = 1.0f - ty;
+                    float itz = 1.0f - tz;
+
+                    int i100 = (z0 * Ny + y0) * Nx + x1;
+                    int i010 = (z0 * Ny + y1) * Nx + x0;
+                    int i110 = (z0 * Ny + y1) * Nx + x1;
+                    int i001 = (z1 * Ny + y0) * Nx + x0;
+                    int i101 = (z1 * Ny + y0) * Nx + x1;
+                    int i011 = (z1 * Ny + y1) * Nx + x0;
+                    int i111 = (z1 * Ny + y1) * Nx + x1;
+
+                    float w000 = itx * ity * itz;
+                    float w100 = tx * ity * itz;
+                    float w010 = itx * ty * itz;
+                    float w110 = tx * ty * itz;
+                    float w001 = itx * ity * tz;
+                    float w101 = tx * ity * tz;
+                    float w011 = itx * ty * tz;
+                    float w111 = tx * ty * tz;
+
+                    float avx = _vx[i000] * w000 + _vx[i100] * w100 + _vx[i010] * w010 + _vx[i110] * w110
+                              + _vx[i001] * w001 + _vx[i101] * w101 + _vx[i011] * w011 + _vx[i111] * w111;
+                    float avy = _vy[i000] * w000 + _vy[i100] * w100 + _vy[i010] * w010 + _vy[i110] * w110
+                              + _vy[i001] * w001 + _vy[i101] * w101 + _vy[i011] * w011 + _vy[i111] * w111;
+                    float avz = _vz[i000] * w000 + _vz[i100] * w100 + _vz[i010] * w010 + _vz[i110] * w110
+                              + _vz[i001] * w001 + _vz[i101] * w101 + _vz[i011] * w011 + _vz[i111] * w111;
+
+                    float fuel = _fuel[i000] * w000 + _fuel[i100] * w100 + _fuel[i010] * w010 + _fuel[i110] * w110
+                               + _fuel[i001] * w001 + _fuel[i101] * w101 + _fuel[i011] * w011 + _fuel[i111] * w111;
+                    float temp = _temp[i000] * w000 + _temp[i100] * w100 + _temp[i010] * w010 + _temp[i110] * w110
+                               + _temp[i001] * w001 + _temp[i101] * w101 + _temp[i011] * w011 + _temp[i111] * w111;
+                    float smoke = _smoke[i000] * w000 + _smoke[i100] * w100 + _smoke[i010] * w010 + _smoke[i110] * w110
+                                + _smoke[i001] * w001 + _smoke[i101] * w101 + _smoke[i011] * w011 + _smoke[i111] * w111;
+                    float steam = _steam[i000] * w000 + _steam[i100] * w100 + _steam[i010] * w010 + _steam[i110] * w110
+                                + _steam[i001] * w001 + _steam[i101] * w101 + _steam[i011] * w011 + _steam[i111] * w111;
+                    float dust = _dust[i000] * w000 + _dust[i100] * w100 + _dust[i010] * w010 + _dust[i110] * w110
+                               + _dust[i001] * w001 + _dust[i101] * w101 + _dust[i011] * w011 + _dust[i111] * w111;
+
+                    if (fuel > 0.004f)
+                    {
+                        float burned = fuel * burnFraction;
+                        fuel -= burned;
+                        temp = MathF.Min(3.80f, temp + burned * 1.95f);
+                        smoke = MathF.Min(1.70f, smoke + burned * smokeGenScale);
+                    }
+
+                    // Realistic radiative cooling: hot explosion cores blaze golden-orange inside
+                    // pitch-black billowing charcoal smoke crowns for ~1.2-1.6s before cooling to black soot!
+                    if (temp > 0.002f)
+                    {
+                        float cooled = (temp * 1.65f + temp * temp * 0.45f) * dt;
+                        float nextTemp = MathF.Max(0f, temp - cooled);
+                        if (temp > 0.55f)
+                            smoke = MathF.Min(1.70f, smoke + cooled * 0.30f * smokeGenScale);
+                        temp = nextTemp;
+                    }
+
+                    smoke = MathF.Min(1.70f, smoke * smokeDecay);
+                    steam = MathF.Min(steamClamp, steam * steamDecay);
+                    dust = MathF.Min(1.75f, dust * dustDecay);
+
+                    float edgeFade = (x == 1 || x == maxXIdx || z == 1 || z == maxZIdx || y == maxYIdx) ? 0.55f : 1.0f;
+                    fuel *= edgeFade;
+                    temp *= edgeFade;
+                    smoke *= edgeFade;
+                    steam *= edgeFade;
+                    dust *= edgeFade;
+
+                    float ft = fuel < 0.002f ? 0f : fuel;
+                    float tt = temp < 0.003f ? 0f : temp;
+                    float smt = smoke < 0.003f ? 0f : smoke;
+                    float stt = steam < 0.003f ? 0f : steam;
+                    float dtVal = dust < 0.003f ? 0f : dust;
+
+                    _fuelTmp[i] = ft;
+                    _tempTmp[i] = tt;
+                    _smokeTmp[i] = smt;
+                    _steamTmp[i] = stt;
+                    _dustTmp[i] = dtVal;
+
+                    bool hasScalar = tt > 0f || smt > 0f || stt > 0f || dtVal > 0f || ft > 0f;
+                    if (hasScalar)
+                    {
+                        _vxTmp[i] = avx;
+                        _vyTmp[i] = avy;
+                        _vzTmp[i] = avz;
+                        state.count++;
+                        state.localBox.Encapsulate(x, x, y, y, z, z);
+                    }
+                    else
+                    {
+                        float velSq = avx * avx + avy * avy + avz * avz;
+                        if (velSq > 0.04f)
+                        {
+                            _vxTmp[i] = avx;
+                            _vyTmp[i] = avy;
+                            _vzTmp[i] = avz;
+                            state.localBox.Encapsulate(x, x, y, y, z, z);
+                        }
+                        else
+                        {
+                            _vxTmp[i] = 0f;
+                            _vyTmp[i] = 0f;
+                            _vzTmp[i] = 0f;
+                        }
+                    }
+                }
+            }
+            return state;
+        }, state =>
+        {
+            if (state.count > 0)
+                Interlocked.Add(ref totalActive, state.count);
+            if (!state.localBox.IsEmpty)
+                lock (boxLock) mergedBox.Encapsulate(state.localBox);
+        });
+
+        (_vx, _vxTmp) = (_vxTmp, _vx);
+        (_vy, _vyTmp) = (_vyTmp, _vy);
+        (_vz, _vzTmp) = (_vzTmp, _vz);
+        (_fuel, _fuelTmp) = (_fuelTmp, _fuel);
+        (_temp, _tempTmp) = (_tempTmp, _temp);
+        (_smoke, _smokeTmp) = (_smokeTmp, _smoke);
+        (_steam, _steamTmp) = (_steamTmp, _steam);
+        (_dust, _dustTmp) = (_dustTmp, _dust);
+
+        nextActiveBox = mergedBox;
+        return totalActive;
+    }
+
+    private void ComputeVoxelBounds(
+        Vector3 worldPos,
+        float radius,
+        out int minX, out int maxX,
+        out int minY, out int maxY,
+        out int minZ, out int maxZ)
+    {
+        minX = Math.Clamp((int)MathF.Floor((worldPos.X - radius - WorldMin.X) * InvCellX), 1, Nx - 2);
+        maxX = Math.Clamp((int)MathF.Ceiling((worldPos.X + radius - WorldMin.X) * InvCellX), 1, Nx - 2);
+        minY = Math.Clamp((int)MathF.Floor((worldPos.Y - radius - WorldMin.Y) * InvCellY), 0, Ny - 2);
+        maxY = Math.Clamp((int)MathF.Ceiling((worldPos.Y + radius - WorldMin.Y) * InvCellY), 0, Ny - 2);
+        minZ = Math.Clamp((int)MathF.Floor((worldPos.Z - radius - WorldMin.Z) * InvCellZ), 1, Nz - 2);
+        maxZ = Math.Clamp((int)MathF.Ceiling((worldPos.Z + radius - WorldMin.Z) * InvCellZ), 1, Nz - 2);
+    }
+}

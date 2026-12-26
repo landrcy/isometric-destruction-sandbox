@@ -53,6 +53,19 @@ public enum StabilityPreviewState
     Blocked = 3
 }
 
+public enum LightingPresetKind
+{
+    DaylightPhotoStudio = 0,
+    GoldenHourCinematic = 1,
+    DarkHolodeck = 2
+}
+
+public enum CameraLensMode
+{
+    TelephotoIsometric = 0,
+    TrueOrthographic = 1
+}
+
 [Flags]
 public enum SocketMask : byte
 {
@@ -239,10 +252,14 @@ public sealed class ElementalConfig
     public float WaterViscosityScale { get; set; } = 1.0f;
     public float WaterSurfaceTensionScale { get; set; } = 1.0f;
     public float SunAzimuthDeg { get; set; } = 38f;
-    public float SunElevationDeg { get; set; } = 52f;
+    public float SunElevationDeg { get; set; } = 46f;
     public float StudioExposure { get; set; } = 1.05f;
-    public float AmbientEnergy { get; set; } = 0.48f;
+    public float AmbientEnergy { get; set; } = 0.42f;
     public int BaseplateSizeMeters { get; set; } = 64;
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public LightingPresetKind LightingPreset { get; set; } = LightingPresetKind.DaylightPhotoStudio;
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public CameraLensMode LensMode { get; set; } = CameraLensMode.TelephotoIsometric;
 }
 
 public sealed class QualityPreset

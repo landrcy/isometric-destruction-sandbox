@@ -50,6 +50,7 @@ public partial class CompoundIslandBody : RigidBody3D
         public bool HadGlassBeforeShatter;
         public bool Shattered;
         public float AgeSinceShatterSec;
+        public SurfaceSlotRole[] MainSurfaceRoles = [SurfaceSlotRole.OuterFacade];
 
         public MeshInstance3D MainMesh = null!;
         public MeshInstance3D? GlassMesh;
@@ -87,6 +88,9 @@ public partial class CompoundIslandBody : RigidBody3D
     private float _prevRewindBufferedSec;
     private bool _parkedEmptyForRewind;
     private float _emptyAgeSec;
+    private bool _triggeredEdgeDigitize;
+    private float _edgeDigitizeCooldown;
+    private int _edgeDigitizePulses;
     private bool _disposed;
 
     public event Action<CompoundIslandBody>? IslandDisposed;
@@ -162,9 +166,9 @@ public partial class CompoundIslandBody : RigidBody3D
                 Name = $"PieceMesh_{i}",
                 Mesh = tmpl.MainMesh,
                 Transform = localPieceXform * tmpl.MainTransform,
-                MaterialOverride = StructuralMeshFactory.GetSharedPbrMaterial(mat, isGlassPane: false),
                 CastShadow = GeometryInstance3D.ShadowCastingSetting.On
             };
+            StructuralMeshFactory.ApplySurfaceMaterials(meshInst, tmpl.MainSurfaceRoles, mat, isGlassPane: false);
             AddChild(meshInst);
             StructuralMeshFactory.ApplyInstanceThermalStress(meshInst, p.CharAmount, p.SootAmount, p.Wetness, 0f, localTriplanar: true);
 
@@ -176,9 +180,9 @@ public partial class CompoundIslandBody : RigidBody3D
                     Name = $"GlassPane_{i}",
                     Mesh = tmpl.GlassPaneMesh,
                     Transform = localPieceXform * tmpl.GlassTransform,
-                    MaterialOverride = StructuralMeshFactory.GetSharedPbrMaterial(mat, isGlassPane: true),
                     CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
                 };
+                StructuralMeshFactory.ApplySurfaceMaterials(glassInst, null, mat, isGlassPane: true);
                 AddChild(glassInst);
                 StructuralMeshFactory.ApplyInstanceThermalStress(glassInst, 0f, p.SootAmount * 0.5f, p.Wetness, 0f, localTriplanar: true);
             }
@@ -211,6 +215,7 @@ public partial class CompoundIslandBody : RigidBody3D
                 Wetness = p.Wetness,
                 HasGlassPane = spec.HasGlassPane,
                 GlassIntact = spec.HasGlassPane && p.GlassIntact,
+                MainSurfaceRoles = tmpl.MainSurfaceRoles,
                 MainMesh = meshInst,
                 GlassMesh = glassInst,
                 ShapeNode = shapeNode
@@ -434,8 +439,31 @@ public partial class CompoundIslandBody : RigidBody3D
             if (_disposed) return;
         }
 
+        if (_edgeDigitizeCooldown > 0f) _edgeDigitizeCooldown -= dt;
+
+        // Hologram edge digitize effect as tumbling compound islands drop past the glowing frontier!
+        Vector3 islandPos = GlobalPosition;
+        var plate = SandboxServices.Instance?.TestbedPlate;
+        if (plate != null && !IsVoidParked && islandPos.Y > VoidParkY && islandPos.Y <= 16.0f)
+        {
+            float halfCore = StructuralMeshFactory.GetSolidCoreHalfExtent();
+            if (StructuralMeshFactory.IsPastHologramFrontier(islandPos, halfCore))
+            {
+                bool emit = !_triggeredEdgeDigitize
+                    || (_edgeDigitizePulses < 4 && _edgeDigitizeCooldown <= 0f && islandPos.Y < 4.0f);
+                if (emit)
+                {
+                    _triggeredEdgeDigitize = true;
+                    _edgeDigitizePulses++;
+                    _edgeDigitizeCooldown = 0.28f;
+                    float fxScale = Mathf.Clamp(1.35f + _remainingCount * 0.22f, 1.35f, 3.6f);
+                    plate.SpawnDigitizeEffect(islandPos, fxScale);
+                }
+            }
+        }
+
         // Void-fall parking below Y = -40m for 15s Hold-Ctrl+Z recovery
-        if (!IsVoidParked && GlobalPosition.Y < VoidParkY)
+        if (!IsVoidParked && islandPos.Y < VoidParkY)
         {
             if (rewind != null)
             {
@@ -447,7 +475,7 @@ public partial class CompoundIslandBody : RigidBody3D
                 DisposeIsland();
             }
         }
-        else if (IsVoidParked && Visible && !Freeze && GlobalPosition.Y > FracturePool.VoidUnparkY)
+        else if (IsVoidParked && Visible && !Freeze && islandPos.Y > FracturePool.VoidUnparkY)
         {
             IsVoidParked = false;
         }
@@ -476,6 +504,11 @@ public partial class CompoundIslandBody : RigidBody3D
         Transform3D bodyXform = GlobalTransform;
         Vector3 curLinVel = _prevLinearVelocity;
         Vector3 curAngVel = _prevAngularVelocity;
+        IElementalFireEngine? fire = SandboxServices.Instance?.ElementalFire;
+        Vector3 dustCenterAccum = Vector3.Zero;
+        Color dustTintAccum = new(0f, 0f, 0f, 0f);
+        float dustWeightSum = 0f;
+        int shatteredNow = 0;
 
         for (int i = 0; i < _pendingShatters.Count; i++)
         {
@@ -488,6 +521,7 @@ public partial class CompoundIslandBody : RigidBody3D
             piece.AgeSinceShatterSec = 0f;
             piece.HadGlassBeforeShatter = piece.HasGlassPane && piece.GlassIntact;
             _remainingCount--;
+            shatteredNow++;
 
             var spec = _catalog.GetPiece(piece.PieceId);
             var mat = _catalog.GetMaterial(piece.MaterialId);
@@ -515,12 +549,31 @@ public partial class CompoundIslandBody : RigidBody3D
                 );
             }
 
+            float dScale = StructuralMeshFactory.GetMaterialDustIntensityScale(mat);
+            dustCenterAccum += bodyXform * piece.LocalCenterOffset;
+            dustTintAccum += StructuralMeshFactory.GetMaterialDustTint(mat) * dScale;
+            dustWeightSum += dScale;
+
             // Hide & disable instead of immediate QueueFree so 15s Hold-Ctrl+Z can reassemble shattered pieces!
             if (GodotObject.IsInstanceValid(piece.MainMesh)) piece.MainMesh.Visible = false;
             if (piece.GlassMesh != null && GodotObject.IsInstanceValid(piece.GlassMesh)) piece.GlassMesh.Visible = false;
             if (GodotObject.IsInstanceValid(piece.ShapeNode)) piece.ShapeNode.Disabled = true;
 
             Mass = Mathf.Max(8f, Mass - piece.MassKg);
+        }
+
+        if (fire != null && shatteredNow > 0 && dustWeightSum > 0.1f)
+        {
+            Vector3 avgPos = dustCenterAccum / shatteredNow;
+            Color avgTint = new(
+                Mathf.Clamp(dustTintAccum.R / dustWeightSum, 0.1f, 1.0f),
+                Mathf.Clamp(dustTintAccum.G / dustWeightSum, 0.1f, 1.0f),
+                Mathf.Clamp(dustTintAccum.B / dustWeightSum, 0.1f, 1.0f),
+                1.0f
+            );
+            float radius = Mathf.Clamp(1.8f + shatteredNow * 0.55f, 1.8f, 4.8f);
+            float intensity = Mathf.Clamp((0.55f + shatteredNow * 0.22f) * (dustWeightSum / shatteredNow), 0.35f, 1.5f);
+            fire.SpawnDustPlume(avgPos + new Vector3(0f, 0.4f, 0f), radius, intensity, avgTint);
         }
 
         _pendingShatters.Clear();
@@ -616,8 +669,7 @@ public partial class CompoundIslandBody : RigidBody3D
                     p.GlassIntact = false;
                     if (p.GlassMesh != null && GodotObject.IsInstanceValid(p.GlassMesh))
                     {
-                        p.GlassMesh.QueueFree();
-                        p.GlassMesh = null;
+                        p.GlassMesh.Visible = false;
                     }
                     _fracturePool.SpawnGlassPaneFracture(
                         _catalog.GetMaterial("glass"),
@@ -650,11 +702,11 @@ public partial class CompoundIslandBody : RigidBody3D
             var spec = catalog.GetMaterial(p.MaterialId);
             if (GodotObject.IsInstanceValid(p.MainMesh))
             {
-                p.MainMesh.MaterialOverride = StructuralMeshFactory.GetSharedPbrMaterial(spec, isGlassPane: false);
+                StructuralMeshFactory.ApplySurfaceMaterials(p.MainMesh, p.MainSurfaceRoles, spec, isGlassPane: false);
             }
             if (p.GlassMesh != null && GodotObject.IsInstanceValid(p.GlassMesh))
             {
-                p.GlassMesh.MaterialOverride = StructuralMeshFactory.GetSharedPbrMaterial(spec, isGlassPane: true);
+                StructuralMeshFactory.ApplySurfaceMaterials(p.GlassMesh, null, spec, isGlassPane: true);
             }
         }
     }

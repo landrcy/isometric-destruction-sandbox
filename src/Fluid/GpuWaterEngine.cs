@@ -10,7 +10,14 @@ namespace DestructionSandbox.Fluid;
 
 /// <summary>
 /// Engine 2: Realistic GPU Compute Particle Fluid Water (Macklin &amp; Muller PBF/SPH)
-/// + Orthographic Screen-Space Liquid Surface Renderer (<c>water_ssfr.gdshader</c>).
+/// + True Multi-Pass Screen-Space Fluid Rendering (SSFR) Continuous Liquid Pipeline:
+///   Pass 1A (<c>water_ssfr_depth.gdshader</c>): HDR 18-bit sphere depth + hardware Z-buffer
+///   Pass 1B (<c>water_ssfr_thickness.gdshader</c>): Half-res HDR additive volume thickness + foam + speed
+///   Pass 2  (<c>water_ssfr_blur.gdshader</c>): 2-pass separable narrow-range bilateral depth smoothing
+///   Pass 3  (<c>water_ssfr_composite.gdshader</c>): Full-screen smooth world normal reconstruction,
+///           exact scene occlusion, refraction, Beer-Lambert absorption, Fresnel sky reflection,
+///           directional sun specular, and turbulent white foam crests (works in both Telephoto
+///           Perspective and True Orthographic camera modes across all 3 lighting moods!).
 /// Runs GLSL 450 compute pipelines on a dedicated Godot 4 Forward+ local <see cref="RenderingDevice"/>
 /// and automatically falls back to <see cref="FluidSpatialCore"/> when running headless/dummy.
 /// </summary>
@@ -25,7 +32,11 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
     private const string HashShaderPath = "res://assets/shaders/water_hash.glsl";
     private const string PbfShaderPath = "res://assets/shaders/water_pbf_solve.glsl";
     private const string IntegrateShaderPath = "res://assets/shaders/water_integrate_collide.glsl";
-    private const string SurfaceShaderPath = "res://assets/shaders/water_ssfr.gdshader";
+
+    private const string DepthShaderPath = "res://assets/shaders/water_ssfr_depth.gdshader";
+    private const string ThickShaderPath = "res://assets/shaders/water_ssfr_thickness.gdshader";
+    private const string BlurShaderPath = "res://assets/shaders/water_ssfr_blur.gdshader";
+    private const string CompositeShaderPath = "res://assets/shaders/water_ssfr_composite.gdshader";
 
     private readonly FluidSpatialCore _cpuCore = new(MaxParticles);
     private WaterToolConfig _waterToolConfig = new();
@@ -62,6 +73,7 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
     private readonly NumVec3[] _couplingVel = new NumVec3[MaxParticles];
     private readonly float[] _couplingLife = new float[MaxParticles];
     private readonly FluidCouplingSample[] _couplingSamples = new FluidCouplingSample[48];
+    private readonly Vector3[] _digitizeHits = new Vector3[4];
 
     private int _gpuHighWater;
     private int _gpuAliveCount;
@@ -76,15 +88,46 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
     private bool _occupancyInitialized;
     private uint _spawnRng = 0x517CC1B7u;
 
-    // Screen-Space Liquid MultiMesh rendering
-    private MultiMeshInstance3D? _multiMeshInstance;
-    private MultiMesh? _multiMesh;
-    private ShaderMaterial? _waterMaterial;
+    // Shared MultiMesh updated once per tick & rendered in both Depth + Thickness SubViewports
+    private MultiMesh? _sharedMultiMesh;
     private float[] _mmBuffer = System.Array.Empty<float>();
     private int _mmCapacity;
+
+    // Multi-Pass SSFR SubViewport Pipeline
+    private bool _ssfrReady;
+    private SubViewport? _vpDepth;
+    private SubViewport? _vpThick;
+    private SubViewport? _vpBlurH1;
+    private SubViewport? _vpBlurV1;
+    private SubViewport? _vpBlurH2;
+    private SubViewport? _vpBlurV2;
+    private Camera3D? _camDepth;
+    private Camera3D? _camThick;
+    private MultiMeshInstance3D? _mmDepthInstance;
+    private MultiMeshInstance3D? _mmThickInstance;
+    private ColorRect? _rectBlurH1;
+    private ColorRect? _rectBlurV1;
+    private ColorRect? _rectBlurH2;
+    private ColorRect? _rectBlurV2;
+    private MeshInstance3D? _compositeQuad;
+
+    private ShaderMaterial? _matDepth;
+    private ShaderMaterial? _matThick;
+    private ShaderMaterial? _matBlurH1;
+    private ShaderMaterial? _matBlurV1;
+    private ShaderMaterial? _matBlurH2;
+    private ShaderMaterial? _matBlurV2;
+    private ShaderMaterial? _matComposite;
+
+    private Vector2I _lastViewportSize = Vector2I.Zero;
+    private float _ssfrResScale = 1.0f;
+    private bool _useSecondBlurPass = true;
+    private float _currentEvapAlpha = 1.0f;
     private float _steamBurstCooldown;
+    private float _digitizeCooldown;
 
     public bool IsUsingGpuCompute => _gpuReady;
+    public bool IsUsingSsfrPipeline => _ssfrReady;
     public FluidSpatialCore CpuCore => _cpuCore;
 
     public int ActiveParticleCount => _gpuReady ? _gpuAliveCount : _cpuCore.ActiveCount;
@@ -92,53 +135,72 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
     public override void _Ready()
     {
         Name = "GpuWaterEngine";
+        // Run _Process AFTER IsoCameraRig so SSFR SubViewport cameras sync with 0-frame lag
+        ProcessPriority = 50;
+        PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off;
 
         if (SandboxServices.Instance != null)
         {
             SandboxServices.Instance.FluidWater = this;
+            SandboxServices.Instance.LightingPresetChanged += OnLightingPresetChanged;
             _elementalConfig = SandboxServices.Instance.Catalog.Atmosphere;
             _waterToolConfig = SandboxServices.Instance.Catalog.Tools.Water;
             _cpuCore.ApplyElementalConfig(_elementalConfig, _waterToolConfig);
         }
 
-        InitializeRenderer();
+        InitializeSsfrPipeline();
         InitializeGpuCompute();
 
         if (SandboxServices.Instance != null)
         {
             var eff = SandboxServices.Instance.GetCurrentEffectiveQuality();
             ApplyQualityPreset(eff, SandboxServices.Instance.Governor.IsThrottling);
+            SyncLightingMoodUniforms();
         }
         else
         {
             EnsureMultiMeshCapacity(_cpuCore.ActiveCap);
         }
 
-        GD.Print($"[GpuWaterEngine] Backend={(_gpuReady ? "GPU_COMPUTE" : "CPU_FALLBACK")} (ActiveCap={_cpuCore.ActiveCap}, SolverIters={_cpuCore.SolverIterations})");
+        GD.Print($"[GpuWaterEngine] Backend={(_gpuReady ? "GPU_COMPUTE" : "CPU_FALLBACK")} SSFR={(_ssfrReady ? "MULTIPASS_SSFR" : "HEADLESS_OFF")} (ActiveCap={_cpuCore.ActiveCap}, SolverIters={_cpuCore.SolverIterations})");
     }
 
     public override void _ExitTree()
     {
-        if (SandboxServices.Instance != null && ReferenceEquals(SandboxServices.Instance.FluidWater, this))
+        if (SandboxServices.Instance != null)
         {
-            SandboxServices.Instance.FluidWater = null;
+            SandboxServices.Instance.LightingPresetChanged -= OnLightingPresetChanged;
+            if (ReferenceEquals(SandboxServices.Instance.FluidWater, this))
+                SandboxServices.Instance.FluidWater = null;
         }
         DisposeGpuResources();
+    }
+
+    public override void _Process(double delta)
+    {
+        if (!_ssfrReady) return;
+
+        bool hasWater = ActiveParticleCount > 0 && _currentEvapAlpha > 0.01f;
+        UpdateSsfrActiveState(hasWater);
+        if (!hasWater) return;
+
+        SyncSsfrViewportSizes();
+        SyncSsfrCamerasAndDepthRange();
+        SyncLightingMoodUniforms();
     }
 
     public override void _PhysicsProcess(double delta)
     {
         float dt = Mathf.Clamp((float)delta, 1f / 240f, 1f / 20f);
         _steamBurstCooldown = Mathf.Max(0f, _steamBurstCooldown - dt);
+        _digitizeCooldown = Mathf.Max(0f, _digitizeCooldown - dt);
 
-        // Sync live global wind vector from ElementalFireEngine when available
         if (SandboxServices.Instance?.ElementalFire != null)
         {
             var w = SandboxServices.Instance.ElementalFire.CurrentWind;
             _cpuCore.WindVelocity = new NumVec3(w.X, w.Y, w.Z);
         }
 
-        // Sync 3D Structural Occupancy Grid ONLY when Structural.OccupancyDirty is true (or first run)
         SyncOccupancyIfDirty();
 
         if (_gpuReady)
@@ -172,7 +234,7 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
         {
             _gpuEvaporating = false;
             _gpuEvapElapsed = 0f;
-            _waterMaterial?.SetShaderParameter("u_evap_alpha", 1.0f);
+            SetEvapAlphaUniforms(1.0f);
         }
 
         NumVec3 nOrigin = ToNum(origin);
@@ -198,7 +260,7 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
                 + right * ((NextSpawnFloat() - 0.5f) * spread)
                 + up * ((NextSpawnFloat() - 0.5f) * spread);
 
-            InsertGpuParticle(p, v, foam: 0.48f);
+            InsertGpuParticle(p, v, foam: 0.55f);
         }
     }
 
@@ -219,7 +281,7 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
         {
             _gpuEvaporating = false;
             _gpuEvapElapsed = 0f;
-            _waterMaterial?.SetShaderParameter("u_evap_alpha", 1.0f);
+            SetEvapAlphaUniforms(1.0f);
         }
 
         NumVec3 nOrigin = ToNum(origin);
@@ -266,7 +328,6 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
 
         if (_gpuHighWater == 0) return;
 
-        // If multiple blasts occur in the same tick, preserve the stronger shockwave
         if (!_hasPendingBlast || blast.Impulse >= _pendingBlast.Impulse)
         {
             _pendingBlast = blast;
@@ -286,7 +347,7 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
         {
             _gpuEvaporating = false;
             _gpuEvapElapsed = 0f;
-            _waterMaterial?.SetShaderParameter("u_evap_alpha", 1.0f);
+            SetEvapAlphaUniforms(1.0f);
             return;
         }
 
@@ -307,11 +368,12 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
         _gpuEvapElapsed = 0f;
         _hasPendingBlast = false;
 
-        if (_multiMesh != null)
+        if (_sharedMultiMesh != null)
         {
-            _multiMesh.VisibleInstanceCount = 0;
+            _sharedMultiMesh.VisibleInstanceCount = 0;
         }
-        _waterMaterial?.SetShaderParameter("u_evap_alpha", 1.0f);
+        SetEvapAlphaUniforms(1.0f);
+        UpdateSsfrActiveState(false);
     }
 
     public void ApplyQualityPreset(QualityPreset preset, bool governorThrottled)
@@ -328,13 +390,31 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
 
         EnsureMultiMeshCapacity(cap);
 
-        if (_waterMaterial != null)
+        _ssfrResScale = preset.Tier switch
         {
-            _waterMaterial.SetShaderParameter("u_enable_refraction", preset.WaterRefraction ? 1.0f : 0.0f);
-            _waterMaterial.SetShaderParameter("u_enable_foam", preset.WaterFoam ? 1.0f : 0.0f);
-            _waterMaterial.SetShaderParameter("u_enable_caustics", preset.WaterCaustics ? 1.0f : 0.0f);
-            _waterMaterial.SetShaderParameter("u_blur_softness", Mathf.Clamp(preset.WaterBlurPasses * 0.45f, 0.55f, 1.85f));
+            QualityTier.Low => 0.65f,
+            QualityTier.Medium => 0.80f,
+            _ => 1.0f
+        };
+        _useSecondBlurPass = preset.WaterBlurPasses >= 2;
+
+        if (_matComposite != null)
+        {
+            _matComposite.SetShaderParameter("u_enable_refraction", preset.WaterRefraction ? 1.0f : 0.0f);
+            bool enableFoam = preset.WaterFoam || preset.Tier >= QualityTier.High;
+            _matComposite.SetShaderParameter("u_enable_foam", enableFoam ? 1.0f : 0.0f);
+            _matComposite.SetShaderParameter("u_enable_caustics", preset.WaterCaustics ? 1.0f : 0.0f);
+
+            var depthSource = (_useSecondBlurPass && _vpBlurV2 != null)
+                ? _vpBlurV2.GetTexture()
+                : _vpBlurV1?.GetTexture();
+            if (depthSource != null)
+            {
+                _matComposite.SetShaderParameter("u_fluid_depth_tex", depthSource);
+            }
         }
+
+        _lastViewportSize = Vector2I.Zero; // trigger resolution sync next frame
     }
 
     public void ApplyElementalConfig(ElementalConfig cfg, WaterToolConfig toolCfg)
@@ -343,8 +423,8 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
         _elementalConfig = cfg;
         _waterToolConfig = toolCfg;
         _cpuCore.ApplyElementalConfig(cfg, toolCfg);
+        SyncLightingMoodUniforms();
 
-        // If baseplate size changed, mark occupancy dirty so grid origin/cell size re-syncs
         if (cfg.BaseplateSizeMeters != prevPlate)
         {
             _occupancyInitialized = false;
@@ -356,69 +436,411 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
     }
 
     // -------------------------------------------------------------------------
-    // Renderer Setup (MultiMeshInstance3D + water_ssfr.gdshader)
+    // Multi-Pass Offscreen SSFR Pipeline Setup
     // -------------------------------------------------------------------------
 
-    private void InitializeRenderer()
+    private void InitializeSsfrPipeline()
     {
-        var quad = new QuadMesh
-        {
-            Size = new Vector2(1.0f, 1.0f)
-        };
+        _ssfrReady = false;
 
-        var shader = ResourceLoader.Exists(SurfaceShaderPath)
-            ? ResourceLoader.Load<Shader>(SurfaceShaderPath)
-            : null;
-
-        if (shader != null)
-        {
-            _waterMaterial = new ShaderMaterial { Shader = shader };
-            _waterMaterial.SetShaderParameter("u_evap_alpha", 1.0f);
-            quad.Material = _waterMaterial;
-        }
-        else
-        {
-            // Safe glossy translucent fallback material if shader hasn't imported yet
-            quad.Material = new StandardMaterial3D
-            {
-                AlbedoColor = new Color(0.25f, 0.68f, 0.82f, 0.82f),
-                Roughness = 0.06f,
-                Metallic = 0.0f,
-                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-                BillboardMode = BaseMaterial3D.BillboardModeEnum.Enabled
-            };
-        }
-
-        _multiMesh = new MultiMesh
+        var quadMesh = new QuadMesh { Size = new Vector2(1.0f, 1.0f) };
+        _sharedMultiMesh = new MultiMesh
         {
             TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
             UseColors = false,
             UseCustomData = true,
-            Mesh = quad,
+            Mesh = quadMesh,
             InstanceCount = 0,
             VisibleInstanceCount = 0
         };
 
-        _multiMeshInstance = new MultiMeshInstance3D
+        // Headless / dummy driver has no Vulkan framebuffer — skip offscreen SubViewports cleanly
+        if (RenderingServer.GetRenderingDevice() == null ||
+            string.Equals(DisplayServer.GetName(), "headless", StringComparison.OrdinalIgnoreCase))
         {
-            Name = "WaterSurfaceMultiMesh",
-            Multimesh = _multiMesh,
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            ExtraCullMargin = 96.0f,
-            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
+            return;
+        }
+
+        var depthShader = LoadShaderSafe(DepthShaderPath);
+        var thickShader = LoadShaderSafe(ThickShaderPath);
+        var blurShader = LoadShaderSafe(BlurShaderPath);
+        var compShader = LoadShaderSafe(CompositeShaderPath);
+
+        if (depthShader == null || thickShader == null || blurShader == null || compShader == null)
+        {
+            GD.PushWarning("[GpuWaterEngine] Missing one or more SSFR shaders; SSFR rendering disabled.");
+            return;
+        }
+
+        _matDepth = new ShaderMaterial { Shader = depthShader };
+        _matThick = new ShaderMaterial { Shader = thickShader };
+        _matBlurH1 = new ShaderMaterial { Shader = blurShader };
+        _matBlurV1 = new ShaderMaterial { Shader = blurShader };
+        _matBlurH2 = new ShaderMaterial { Shader = blurShader };
+        _matBlurV2 = new ShaderMaterial { Shader = blurShader };
+        _matComposite = new ShaderMaterial
+        {
+            Shader = compShader,
+            // Composite cleanly ABOVE ground scorches (-2), fuel puddles (-1), and infinite hologram grid (0),
+            // and cleanly BELOW 3D volumetric fire/smoke/steam (6) and micro-embers (7)!
+            RenderPriority = 3
         };
 
-        AddChild(_multiMeshInstance);
+        Vector2I initSize = new(1280, 720);
+        Vector2I halfSize = new(640, 360);
+
+        // Pass 1A: 3D Sphere Depth SubViewport (HDR RGBA16F, hardware Z-buffer, own World3D)
+        _vpDepth = Create3DSsfrViewport("SsfrDepthViewport", initSize, out _camDepth);
+        _mmDepthInstance = new MultiMeshInstance3D
+        {
+            Name = "SsfrDepthMultiMesh",
+            Multimesh = _sharedMultiMesh,
+            MaterialOverride = _matDepth,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            ExtraCullMargin = 128.0f,
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
+        };
+        _vpDepth.AddChild(_mmDepthInstance);
+        AddChild(_vpDepth);
+
+        // Pass 1B: 3D Additive Thickness + Foam + Speed SubViewport (half-res HDR RGBA16F)
+        _vpThick = Create3DSsfrViewport("SsfrThicknessViewport", halfSize, out _camThick);
+        _mmThickInstance = new MultiMeshInstance3D
+        {
+            Name = "SsfrThicknessMultiMesh",
+            Multimesh = _sharedMultiMesh,
+            MaterialOverride = _matThick,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            ExtraCullMargin = 128.0f,
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
+        };
+        _vpThick.AddChild(_mmThickInstance);
+        AddChild(_vpThick);
+
+        // Pass 2A–2D: 2-Iteration Separable Narrow-Range Bilateral Depth Smoothing (HDR RGBA16F)
+        _vpBlurH1 = Create2DBlurViewport("SsfrBlurH1", initSize, _matBlurH1, _vpDepth.GetTexture(), new Vector2(1f, 0f), out _rectBlurH1);
+        AddChild(_vpBlurH1);
+
+        _vpBlurV1 = Create2DBlurViewport("SsfrBlurV1", initSize, _matBlurV1, _vpBlurH1.GetTexture(), new Vector2(0f, 1f), out _rectBlurV1);
+        AddChild(_vpBlurV1);
+
+        _vpBlurH2 = Create2DBlurViewport("SsfrBlurH2", initSize, _matBlurH2, _vpBlurV1.GetTexture(), new Vector2(1f, 0f), out _rectBlurH2);
+        AddChild(_vpBlurH2);
+
+        _vpBlurV2 = Create2DBlurViewport("SsfrBlurV2", initSize, _matBlurV2, _vpBlurH2.GetTexture(), new Vector2(0f, 1f), out _rectBlurV2);
+        AddChild(_vpBlurV2);
+
+        // Pass 3: Full-Screen Liquid Composite Quad in main 3D scene
+        _matComposite.SetShaderParameter("u_fluid_depth_tex", _vpBlurV2.GetTexture());
+        _matComposite.SetShaderParameter("u_fluid_thick_tex", _vpThick.GetTexture());
+
+        var fullQuad = new QuadMesh
+        {
+            Size = new Vector2(2.0f, 2.0f),
+            Material = _matComposite
+        };
+        _compositeQuad = new MeshInstance3D
+        {
+            Name = "SsfrCompositeQuad",
+            Mesh = fullQuad,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            ExtraCullMargin = 16384.0f,
+            IgnoreOcclusionCulling = true,
+            Visible = false,
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
+        };
+        AddChild(_compositeQuad);
+
+        _ssfrReady = true;
+        SetEvapAlphaUniforms(1.0f);
+        UpdateSsfrActiveState(false);
+    }
+
+    private static Shader? LoadShaderSafe(string path)
+    {
+        return ResourceLoader.Exists(path) ? ResourceLoader.Load<Shader>(path) : null;
+    }
+
+    private static SubViewport Create3DSsfrViewport(string name, Vector2I size, out Camera3D cam)
+    {
+        var vp = new SubViewport
+        {
+            Name = name,
+            Size = size,
+            OwnWorld3D = true,
+            TransparentBg = true,
+            UseHdr2D = true,
+            Msaa3D = Viewport.Msaa.Disabled,
+            GuiDisableInput = true,
+            RenderTargetClearMode = SubViewport.ClearMode.Always,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled
+        };
+
+        // Pure linear un-tonemapped environment so RGBA16F depth & thickness suffer zero gamma distortion
+        var linearEnv = new Godot.Environment
+        {
+            BackgroundMode = Godot.Environment.BGMode.Color,
+            BackgroundColor = new Color(0f, 0f, 0f, 0f),
+            TonemapMode = Godot.Environment.ToneMapper.Linear,
+            TonemapExposure = 1.0f,
+            GlowEnabled = false,
+            SsaoEnabled = false,
+            SsilEnabled = false,
+            FogEnabled = false
+        };
+        var worldEnv = new WorldEnvironment
+        {
+            Name = "LinearSsfrEnv",
+            Environment = linearEnv
+        };
+        vp.AddChild(worldEnv);
+
+        cam = new Camera3D
+        {
+            Name = "SsfrCamera",
+            Current = true,
+            Near = 0.1f,
+            Far = 600.0f,
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
+        };
+        vp.AddChild(cam);
+        return vp;
+    }
+
+    private static SubViewport Create2DBlurViewport(
+        string name,
+        Vector2I size,
+        ShaderMaterial mat,
+        Texture2D inputTex,
+        Vector2 dir,
+        out ColorRect rect)
+    {
+        var vp = new SubViewport
+        {
+            Name = name,
+            Size = size,
+            Disable3D = true,
+            TransparentBg = true,
+            UseHdr2D = true,
+            Msaa2D = Viewport.Msaa.Disabled,
+            GuiDisableInput = true,
+            CanvasItemDefaultTextureFilter = Viewport.DefaultCanvasItemTextureFilter.Nearest,
+            RenderTargetClearMode = SubViewport.ClearMode.Always,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled
+        };
+
+        mat.SetShaderParameter("u_depth_tex", inputTex);
+        mat.SetShaderParameter("u_blur_dir", dir);
+
+        rect = new ColorRect
+        {
+            Name = "BlurQuad",
+            Position = Vector2.Zero,
+            Size = new Vector2(size.X, size.Y),
+            Color = Colors.White,
+            Material = mat,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        vp.AddChild(rect);
+        return vp;
+    }
+
+    private void UpdateSsfrActiveState(bool active)
+    {
+        if (!_ssfrReady) return;
+
+        var mode = active ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
+        var secondMode = (active && _useSecondBlurPass) ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
+
+        if (_vpDepth != null) _vpDepth.RenderTargetUpdateMode = mode;
+        if (_vpThick != null) _vpThick.RenderTargetUpdateMode = mode;
+        if (_vpBlurH1 != null) _vpBlurH1.RenderTargetUpdateMode = mode;
+        if (_vpBlurV1 != null) _vpBlurV1.RenderTargetUpdateMode = mode;
+        if (_vpBlurH2 != null) _vpBlurH2.RenderTargetUpdateMode = secondMode;
+        if (_vpBlurV2 != null) _vpBlurV2.RenderTargetUpdateMode = secondMode;
+
+        if (_compositeQuad != null)
+        {
+            _compositeQuad.Visible = active;
+        }
+    }
+
+    private void SyncSsfrViewportSizes()
+    {
+        var mainVp = GetViewport();
+        if (mainVp == null) return;
+
+        Vector2 visibleSize = mainVp.GetVisibleRect().Size;
+        int baseW = Math.Clamp((int)MathF.Round(visibleSize.X * _ssfrResScale), 320, 2560);
+        int baseH = Math.Clamp((int)MathF.Round(visibleSize.Y * _ssfrResScale), 180, 1440);
+        Vector2I target = new(baseW, baseH);
+        if (target == _lastViewportSize) return;
+
+        _lastViewportSize = target;
+        Vector2I half = new(Math.Max(160, baseW / 2), Math.Max(90, baseH / 2));
+        Vector2 targetF = new(baseW, baseH);
+
+        if (_vpDepth != null) _vpDepth.Size = target;
+        if (_vpThick != null) _vpThick.Size = half;
+
+        void ResizeBlur(SubViewport? vp, ColorRect? rect)
+        {
+            if (vp != null) vp.Size = target;
+            if (rect != null) rect.Size = targetF;
+        }
+
+        ResizeBlur(_vpBlurH1, _rectBlurH1);
+        ResizeBlur(_vpBlurV1, _rectBlurV1);
+        ResizeBlur(_vpBlurH2, _rectBlurH2);
+        ResizeBlur(_vpBlurV2, _rectBlurV2);
+    }
+
+    private void SyncSsfrCamerasAndDepthRange()
+    {
+        Camera3D? mainCam = SandboxServices.Instance?.Camera?.Camera ?? GetViewport()?.GetCamera3D();
+        if (mainCam == null) return;
+
+        void MirrorCamera(Camera3D? dst)
+        {
+            if (dst == null) return;
+            dst.GlobalTransform = mainCam.GlobalTransform;
+            dst.Projection = mainCam.Projection;
+            dst.Fov = mainCam.Fov;
+            dst.Size = mainCam.Size;
+            dst.Near = mainCam.Near;
+            dst.Far = mainCam.Far;
+            dst.HOffset = mainCam.HOffset;
+            dst.VOffset = mainCam.VOffset;
+            dst.KeepAspect = mainCam.KeepAspect;
+        }
+
+        MirrorCamera(_camDepth);
+        MirrorCamera(_camThick);
+
+        // Compute focus distance along camera forward to ground level (Y = 2m) so 18-bit linear depth
+        // encoding stays centered on the scene with ~0.48mm precision at ANY zoom & lens mode!
+        Vector3 camPos = mainCam.GlobalPosition;
+        Vector3 camFwd = -mainCam.GlobalBasis.Z;
+        float focusDist = 180.0f;
+        if (camFwd.Y < -0.05f)
+        {
+            focusDist = Mathf.Clamp((2.0f - camPos.Y) / camFwd.Y, 18.0f, 480.0f);
+        }
+        else
+        {
+            focusDist = Mathf.Clamp(camPos.Length(), 18.0f, 480.0f);
+        }
+
+        float depthRange = 128.0f;
+        float depthMin = Mathf.Max(0.5f, focusDist - depthRange * 0.5f);
+
+        // Adapt bilateral filter pixel radius to screen-space droplet size so spheres always fuse seamlessly
+        float visibleWorldH = mainCam.Projection == Camera3D.ProjectionType.Orthogonal
+            ? Mathf.Max(mainCam.Size, 6.0f)
+            : Mathf.Max(2.0f * focusDist * Mathf.Tan(Mathf.DegToRad(mainCam.Fov * 0.5f)), 6.0f);
+        float pxPerMeter = _lastViewportSize.Y / visibleWorldH;
+        float blurRadius1 = Mathf.Clamp(pxPerMeter * 0.68f, 6.0f, 16.0f);
+        float blurRadius2 = Mathf.Clamp(pxPerMeter * 0.50f, 4.0f, 12.0f);
+
+        _matDepth?.SetShaderParameter("u_depth_min", depthMin);
+        _matDepth?.SetShaderParameter("u_depth_range", depthRange);
+
+        void UpdateBlurParams(ShaderMaterial? mat, float radiusPx, float thresholdM)
+        {
+            if (mat == null) return;
+            mat.SetShaderParameter("u_depth_min", depthMin);
+            mat.SetShaderParameter("u_depth_range", depthRange);
+            mat.SetShaderParameter("u_blur_radius_px", radiusPx);
+            mat.SetShaderParameter("u_bilateral_threshold", thresholdM);
+        }
+
+        UpdateBlurParams(_matBlurH1, blurRadius1, 1.45f);
+        UpdateBlurParams(_matBlurV1, blurRadius1, 1.45f);
+        UpdateBlurParams(_matBlurH2, blurRadius2, 1.15f);
+        UpdateBlurParams(_matBlurV2, blurRadius2, 1.15f);
+
+        _matComposite?.SetShaderParameter("u_depth_min", depthMin);
+        _matComposite?.SetShaderParameter("u_depth_range", depthRange);
+    }
+
+    private void OnLightingPresetChanged(LightingPresetKind _)
+    {
+        SyncLightingMoodUniforms();
+    }
+
+    private void SyncLightingMoodUniforms()
+    {
+        if (_matComposite == null) return;
+
+        var services = SandboxServices.Instance;
+        var preset = services?.Catalog.Atmosphere.LightingPreset ?? LightingPresetKind.DaylightPhotoStudio;
+
+        Vector3 sunDir = new Vector3(0.45f, 0.72f, 0.52f).Normalized();
+        Color sunColor = new(1.0f, 0.97f, 0.92f);
+        float sunEnergy = 1.65f;
+
+        if (services?.StudioSun != null)
+        {
+            // DirectionalLight3D shines along -Basis.Z, so vector TOWARD the sun is +Basis.Z
+            sunDir = services.StudioSun.GlobalBasis.Z.Normalized();
+            sunColor = services.StudioSun.LightColor;
+            sunEnergy = services.StudioSun.LightEnergy;
+        }
+
+        Color skyZenith, skyHorizon, ambientColor;
+        float ambientEnergy, holodeckMode;
+
+        switch (preset)
+        {
+            case LightingPresetKind.GoldenHourCinematic:
+                skyZenith = new Color(0.22f, 0.34f, 0.58f);
+                skyHorizon = new Color(0.96f, 0.65f, 0.40f);
+                ambientColor = new Color(0.88f, 0.74f, 0.62f);
+                ambientEnergy = 0.36f;
+                holodeckMode = 0.0f;
+                break;
+            case LightingPresetKind.DarkHolodeck:
+                skyZenith = new Color(0.04f, 0.08f, 0.16f);
+                skyHorizon = new Color(0.09f, 0.24f, 0.36f);
+                ambientColor = new Color(0.32f, 0.68f, 0.86f);
+                ambientEnergy = 0.34f;
+                holodeckMode = 1.0f;
+                break;
+            default: // DaylightPhotoStudio
+                skyZenith = new Color(0.36f, 0.60f, 0.88f);
+                skyHorizon = new Color(0.84f, 0.91f, 0.97f);
+                ambientColor = new Color(0.80f, 0.86f, 0.94f);
+                ambientEnergy = 0.44f;
+                holodeckMode = 0.0f;
+                break;
+        }
+
+        _matComposite.SetShaderParameter("u_sun_dir", sunDir);
+        _matComposite.SetShaderParameter("u_sun_color", sunColor);
+        _matComposite.SetShaderParameter("u_sun_energy", sunEnergy);
+        _matComposite.SetShaderParameter("u_sky_zenith", skyZenith);
+        _matComposite.SetShaderParameter("u_sky_horizon", skyHorizon);
+        _matComposite.SetShaderParameter("u_ambient_color", ambientColor);
+        _matComposite.SetShaderParameter("u_ambient_energy", ambientEnergy);
+        _matComposite.SetShaderParameter("u_holodeck_mode", holodeckMode);
+    }
+
+    private void SetEvapAlphaUniforms(float alpha)
+    {
+        _currentEvapAlpha = Mathf.Clamp(alpha, 0.0f, 1.0f);
+        _matDepth?.SetShaderParameter("u_evap_alpha", _currentEvapAlpha);
+        _matThick?.SetShaderParameter("u_evap_alpha", _currentEvapAlpha);
+        _matComposite?.SetShaderParameter("u_evap_alpha", _currentEvapAlpha);
     }
 
     private void EnsureMultiMeshCapacity(int capacity)
     {
         int clamped = Math.Clamp(capacity, 64, MaxParticles);
-        if (_multiMesh == null || _mmCapacity == clamped) return;
+        if (_sharedMultiMesh == null || _mmCapacity == clamped) return;
 
         _mmCapacity = clamped;
-        _multiMesh.InstanceCount = clamped;
-        _multiMesh.VisibleInstanceCount = Math.Min(_multiMesh.VisibleInstanceCount, clamped);
+        _sharedMultiMesh.InstanceCount = clamped;
+        _sharedMultiMesh.VisibleInstanceCount = Math.Min(_sharedMultiMesh.VisibleInstanceCount, clamped);
         _mmBuffer = new float[clamped * MultiMeshFloatsPerInstance];
     }
 
@@ -430,7 +852,6 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
     {
         _gpuReady = false;
 
-        // Headless/dummy renderer has no RenderingDevice — gracefully use FluidSpatialCore CPU fallback
         if (RenderingServer.GetRenderingDevice() == null)
         {
             return;
@@ -452,7 +873,6 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
                 return;
             }
 
-            // Create GPU buffers
             _uboSimParams = _rd.UniformBufferCreate(128u);
             uint particleBytes = (uint)(MaxParticles * 16);
             _ssboPosLife = _rd.StorageBufferCreate(particleBytes);
@@ -463,7 +883,6 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
             _ssboParticleNext = _rd.StorageBufferCreate((uint)(MaxParticles * 4));
             _ssboOccupancy = _rd.StorageBufferCreate((uint)TotalCells, _cpuCore.OccupancyGrid);
 
-            // Create per-shader UniformSets matching each shader's exact bindings
             _uniformSetHash = CreateUniformSet(_rd, _shaderHash, new[]
             {
                 MakeUniform(RenderingDevice.UniformType.UniformBuffer, 0, _uboSimParams),
@@ -518,7 +937,6 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
 
     private static Rid CompileComputeShader(RenderingDevice rd, string resPath, string debugName)
     {
-        // Prefer Godot-imported RDShaderFile SPIR-V if available
         if (ResourceLoader.Exists(resPath))
         {
             var shaderFile = ResourceLoader.Load<RDShaderFile>(resPath);
@@ -534,7 +952,6 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
             }
         }
 
-        // Runtime fallback: read GLSL 450 source text, strip #[compute] marker, compile to SPIR-V
         if (!FileAccess.FileExists(resPath))
         {
             GD.PushWarning($"[GpuWaterEngine] Missing compute shader file: {resPath}");
@@ -718,43 +1135,36 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
 
     private void PackSimParamsUbo(float dt, int activeCount, float evapRate)
     {
-        // vec4 grid_origin_cell
         _uboFloats[0] = _cpuCore.GridOrigin.X;
         _uboFloats[1] = _cpuCore.GridOrigin.Y;
         _uboFloats[2] = _cpuCore.GridOrigin.Z;
         _uboFloats[3] = _cpuCore.CellSize;
 
-        // vec4 hash_origin_h
         _uboFloats[4] = _cpuCore.HashOrigin.X;
         _uboFloats[5] = _cpuCore.HashOrigin.Y;
         _uboFloats[6] = _cpuCore.HashOrigin.Z;
         _uboFloats[7] = _cpuCore.SmoothingRadius;
 
-        // uvec4 grid_dims_count
         _uboFloats[8] = BitConverter.UInt32BitsToSingle(FluidSpatialCore.GridX);
         _uboFloats[9] = BitConverter.UInt32BitsToSingle(FluidSpatialCore.GridY);
         _uboFloats[10] = BitConverter.UInt32BitsToSingle(FluidSpatialCore.GridZ);
         _uboFloats[11] = BitConverter.UInt32BitsToSingle((uint)activeCount);
 
-        // vec4 sim_dt_grav_plate
         _uboFloats[12] = dt;
         _uboFloats[13] = _cpuCore.Gravity;
         _uboFloats[14] = _cpuCore.BaseplateHalfSize;
         _uboFloats[15] = evapRate;
 
-        // vec4 pbf_params
         _uboFloats[16] = _cpuCore.RestDensity;
         _uboFloats[17] = _cpuCore.CfmEpsilon;
         _uboFloats[18] = _cpuCore.SCorrK;
         _uboFloats[19] = _cpuCore.Viscosity;
 
-        // vec4 kernel_consts
         _uboFloats[20] = _cpuCore.Poly6Coeff;
         _uboFloats[21] = _cpuCore.SpikyGradCoeff;
         _uboFloats[22] = _cpuCore.InvWDq;
         _uboFloats[23] = _cpuCore.MaxSpeed;
 
-        // vec4 blast_origin_rad & vec4 blast_imp_wind
         if (_hasPendingBlast)
         {
             _uboFloats[24] = _pendingBlast.WorldOrigin.X;
@@ -800,11 +1210,11 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
             {
                 _gpuEvaporating = false;
                 _gpuEvapElapsed = 0f;
-                _waterMaterial?.SetShaderParameter("u_evap_alpha", 1.0f);
+                SetEvapAlphaUniforms(1.0f);
             }
-            if (_multiMesh != null && _multiMesh.VisibleInstanceCount != 0)
+            if (_sharedMultiMesh != null && _sharedMultiMesh.VisibleInstanceCount != 0)
             {
-                _multiMesh.VisibleInstanceCount = 0;
+                _sharedMultiMesh.VisibleInstanceCount = 0;
             }
             return;
         }
@@ -813,7 +1223,7 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
         {
             _gpuEvapElapsed += dt;
             float evapAlpha = Mathf.Clamp(1.0f - _gpuEvapElapsed / RewindEvapDurationSec, 0.0f, 1.0f);
-            _waterMaterial?.SetShaderParameter("u_evap_alpha", evapAlpha);
+            SetEvapAlphaUniforms(evapAlpha);
             if (_gpuEvapElapsed >= RewindEvapDurationSec)
             {
                 ClearAllWater();
@@ -822,7 +1232,7 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
         }
         else
         {
-            _waterMaterial?.SetShaderParameter("u_evap_alpha", 1.0f);
+            SetEvapAlphaUniforms(1.0f);
         }
 
         UploadDirtySpawnsToGpu();
@@ -858,7 +1268,7 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
             {
                 DispatchPass(cl, _pipePbf, _uniformSetPbf, 0u, particleGroups); // Density & Lambda
                 _rd.ComputeListAddBarrier(cl);
-                DispatchPass(cl, _pipePbf, _uniformSetPbf, 1u, particleGroups); // Delta-P + s_corr
+                DispatchPass(cl, _pipePbf, _uniformSetPbf, 1u, particleGroups); // Delta-P + s_corr + cohesion
                 _rd.ComputeListAddBarrier(cl);
                 DispatchPass(cl, _pipePbf, _uniformSetPbf, 2u, particleGroups); // Apply Delta-P + Collide
                 _rd.ComputeListAddBarrier(cl);
@@ -874,7 +1284,6 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
         _rd.Submit();
         _rd.Sync();
 
-        // Read back active slices for MultiMesh rendering & two-way coupling
         uint readBytes = (uint)(activeRange * 16);
         byte[] posBytes = _rd.BufferGetData(_ssboPosLife, 0u, readBytes);
         byte[] predBytes = _rd.BufferGetData(_ssboPredPos, 0u, readBytes);
@@ -888,7 +1297,9 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
 
         float invRestDensity = 1.0f / MathF.Max(_cpuCore.RestDensity, 1.0f);
         float invMaxSpeed = 1.0f / MathF.Max(_cpuCore.MaxSpeed * 0.55f, 1.0f);
+        float edgeFrontier = _cpuCore.BaseplateHalfSize - 0.8f;
         int alive = 0;
+        int digitizeCount = 0;
 
         for (int i = 0; i < activeRange; i++)
         {
@@ -906,28 +1317,39 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
             float densityNorm = Mathf.Clamp(_gpuPredPos[b + 3] * invRestDensity, 0.0f, 1.5f);
             float spdNorm = Mathf.Clamp(MathF.Sqrt(vx * vx + vy * vy + vz * vz) * invMaxSpeed, 0.0f, 1.0f);
 
-            // Density-adaptive metaball sizing: delicate fine spray (0.56–0.75m) vs. large fused liquid sheets (1.05–1.26m)
-            float poolWeight = Mathf.Clamp((densityNorm - 0.12f) / 0.55f, 0.0f, 1.0f);
-            float scale = Mathf.Clamp(Mathf.Lerp(0.56f, 1.16f, poolWeight) + foam * 0.08f - (1.0f - life) * 0.16f, 0.46f, 1.26f);
+            // Overlapping SSFR depth spheres (1.12–1.34m pooled, 0.68–0.88m spray) so bilateral blur
+            // fuses all neighboring droplets into one glass-smooth continuous liquid surface!
+            float poolWeight = Mathf.Clamp((densityNorm - 0.10f) / 0.45f, 0.0f, 1.0f);
+            float scale = Mathf.Clamp(Mathf.Lerp(0.68f, 1.28f, poolWeight) + foam * 0.08f - (1.0f - life) * 0.16f, 0.50f, 1.38f);
             WriteMultiMeshInstance(alive, px, py, pz, scale, foam, spdNorm, life, densityNorm);
 
             _couplingPos[alive] = new NumVec3(px, py, pz);
             _couplingVel[alive] = new NumVec3(vx, vy, vz);
             _couplingLife[alive] = life;
+
+            // Detect water pouring past solid concrete core onto the dissolving hologram frontier
+            if (_digitizeCooldown <= 0f && digitizeCount < _digitizeHits.Length &&
+                py > -6.0f && py < 3.5f &&
+                (MathF.Abs(px) > edgeFrontier || MathF.Abs(pz) > edgeFrontier))
+            {
+                TryRecordDigitizeHit(new Vector3(px, MathF.Max(py, 0.08f), pz), ref digitizeCount);
+            }
+
             alive++;
         }
 
         _gpuAliveCount = alive;
-        if (_multiMesh != null)
+        if (_sharedMultiMesh != null)
         {
-            _multiMesh.VisibleInstanceCount = Math.Min(alive, _mmCapacity);
+            _sharedMultiMesh.VisibleInstanceCount = Math.Min(alive, _mmCapacity);
             if (alive > 0)
             {
-                _multiMesh.Buffer = _mmBuffer;
+                _sharedMultiMesh.Buffer = _mmBuffer;
             }
         }
 
-        // Batched two-way coupling (fire cooling/steam + glass shatter/debris push)
+        EmitDigitizeSplashes(digitizeCount);
+
         if (alive > 0 && !_gpuEvaporating)
         {
             int stride = alive > 16000 ? 4 : (alive > 6000 ? 2 : 1);
@@ -940,7 +1362,6 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
             ApplyTwoWayCoupling(sampleCount, dt);
         }
 
-        // Periodic compaction when dead void-fallen droplets leave large gaps
         _gpuFrameCounter++;
         if (alive == 0)
         {
@@ -996,16 +1417,18 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
     private void StepCpuFallback(float dt)
     {
         _cpuCore.Step(dt);
-
-        _waterMaterial?.SetShaderParameter("u_evap_alpha", _cpuCore.EvaporationAlpha);
+        SetEvapAlphaUniforms(_cpuCore.EvaporationAlpha);
 
         int count = _cpuCore.ActiveCount;
-        if (_multiMesh != null)
+        int digitizeCount = 0;
+        float edgeFrontier = _cpuCore.BaseplateHalfSize - 0.8f;
+
+        if (_sharedMultiMesh != null)
         {
             EnsureMultiMeshCapacity(_cpuCore.ActiveCap);
             if (count == 0)
             {
-                _multiMesh.VisibleInstanceCount = 0;
+                _sharedMultiMesh.VisibleInstanceCount = 0;
             }
             else
             {
@@ -1027,16 +1450,25 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
                     float life = lives[i];
                     float densityNorm = Mathf.Clamp(densities[i] * invRestDensity, 0.0f, 1.5f);
                     float spdNorm = Mathf.Clamp(v.Length() * invMaxSpeed, 0.0f, 1.0f);
-                    float poolWeight = Mathf.Clamp((densityNorm - 0.12f) / 0.55f, 0.0f, 1.0f);
-                    float scale = Mathf.Clamp(Mathf.Lerp(0.56f, 1.16f, poolWeight) + foam * 0.08f - (1.0f - life) * 0.16f, 0.46f, 1.26f);
+                    float poolWeight = Mathf.Clamp((densityNorm - 0.10f) / 0.45f, 0.0f, 1.0f);
+                    float scale = Mathf.Clamp(Mathf.Lerp(0.68f, 1.28f, poolWeight) + foam * 0.08f - (1.0f - life) * 0.16f, 0.50f, 1.38f);
 
                     WriteMultiMeshInstance(i, p.X, p.Y, p.Z, scale, foam, spdNorm, life, densityNorm);
+
+                    if (_digitizeCooldown <= 0f && digitizeCount < _digitizeHits.Length &&
+                        p.Y > -6.0f && p.Y < 3.5f &&
+                        (MathF.Abs(p.X) > edgeFrontier || MathF.Abs(p.Z) > edgeFrontier))
+                    {
+                        TryRecordDigitizeHit(new Vector3(p.X, MathF.Max(p.Y, 0.08f), p.Z), ref digitizeCount);
+                    }
                 }
 
-                _multiMesh.VisibleInstanceCount = drawCount;
-                _multiMesh.Buffer = _mmBuffer;
+                _sharedMultiMesh.VisibleInstanceCount = drawCount;
+                _sharedMultiMesh.Buffer = _mmBuffer;
             }
         }
+
+        EmitDigitizeSplashes(digitizeCount);
 
         if (count > 0 && !_cpuCore.IsEvaporating)
         {
@@ -1047,8 +1479,30 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
     }
 
     // -------------------------------------------------------------------------
-    // Two-Way Cross-Engine Coupling (Fire Cooling/Steam + Structural Impulse)
+    // Hologram Frontier Digitize Splashes & Two-Way Cross-Engine Coupling
     // -------------------------------------------------------------------------
+
+    private void TryRecordDigitizeHit(Vector3 pos, ref int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            if (_digitizeHits[i].DistanceSquaredTo(pos) < 4.0f) return;
+        }
+        _digitizeHits[count++] = pos;
+    }
+
+    private void EmitDigitizeSplashes(int hitCount)
+    {
+        if (hitCount <= 0) return;
+        var plate = SandboxServices.Instance?.TestbedPlate;
+        if (plate == null) return;
+
+        for (int i = 0; i < hitCount; i++)
+        {
+            plate.SpawnDigitizeEffect(_digitizeHits[i], 0.72f);
+        }
+        _digitizeCooldown = 0.065f;
+    }
 
     private void ApplyTwoWayCoupling(int sampleCount, float dt)
     {
@@ -1067,15 +1521,15 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
             var gPos = new Vector3(s.WorldPos.X, s.WorldPos.Y, s.WorldPos.Z);
             var gVel = new Vector3(s.AvgVelocity.X, s.AvgVelocity.Y, s.AvgVelocity.Z);
 
-            // 1. Fire cooling, wetness application, and steam plume generation
+            // 1. Fire cooling, wetness application, and 3D volumetric steam plume injection
             if (fire != null)
             {
                 float coolingStrength = MathF.Min(1.25f, s.ParticleCount / 8.0f) * _waterToolConfig.ExtinguishRate * dt * 2.4f;
                 fire.ApplyWaterCooling(gPos, 2.5f, coolingStrength);
 
-                if (hasActiveFires && _steamBurstCooldown <= 0f && steamSpawnedThisTick < 6 && s.ParticleCount >= 3)
+                if (hasActiveFires && _steamBurstCooldown <= 0f && steamSpawnedThisTick < 8 && s.ParticleCount >= 3)
                 {
-                    float steamIntensity = MathF.Min(1.5f, (s.ParticleCount / 10.0f) * _waterToolConfig.SteamRate);
+                    float steamIntensity = MathF.Min(1.8f, (s.ParticleCount / 9.0f) * _waterToolConfig.SteamRate);
                     fire.SpawnSteamBurst(gPos, steamIntensity);
                     steamSpawnedThisTick++;
                 }
@@ -1106,7 +1560,7 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
 
         if (steamSpawnedThisTick > 0)
         {
-            _steamBurstCooldown = 0.08f;
+            _steamBurstCooldown = 0.07f;
         }
     }
 
@@ -1156,13 +1610,5 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
         x ^= x << 5;
         _spawnRng = x;
         return (x & 0x00FFFFFFu) / 16777216.0f;
-    }
-
-    private NumVec3 NextUnitSphere()
-    {
-        float z = NextSpawnFloat() * 2.0f - 1.0f;
-        float phi = NextSpawnFloat() * MathF.Tau;
-        float r = MathF.Sqrt(MathF.Max(0f, 1.0f - z * z));
-        return new NumVec3(r * MathF.Cos(phi), z, r * MathF.Sin(phi));
     }
 }

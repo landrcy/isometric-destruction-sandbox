@@ -28,6 +28,7 @@ public abstract partial class InteractivePropBody : RigidBody3D
     protected Vector3 PrevLinearVelocity;
     protected float AudioCooldown;
     protected bool IsRegisteredWithRewind;
+    private bool _triggeredEdgeDigitize;
 
     public void Initialize(PropManager manager, int bodyId, PropSpec spec, Vector3 baseWorldPos, float rotDeg)
     {
@@ -100,7 +101,22 @@ public abstract partial class InteractivePropBody : RigidBody3D
         {
             if (IsParkedInVoid && GlobalPosition.Y > -38.0f)
                 IsParkedInVoid = false;
+            if (_triggeredEdgeDigitize && GlobalPosition.Y > -1.0f)
+                _triggeredEdgeDigitize = false;
             return;
+        }
+
+        // Hologram dissolve edge digitize burst when a prop rolls off the floating concrete slab
+        if (!_triggeredEdgeDigitize && !IsDetonated && !IsParkedInVoid)
+        {
+            var plate = SandboxServices.Instance?.TestbedPlate;
+            float halfPlate = (plate?.SizeMeters ?? 64) * 0.5f;
+            float maxXZ = MathF.Max(MathF.Abs(GlobalPosition.X), MathF.Abs(GlobalPosition.Z));
+            if (maxXZ > halfPlate - 0.5f && GlobalPosition.Y < 1.2f)
+            {
+                _triggeredEdgeDigitize = true;
+                plate?.SpawnDigitizeEffect(GlobalPosition, Math.Clamp(Spec.Height * 0.85f, 0.85f, 1.8f));
+            }
         }
 
         // Void-fall parking (matches TimeRewind 15s grace buffer instead of immediate QueueFree)

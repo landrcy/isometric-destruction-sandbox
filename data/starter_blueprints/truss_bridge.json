@@ -253,17 +253,17 @@
       "pos": [
         2,
         1,
-        1
+        0
       ],
       "rot_y": 0,
-      "piece": "beam",
+      "piece": "support_brace",
       "mat": "steel"
     },
     {
       "pos": [
         2,
         1,
-        0
+        1
       ],
       "rot_y": 0,
       "piece": "support_brace",
@@ -283,17 +283,17 @@
       "pos": [
         3,
         1,
-        1
+        0
       ],
       "rot_y": 0,
-      "piece": "beam",
+      "piece": "support_brace",
       "mat": "steel"
     },
     {
       "pos": [
         3,
         1,
-        0
+        1
       ],
       "rot_y": 0,
       "piece": "support_brace",
@@ -313,17 +313,17 @@
       "pos": [
         4,
         1,
-        1
+        0
       ],
       "rot_y": 0,
-      "piece": "beam",
+      "piece": "support_brace",
       "mat": "steel"
     },
     {
       "pos": [
         4,
         1,
-        0
+        1
       ],
       "rot_y": 0,
       "piece": "support_brace",
@@ -343,17 +343,17 @@
       "pos": [
         5,
         1,
-        1
+        0
       ],
-      "rot_y": 0,
-      "piece": "beam",
+      "rot_y": 2,
+      "piece": "support_brace",
       "mat": "steel"
     },
     {
       "pos": [
         5,
         1,
-        0
+        1
       ],
       "rot_y": 2,
       "piece": "support_brace",
@@ -373,17 +373,17 @@
       "pos": [
         6,
         1,
-        1
+        0
       ],
-      "rot_y": 0,
-      "piece": "beam",
+      "rot_y": 2,
+      "piece": "support_brace",
       "mat": "steel"
     },
     {
       "pos": [
         6,
         1,
-        0
+        1
       ],
       "rot_y": 2,
       "piece": "support_brace",

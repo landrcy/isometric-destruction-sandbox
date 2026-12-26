@@ -284,6 +284,16 @@ public partial class DropWeightBody : InteractivePropBody
             float trauma = Math.Clamp(strongestSpeed / 22.0f, 0.16f, 0.85f);
             services?.Camera?.AddTrauma(trauma);
 
+            if (strongestSpeed >= 6.5f)
+            {
+                services?.ElementalFire?.SpawnDustPlume(
+                    strongestPos,
+                    Math.Clamp(_widthMeters * 1.35f, 2.2f, 4.5f),
+                    Math.Clamp(strongestSpeed / 16.0f, 0.45f, 1.15f),
+                    new Color(0.74f, 0.70f, 0.64f)
+                );
+            }
+
             if (crushedStructure && strongestSpeed >= 12.5f)
                 services?.TriggerMicroHitstop(0.036f);
 

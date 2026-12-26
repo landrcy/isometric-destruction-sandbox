@@ -3,14 +3,14 @@
 [ext_resource type="Script" path="res://src/Core/SandboxBootstrapper.cs" id="1_bootstrapper"]
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_studio"]
-sky_top_color = Color(0.824, 0.858, 0.906, 1)
-sky_horizon_color = Color(0.894, 0.91, 0.933, 1)
-sky_curve = 0.25
-ground_bottom_color = Color(0.715, 0.748, 0.795, 1)
-ground_horizon_color = Color(0.845, 0.868, 0.9, 1)
-ground_curve = 0.18
-sun_angle_max = 16.0
-sun_curve = 0.1
+sky_top_color = Color(0.36, 0.58, 0.86, 1)
+sky_horizon_color = Color(0.82, 0.88, 0.94, 1)
+sky_curve = 0.22
+ground_bottom_color = Color(0.24, 0.27, 0.31, 1)
+ground_horizon_color = Color(0.76, 0.81, 0.86, 1)
+ground_curve = 0.16
+sun_angle_max = 14.0
+sun_curve = 0.09
 
 [sub_resource type="Sky" id="Sky_studio"]
 sky_material = SubResource("ProceduralSkyMaterial_studio")
@@ -19,21 +19,27 @@ sky_material = SubResource("ProceduralSkyMaterial_studio")
 background_mode = 2
 sky = SubResource("Sky_studio")
 ambient_light_source = 3
-ambient_light_energy = 0.36
+ambient_light_color = Color(0.78, 0.84, 0.92, 1)
+ambient_light_energy = 0.42
 reflected_light_source = 2
-tonemap_mode = 3
-tonemap_exposure = 1.0
+tonemap_mode = 4
+tonemap_exposure = 1.06
 tonemap_white = 6.0
 ssao_enabled = true
 ssao_radius = 1.8
 ssao_intensity = 1.65
 ssao_power = 1.65
 glow_enabled = true
-glow_intensity = 0.28
-glow_strength = 0.72
-glow_bloom = 0.06
+glow_intensity = 0.34
+glow_strength = 0.78
+glow_bloom = 0.08
 glow_blend_mode = 1
-fog_enabled = false
+fog_enabled = true
+fog_mode = 1
+fog_light_color = Color(0.8, 0.86, 0.92, 1)
+fog_depth_begin = 212.0
+fog_depth_end = 390.0
+fog_depth_curve = 1.4
 
 [node name="SandboxMain" type="Node3D"]
 script = ExtResource("1_bootstrapper")
@@ -42,9 +48,9 @@ script = ExtResource("1_bootstrapper")
 environment = SubResource("Environment_studio")
 
 [node name="StudioSun" type="DirectionalLight3D" parent="."]
-transform = Transform3D(0.788011, -0.485116, 0.379079, 0, 0.615661, 0.788011, -0.615661, -0.620961, 0.485148, 0, 40, 0)
-light_color = Color(1, 0.982, 0.952, 1)
-light_energy = 1.35
+transform = Transform3D(0.788011, -0.442862, 0.427687, 0, 0.694658, 0.71934, -0.615661, -0.566848, 0.547398, 0, 42, 0)
+light_color = Color(1, 0.97, 0.92, 1)
+light_energy = 1.65
 shadow_enabled = true
 shadow_opacity = 0.94
 shadow_bias = 0.035
@@ -54,10 +60,10 @@ directional_shadow_mode = 2
 directional_shadow_split_1 = 0.12
 directional_shadow_split_2 = 0.32
 directional_shadow_split_3 = 0.62
-directional_shadow_max_distance = 150.0
+directional_shadow_max_distance = 280.0
 
 [node name="StudioRimLight" type="DirectionalLight3D" parent="."]
 transform = Transform3D(-0.766044, 0.271654, -0.582563, 0, 0.906308, 0.422618, 0.642788, 0.323744, -0.694272, 0, 28, 0)
-light_color = Color(0.72, 0.84, 1, 1)
-light_energy = 0.32
+light_color = Color(0.76, 0.86, 1, 1)
+light_energy = 0.38
 shadow_enabled = false

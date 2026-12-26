@@ -137,6 +137,7 @@ public struct FuelPuddleState
     public float RemainingSec;
     public float WetSuppression;
     public float Seed;
+    public float SpawnSimTime;
 
     public float NormalizedLife =>
         TotalDurationSec > 0.001f ? Math.Clamp(RemainingSec / TotalDurationSec, 0f, 1f) : 0f;
@@ -526,7 +527,7 @@ public sealed class ThermalHeatCore
         return ignitedCount;
     }
 
-    public int SpawnBurningFuelPuddle(Vector3 worldPos, float radius, float durationSec)
+    public int SpawnBurningFuelPuddle(Vector3 worldPos, float radius, float durationSec, float spawnSimTime = 0f)
     {
         float clampedRadius = Math.Clamp(radius, 0.75f, 14.0f);
         float clampedDuration = Math.Clamp(durationSec, 1.0f, 120.0f);
@@ -545,6 +546,8 @@ public sealed class ThermalHeatCore
                 existing.TotalDurationSec = MathF.Max(existing.TotalDurationSec, clampedDuration);
                 existing.RemainingSec = MathF.Max(existing.RemainingSec, clampedDuration);
                 existing.WetSuppression = 0f;
+                if (spawnSimTime > 0f && existing.SpawnSimTime <= 0f)
+                    existing.SpawnSimTime = spawnSimTime;
                 _puddles[i] = existing;
                 return existing.PuddleId;
             }
@@ -560,10 +563,29 @@ public sealed class ThermalHeatCore
             TotalDurationSec = clampedDuration,
             RemainingSec = clampedDuration,
             WetSuppression = 0f,
-            Seed = seed
+            Seed = seed,
+            SpawnSimTime = spawnSimTime
         });
 
         return id;
+    }
+
+    /// <summary>
+    /// Removes fuel puddles (and auto-spawned smoldering embers) that were created after
+    /// <paramref name="simTime"/> so Time Rewind cleanly hides unborn puddles when scrubbing back.
+    /// </summary>
+    public int PrunePuddlesAfterSimTime(float simTime)
+    {
+        int removed = 0;
+        for (int i = _puddles.Count - 1; i >= 0; i--)
+        {
+            if (_puddles[i].SpawnSimTime > simTime + 0.05f)
+            {
+                _puddles.RemoveAt(i);
+                removed++;
+            }
+        }
+        return removed;
     }
 
     public void RegisterBurningDebris(int debrisId, Vector3 worldPos, float heat = 0.85f, float durationSec = 5.0f, float radius = 0.9f)

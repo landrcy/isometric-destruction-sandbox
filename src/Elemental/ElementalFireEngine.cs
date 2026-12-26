@@ -8,56 +8,92 @@ using SysVec3 = System.Numerics.Vector3;
 namespace DestructionSandbox.Elemental;
 
 /// <summary>
-/// Engine 3 — Realistic Fire, Smoke, Wind, Steam, Embers, Charring &amp; Fuel Puddles.
-/// Wraps pure-C# <see cref="ThermalHeatCore"/> (6 Hz sparse thermal solver), syncs global
-/// <c>u_wind_vec</c> and the baseplate wind vane, pushes char/soot/wetness and progressive
-/// burn damage to <see cref="IStructuralEngine"/>, heats props, and renders pooled GPU
-/// curl-noise VFX (flames, ember sparks, tall wind-bent dark smoke plumes, dense bright-white
-/// steam towers), iridescent fuel puddles, and spatially clustered flickering firelights.
+/// Engine 3 — True Unified 3D Eulerian Volumetric Fire, Smoke, Steam, Dust &amp; Explosion Engine.
+/// Replaces billboard fire/smoke/steam circles with a live 64x44x64 3D Navier-Stokes pyro grid
+/// (<see cref="PyroVolumeCore"/>) packed into an RGBAHalf <see cref="ImageTexture3D"/> and rendered
+/// via front-to-back 3D volumetric raymarching (<c>volumetric_pyro_raymarch.gdshader</c>) with
+/// exact perspective+orthographic scene depth occlusion, blackbody emission, sun self-shadowing,
+/// and fire-in-smoke scattering. Keeps ultra-fine 2-4cm micro-embers, pooled ground scorches,
+/// iridescent fuel puddles, and spatially clustered flickering dynamic firelights.
 /// </summary>
 public partial class ElementalFireEngine : Node3D, IElementalFireEngine
 {
-    private const string FireCurlShaderPath = "res://assets/shaders/fire_curl_vfx.gdshader";
+    private const string RaymarchShaderPath = "res://assets/shaders/volumetric_pyro_raymarch.gdshader";
+    private const string EmberShaderPath = "res://assets/shaders/fire_curl_vfx.gdshader";
     private const string FuelPuddleShaderPath = "res://assets/shaders/fuel_puddle.gdshader";
+    private const string GroundScorchShaderPath = "res://assets/shaders/ground_scorch.gdshader";
+
     private const int MaxPuddlePoolSize = 24;
+    private const int MaxScorchPoolSize = 32;
     private const int MaxFireLightPoolSize = 8;
     private const float GridSizeMeters = 2.0f;
 
-    // Mode codes matching assets/shaders/fire_curl_vfx.gdshader
-    private const float ModeFlame = 0.00f;
+    // Micro-ember mode matching assets/shaders/fire_curl_vfx.gdshader
     private const float ModeEmber = 0.33f;
-    private const float ModeSmoke = 0.66f;
-    private const float ModeSteam = 1.00f;
+
+    // Occupancy grid synced from IStructuralEngine covering [-28..+28, 0..35, -28..+28]
+    private const int OccNx = 64;
+    private const int OccNy = 40;
+    private const int OccNz = 64;
+    private const float OccCellSize = 0.875f;
 
     private ThermalHeatCore _core = null!;
+    private PyroVolumeCore _pyro = null!;
     private readonly ThermalStepOutput _stepOutput = new();
     private readonly ThermalStepOutput _immediateOutput = new();
     private readonly List<FireLightCluster> _lightClusters = new(MaxFireLightPoolSize);
 
-    private ParticleRingPool _smokePool = null!;
-    private ParticleRingPool _flamePool = null!;
-    private ParticleRingPool _steamPool = null!;
-    private ParticleRingPool _emberPool = null!;
+    // 3D Volumetric Raymarch resources (zero per-frame allocations)
+    private MeshInstance3D _volumeMesh = null!;
+    private ShaderMaterial? _raymarchMaterial;
+    private ImageTexture3D? _volumeTex;
+    private Godot.Collections.Array<Image> _sliceImages = new();
+    private byte[][] _sliceBytes = Array.Empty<byte[]>();
+    private readonly byte[] _occupancyScratch = new byte[OccNx * OccNy * OccNz];
+    private int _lastSyncedPieceCount = -1;
+    private float _occSyncTimer;
+    private bool _volumeDirty;
 
+    // Ultra-fine 2-4cm incandescent micro-ember spark pool ONLY (zero flame/smoke/steam circles!)
+    private ParticleRingPool _emberPool = null!;
+    private float _emberSpawnAccum;
+
+    // Pooled iridescent burning fuel puddles
     private readonly List<MeshInstance3D> _puddleMeshes = new(MaxPuddlePoolSize);
     private ShaderMaterial? _puddleMaterial;
 
+    // Pooled radial charred blast ground scorch decals
+    private readonly List<MeshInstance3D> _scorchMeshes = new(MaxScorchPoolSize);
+    private readonly float[] _scorchSpawnTimes = new float[MaxScorchPoolSize];
+    private ShaderMaterial? _scorchMaterial;
+    private int _scorchCursor;
+
+    // Spatially clustered flickering OmniLight3D pool + transient blast flashes
     private readonly List<OmniLight3D> _fireLights = new(MaxFireLightPoolSize);
     private readonly Vector3[] _lightSmoothPos = new Vector3[MaxFireLightPoolSize];
     private readonly bool[] _lightWasActive = new bool[MaxFireLightPoolSize];
+    private readonly List<ExplosionFlash> _blastFlashes = new(8);
 
     private QualityPreset _effectiveQuality = new();
     private ElementalConfig _atmosphere = new();
+    private Color _currentDustTint = new(0.76f, 0.71f, 0.64f);
     private bool _governorThrottled;
     private bool _clustersDirty;
-
-    private float _flameSpawnAccum;
-    private float _smokeSpawnAccum;
-    private float _emberSpawnAccum;
     private float _steamActivityDecay;
     private uint _rngState = 0x9E3779B9u;
 
+    private struct ExplosionFlash
+    {
+        public Vector3 WorldPos;
+        public float Intensity;
+        public float Range;
+        public float RemainingSec;
+        public float TotalSec;
+        public float Phase;
+    }
+
     public ThermalHeatCore Core => _core;
+    public PyroVolumeCore Pyro => _pyro;
     public float RecentSteamActivity => _steamActivityDecay;
 
     public Vector3 CurrentWind => ToGd(_core?.CurrentWind ?? SysVec3.Zero);
@@ -65,8 +101,8 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
 
     public override void _Ready()
     {
-        // GPU VFX MultiMeshes, puddles, and flickering firelights update per render frame via u_sim_time.
-        // Disable physics interpolation on this subtree to guarantee zero Godot MultiMesh interpolation warnings.
+        // Volumetric box, micro-embers, decals, and firelights update per render frame via u_sim_time.
+        // Disable physics interpolation on this entire subtree for zero Godot MultiMesh warnings.
         PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off;
 
         var services = SandboxServices.Instance;
@@ -77,23 +113,42 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         _core = new ThermalHeatCore(catalog, new StructuralThermalWorldView(), ThermalHeatCore.DefaultSolverHz);
         _core.ApplyConfig(_atmosphere);
 
-        BuildParticlePools();
+        _pyro = new PyroVolumeCore(
+            PyroVolumeCore.DefaultNx,
+            PyroVolumeCore.DefaultNy,
+            PyroVolumeCore.DefaultNz,
+            new SysVec3(-28.0f, 0.0f, -28.0f),
+            new SysVec3(28.0f, 34.0f, 28.0f)
+        );
+
+        BuildVolumetricRaymarchPipeline();
+        BuildMicroEmberPool();
         BuildFuelPuddlePool();
+        BuildGroundScorchPool();
         BuildFireLightPool();
 
         ApplyQualityPreset(_effectiveQuality, services?.Governor.IsThrottling ?? false);
         ApplyElementalConfig(_atmosphere);
+        SyncLightingMoodUniforms(_atmosphere.LightingPreset);
 
         if (services != null)
+        {
             services.ElementalFire = this;
+            services.LightingPresetChanged += OnLightingPresetChanged;
+        }
 
         SyncWindToWorld();
     }
 
     public override void _ExitTree()
     {
-        if (SandboxServices.Instance?.ElementalFire == this)
-            SandboxServices.Instance.ElementalFire = null;
+        var services = SandboxServices.Instance;
+        if (services != null)
+        {
+            services.LightingPresetChanged -= OnLightingPresetChanged;
+            if (services.ElementalFire == this)
+                services.ElementalFire = null;
+        }
     }
 
     public override void _Process(double delta)
@@ -106,10 +161,11 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         bool isRewinding = services?.TimeRewind is { IsRewinding: true };
 
         _steamActivityDecay = MathF.Max(0f, _steamActivityDecay - dt * 1.4f);
+        UpdateBlastFlashes(dt);
 
         if (!isRewinding)
         {
-            // Advance wind smoothly every frame + run sparse 6 Hz thermal solver
+            // 1. Advance wind smoothly every frame + run sparse 6 Hz thermal solver
             int steps = _core.Advance(dt, _stepOutput);
             SyncWindToWorld();
 
@@ -119,18 +175,54 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
                 _clustersDirty = true;
             }
 
-            EmitContinuousFireSmokeAndEmbers(dt, simTime);
+            // 2. Feed active thermal fires, puddles & burning debris into the 3D Eulerian pyro grid
+            FeedActiveFiresIntoPyroVolume(dt, simTime);
+
+            // 3. Sync structural solid obstacles into the pyro grid when structures change
+            if (!_pyro.IsIdle)
+            {
+                _occSyncTimer -= dt;
+                int pieceCount = services?.Structural?.StaticPieceCount ?? 0;
+                if (_occSyncTimer <= 0f || pieceCount != _lastSyncedPieceCount)
+                {
+                    SyncSolidObstaclesToPyro(services?.Structural);
+                    _lastSyncedPieceCount = pieceCount;
+                    _occSyncTimer = 0.25f;
+                }
+            }
+
+            // 4. Advance the 3D Navier-Stokes volumetric solver & upload dirty RGBAHalf ImageTexture3D
+            bool stepped = _pyro.Advance(
+                dt,
+                _core.CurrentWind,
+                _atmosphere.CurlNoiseTurbulence,
+                _atmosphere.SmokeDensity,
+                _atmosphere.SteamDensity
+            );
+            if (stepped || _volumeDirty)
+            {
+                UploadPyroVolumeTexture();
+                _volumeDirty = false;
+            }
+
+            // 5. Emit ultra-fine 2-4cm hot micro-embers only (zero smoke/flame circles!)
+            EmitMicroEmbers(dt, simTime);
         }
         else
         {
-            // During Time Rewind, u_sim_time runs backwards so GPU VFX particles rewind naturally.
+            // During Time Rewind, smoothly dissolve active pyro plumes & rewind scorches/puddles cleanly
             SyncWindToWorld();
+            if (_pyro.ApplyRewindFade(dt))
+            {
+                UploadPyroVolumeTexture();
+            }
+            PruneScorchesAfterSimTime(simTime);
+            if (_core.PrunePuddlesAfterSimTime(simTime) > 0)
+                _clustersDirty = true;
+            _blastFlashes.Clear();
         }
 
-        // Sleep idle particle pools once all emitted particles expire
-        _smokePool.UpdateIdleVisibility(simTime, isRewinding);
-        _flamePool.UpdateIdleVisibility(simTime, isRewinding);
-        _steamPool.UpdateIdleVisibility(simTime, isRewinding);
+        _volumeMesh.Visible = !_pyro.IsIdle;
         _emberPool.UpdateIdleVisibility(simTime, isRewinding);
 
         UpdateFuelPuddleVisuals();
@@ -145,27 +237,26 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         float simTime = GetSimTime();
         ApplyStepOutput(_immediateOutput, simTime);
 
-        // Immediate ignition eruption: wispy flames + tall rising dark smoke + hot ember shower
-        int flashFlames = Math.Clamp((int)(radius * 5.0f * MathF.Min(2f, heatAmount)), 8, 40);
-        int flashSmoke = Math.Clamp((int)(radius * 4.0f), 6, 30);
-        int flashEmbers = Math.Clamp((int)(radius * 6.0f), 10, 44);
-        float spawnRad = Math.Clamp(radius * 0.45f, 0.35f, 3.0f);
+        // Inject crisp localized volumetric ignition burst into the 3D Eulerian grid
+        float volRad = Math.Clamp(radius * 0.50f, 1.0f, 3.0f);
+        float strength = Math.Clamp(heatAmount, 0.5f, 2.0f);
+        _pyro.InjectFireSource(
+            ToSys(worldPos),
+            volRad,
+            tempRate: 2.8f * strength,
+            fuelRate: 1.5f * strength,
+            smokeRate: 1.25f * strength,
+            upwardVel: 6.8f,
+            dt: 0.06f,
+            jitterPhase: simTime
+        );
+        _volumeDirty = true;
 
-        for (int i = 0; i < flashFlames; i++)
-        {
-            Vector3 p = worldPos + RandomInSphere(spawnRad);
-            SpawnFlameParticle(p, simTime, Math.Clamp(heatAmount, 0.65f, 1.85f), 1.10f);
-        }
-        for (int i = 0; i < flashSmoke; i++)
-        {
-            Vector3 p = worldPos + RandomInSphere(spawnRad * 1.1f) + new Vector3(0f, 0.85f, 0f);
-            SpawnSmokeParticle(p, simTime, Math.Clamp(heatAmount, 0.7f, 1.6f), 1.20f);
-        }
-        for (int i = 0; i < flashEmbers; i++)
-        {
-            Vector3 p = worldPos + RandomInSphere(spawnRad * 0.9f) + new Vector3(0f, 0.35f, 0f);
-            SpawnEmberParticle(p, simTime, Math.Clamp(heatAmount, 0.8f, 1.8f));
-        }
+        // Sharp tiny hot micro-ember burst
+        int embers = Math.Clamp((int)(radius * 5.0f), 8, 36);
+        float spawnRad = Math.Clamp(radius * 0.45f, 0.35f, 2.8f);
+        for (int i = 0; i < embers; i++)
+            SpawnMicroEmber(worldPos + RandomInSphere(spawnRad) + new Vector3(0f, 0.25f, 0f), simTime, strength);
 
         SandboxServices.Instance?.Props?.ApplyHeatToProps(worldPos, radius, heatAmount);
         _clustersDirty = true;
@@ -181,42 +272,47 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
 
         if (burning && _core.TryGetNodeState(nodeId, out var st))
         {
+            _pyro.InjectFireSource(
+                st.LastWorldCenter,
+                radius: 1.30f,
+                tempRate: 2.9f,
+                fuelRate: 1.5f,
+                smokeRate: 1.15f,
+                upwardVel: 6.0f,
+                dt: 0.06f,
+                jitterPhase: simTime
+            );
+            _volumeDirty = true;
+
             Vector3 center = ToGd(st.LastWorldCenter);
-            for (int i = 0; i < 8; i++)
-                SpawnFlameParticle(center + RandomInSphere(0.7f), simTime, 1.05f, 0.95f);
-            for (int i = 0; i < 5; i++)
-                SpawnSmokeParticle(center + RandomInSphere(0.8f) + new Vector3(0f, 0.85f, 0f), simTime, 0.95f, 1.05f);
             for (int i = 0; i < 6; i++)
-                SpawnEmberParticle(center + RandomInSphere(0.7f), simTime, 1.1f);
+                SpawnMicroEmber(center + RandomInSphere(0.75f), simTime, 1.1f);
             _clustersDirty = true;
         }
     }
 
     public void SpawnBurningFuelPuddle(Vector3 worldPos, float radius, float durationSec)
     {
-        _core.SpawnBurningFuelPuddle(ToSys(worldPos), radius, durationSec);
         float simTime = GetSimTime();
+        _core.SpawnBurningFuelPuddle(ToSys(worldPos), radius, durationSec, simTime);
 
-        // Immediate splash ignition eruption with leaping flames, dark petroleum plume, and sparks
-        int flames = Math.Clamp((int)(radius * 7.5f), 14, 44);
-        int smoke = Math.Clamp((int)(radius * 5.5f), 10, 34);
-        int embers = Math.Clamp((int)(radius * 6.5f), 12, 38);
+        // Inject crisp petroleum flame tongues + heavy dark soot rising off the slick
+        float volRad = Math.Clamp(radius * 0.55f, 1.2f, 2.6f);
+        _pyro.InjectFireSource(
+            ToSys(worldPos) + new SysVec3(0f, 0.45f, 0f),
+            volRad,
+            tempRate: 3.1f,
+            fuelRate: 1.7f,
+            smokeRate: 1.65f,
+            upwardVel: 8.2f,
+            dt: 0.07f,
+            jitterPhase: simTime
+        );
+        _volumeDirty = true;
 
-        for (int i = 0; i < flames; i++)
-        {
-            Vector3 p = worldPos + RandomOnDisc(radius * 0.82f) + new Vector3(0f, 0.15f, 0f);
-            SpawnFlameParticle(p, simTime, 1.55f, 1.25f);
-        }
-        for (int i = 0; i < smoke; i++)
-        {
-            Vector3 p = worldPos + RandomOnDisc(radius * 0.85f) + new Vector3(0f, 0.95f, 0f);
-            SpawnSmokeParticle(p, simTime, 1.45f, 1.35f);
-        }
+        int embers = Math.Clamp((int)(radius * 6.0f), 10, 32);
         for (int i = 0; i < embers; i++)
-        {
-            Vector3 p = worldPos + RandomOnDisc(radius * 0.85f) + new Vector3(0f, 0.30f, 0f);
-            SpawnEmberParticle(p, simTime, 1.50f);
-        }
+            SpawnMicroEmber(worldPos + RandomOnDisc(radius * 0.85f) + new Vector3(0f, 0.25f, 0f), simTime, 1.5f);
 
         UpdateFuelPuddleVisuals();
         _clustersDirty = true;
@@ -236,29 +332,111 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
     {
         if (intensity <= 0.02f) return;
 
-        float simTime = GetSimTime();
-        float clamped = Math.Clamp(intensity, 0.15f, 3.0f);
+        float clamped = Math.Clamp(intensity, 0.15f, 2.4f);
         _steamActivityDecay = MathF.Min(4.0f, _steamActivityDecay + clamped * 0.45f);
 
-        float budgetScale = Math.Clamp(_effectiveQuality.MaxFireSmokeParticles / 14000.0f, 0.30f, 1.75f);
-        if (_governorThrottled) budgetScale *= 0.65f;
+        // Inject wispy buoyant white steam column into the 3D Eulerian volume (B channel)
+        float steamRadius = Math.Clamp(1.05f + clamped * 0.60f, 1.1f, 2.6f);
+        _pyro.InjectSteamBurst(
+            ToSys(worldPos) + new SysVec3(0f, 0.55f, 0f),
+            steamRadius,
+            clamped * 0.95f,
+            upwardVel: 8.4f + clamped * 1.6f
+        );
+        _volumeDirty = true;
+    }
 
-        // Dense bright-white billowing steam towers rising rapidly above quenched flames
-        int count = Math.Clamp((int)MathF.Ceiling(clamped * 11.5f * budgetScale), 4, 34);
-        float spread = 0.40f + clamped * 0.42f;
+    public void InjectExplosionVolume(Vector3 worldPos, float radius, float temperature, float fuel, float radialVelocity)
+    {
+        float simTime = GetSimTime();
+        float clampedRadius = Math.Clamp(radius, 1.4f, 4.2f);
 
-        for (int i = 0; i < count; i++)
+        // Ensure obstacles are up to date right around blast shockwave
+        SyncSolidObstaclesToPyro(SandboxServices.Instance?.Structural);
+        _pyro.InjectExplosionVolume(
+            ToSys(worldPos),
+            clampedRadius,
+            Math.Clamp(temperature, 1.2f, 3.8f),
+            Math.Clamp(fuel, 0.4f, 2.2f),
+            Math.Clamp(radialVelocity, 6.0f, 26.0f)
+        );
+        // Immediately upload so even same-frame / next-frame renders display the volumetric fireball!
+        UploadPyroVolumeTexture();
+        _volumeDirty = false;
+        _volumeMesh.Visible = true;
+
+        // Add brief dramatic dynamic fireball OmniLight flash (capped cleanly by QualityPreset)
+        if (_blastFlashes.Count >= 8)
+            _blastFlashes.RemoveAt(0);
+        _blastFlashes.Add(new ExplosionFlash
         {
-            float lift = NextRand01() * 1.15f;
-            Vector3 p = worldPos + RandomInSphere(spread) + new Vector3(0f, lift, 0f);
-            SpawnSteamParticle(p, simTime, clamped);
-        }
+            WorldPos = worldPos + new Vector3(0f, 1.4f, 0f),
+            Intensity = Math.Clamp(temperature * 0.85f, 1.5f, 3.4f),
+            Range = Math.Clamp(clampedRadius * 3.4f, 12.0f, 22.0f),
+            RemainingSec = 1.25f,
+            TotalSec = 1.25f,
+            Phase = NextRand01() * Mathf.Tau
+        });
+
+        // Shower of ultra-fine 2-4cm incandescent blast sparks
+        int sparkCount = Math.Clamp((int)(clampedRadius * 10.0f), 18, 56);
+        for (int i = 0; i < sparkCount; i++)
+            SpawnMicroEmber(worldPos + RandomInSphere(clampedRadius * 0.55f) + new Vector3(0f, 0.5f, 0f), simTime, 1.85f);
+
+        _clustersDirty = true;
+    }
+
+    public void SpawnDustPlume(Vector3 worldPos, float radius, float intensity, Color dustTint)
+    {
+        if (intensity <= 0.02f) return;
+
+        float clampedInt = Math.Clamp(intensity, 0.15f, 2.0f);
+        float clampedRad = Math.Clamp(radius, 1.0f, 5.2f);
+
+        // Smoothly adapt volumetric dust albedo tint to struck material (concrete grey, brick terracotta, wood tan)
+        _currentDustTint = _currentDustTint.Lerp(dustTint, Math.Clamp(0.22f * clampedInt, 0.10f, 0.48f));
+        _raymarchMaterial?.SetShaderParameter("u_dust_tint", new Vector3(_currentDustTint.R, _currentDustTint.G, _currentDustTint.B));
+
+        _pyro.InjectDustPlume(
+            ToSys(worldPos) + new SysVec3(0f, 0.35f, 0f),
+            clampedRad,
+            clampedInt,
+            outwardVel: 3.8f + clampedInt * 2.2f
+        );
+        _volumeDirty = true;
+    }
+
+    public void SpawnGroundScorch(Vector3 worldPos, float radius)
+    {
+        if (_scorchMeshes.Count == 0) return;
+
+        int slot = _scorchCursor;
+        _scorchCursor = (slot + 1) % _scorchMeshes.Count;
+
+        float simTime = GetSimTime();
+        float clampedRad = Math.Clamp(radius, 1.2f, 11.0f);
+        var mesh = _scorchMeshes[slot];
+
+        // Keep slight per-slot vertical offset (0.022..0.032m) so overlapping blast craters never Z-fight
+        float yOffset = 0.022f + (slot % 8) * 0.0014f;
+        mesh.GlobalPosition = new Vector3(worldPos.X, MathF.Max(0f, worldPos.Y) + yOffset, worldPos.Z);
+        mesh.Rotation = new Vector3(0f, NextRand01() * Mathf.Tau, 0f);
+        mesh.Scale = new Vector3(clampedRad, 1.0f, clampedRad);
+        mesh.SetInstanceShaderParameter("u_seed", NextRand01());
+        mesh.SetInstanceShaderParameter("u_spawn_time", simTime);
+        mesh.SetInstanceShaderParameter("u_intensity", 1.05f);
+        mesh.Visible = true;
+        _scorchSpawnTimes[slot] = simTime;
     }
 
     public void ExtinguishAll()
     {
         _immediateOutput.Clear();
         _core.ExtinguishAll(_immediateOutput);
+        _pyro.ClearAll();
+        UploadPyroVolumeTexture();
+        _volumeMesh.Visible = false;
+        _volumeDirty = false;
 
         var structural = SandboxServices.Instance?.Structural;
         if (structural != null)
@@ -267,15 +445,19 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
                 structural.SetNodeThermalVisuals(d.NodeId, 0f, 0f, 0f);
         }
 
-        _smokePool.Clear();
-        _flamePool.Clear();
-        _steamPool.Clear();
         _emberPool.Clear();
         _lightClusters.Clear();
+        _blastFlashes.Clear();
         _steamActivityDecay = 0f;
 
         for (int i = 0; i < _puddleMeshes.Count; i++)
             _puddleMeshes[i].Visible = false;
+
+        for (int i = 0; i < _scorchMeshes.Count; i++)
+        {
+            _scorchMeshes[i].Visible = false;
+            _scorchSpawnTimes[i] = -999f;
+        }
 
         for (int i = 0; i < _fireLights.Count; i++)
         {
@@ -290,16 +472,35 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         _effectiveQuality = preset ?? new QualityPreset();
         _governorThrottled = governorThrottled;
 
-        int totalCap = Math.Clamp(_effectiveQuality.MaxFireSmokeParticles, 500, 30000);
-        int smokeCap = (int)(totalCap * 0.40f);
-        int flameCap = (int)(totalCap * 0.28f);
-        int steamCap = (int)(totalCap * 0.22f);
-        int emberCap = Math.Max(64, totalCap - smokeCap - flameCap - steamCap);
-
-        _smokePool?.Resize(smokeCap);
-        _flamePool?.Resize(flameCap);
-        _steamPool?.Resize(steamCap);
+        // Micro-ember pool cap scaled cleanly from quality tier
+        int emberCap = Math.Clamp(_effectiveQuality.MaxFireSmokeParticles / 10, 200, 2500);
         _emberPool?.Resize(emberCap);
+
+        // Volumetric raymarch step count & Jacobi iterations per quality tier
+        int raySteps = _effectiveQuality.Tier switch
+        {
+            QualityTier.Low => 44,
+            QualityTier.Medium => 58,
+            QualityTier.High => 72,
+            QualityTier.Ultra => 92,
+            _ => 72
+        };
+        if (_governorThrottled)
+            raySteps = Math.Max(40, (int)(raySteps * 0.80f));
+
+        _raymarchMaterial?.SetShaderParameter("u_step_count", raySteps);
+
+        if (_pyro != null)
+        {
+            _pyro.JacobiIterations = _effectiveQuality.Tier switch
+            {
+                QualityTier.Low => 4,
+                QualityTier.Medium => 5,
+                QualityTier.High => 6,
+                QualityTier.Ultra => 8,
+                _ => 6
+            };
+        }
 
         _clustersDirty = true;
     }
@@ -309,26 +510,60 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         _atmosphere = cfg ?? new ElementalConfig();
         _core.ApplyConfig(_atmosphere);
 
-        // Compute studio sun direction matching SandboxServices.ApplyStudioLighting()
-        float az = Mathf.DegToRad(_atmosphere.SunAzimuthDeg);
-        float el = Mathf.DegToRad(_atmosphere.SunElevationDeg);
-        Vector3 sunDir = Basis.FromEuler(new Vector3(-el, az, 0f)).Z.Normalized();
+        SyncLightingMoodUniforms(_atmosphere.LightingPreset);
 
-        ApplyMaterialUniforms(_smokePool?.Material, sunDir);
-        ApplyMaterialUniforms(_flamePool?.Material, sunDir);
-        ApplyMaterialUniforms(_steamPool?.Material, sunDir);
-        ApplyMaterialUniforms(_emberPool?.Material, sunDir);
+        if (_raymarchMaterial != null)
+        {
+            _raymarchMaterial.SetShaderParameter("u_turbulence", Math.Clamp(_atmosphere.CurlNoiseTurbulence, 0.1f, 3.0f));
+            _raymarchMaterial.SetShaderParameter("u_smoke_density", Math.Clamp(_atmosphere.SmokeDensity * 1.25f, 0.1f, 3.0f));
+            _raymarchMaterial.SetShaderParameter("u_steam_density", Math.Clamp(_atmosphere.SteamDensity * 1.30f, 0.1f, 3.0f));
+        }
+
+        if (_emberPool?.Material != null)
+        {
+            _emberPool.Material.SetShaderParameter("u_turbulence", Math.Clamp(_atmosphere.CurlNoiseTurbulence, 0f, 4f));
+        }
 
         SyncWindToWorld();
     }
 
-    private void ApplyMaterialUniforms(ShaderMaterial? mat, Vector3 sunDir)
+    private void OnLightingPresetChanged(LightingPresetKind preset)
     {
-        if (mat == null) return;
-        mat.SetShaderParameter("u_turbulence", Math.Clamp(_atmosphere.CurlNoiseTurbulence, 0f, 4f));
-        mat.SetShaderParameter("u_smoke_density", Math.Clamp(_atmosphere.SmokeDensity, 0f, 2.5f));
-        mat.SetShaderParameter("u_steam_density", Math.Clamp(_atmosphere.SteamDensity, 0f, 2.5f));
-        mat.SetShaderParameter("u_sun_dir", sunDir);
+        SyncLightingMoodUniforms(preset);
+    }
+
+    private void SyncLightingMoodUniforms(LightingPresetKind preset)
+    {
+        float az = Mathf.DegToRad(_atmosphere.SunAzimuthDeg);
+        float el = Mathf.DegToRad(_atmosphere.SunElevationDeg);
+        Vector3 sunDir = Basis.FromEuler(new Vector3(-el, az, 0f)).Z.Normalized();
+
+        Vector3 sunCol;
+        Vector3 ambCol;
+        switch (preset)
+        {
+            case LightingPresetKind.GoldenHourCinematic:
+                sunCol = new Vector3(1.45f, 0.94f, 0.54f);
+                ambCol = new Vector3(0.56f, 0.50f, 0.52f);
+                break;
+            case LightingPresetKind.DarkHolodeck:
+                sunCol = new Vector3(0.72f, 0.90f, 1.15f);
+                ambCol = new Vector3(0.18f, 0.36f, 0.52f);
+                break;
+            default: // DaylightPhotoStudio
+                sunCol = new Vector3(1.22f, 1.18f, 1.10f);
+                ambCol = new Vector3(0.62f, 0.68f, 0.78f);
+                break;
+        }
+
+        if (_raymarchMaterial != null)
+        {
+            _raymarchMaterial.SetShaderParameter("u_sun_dir", sunDir);
+            _raymarchMaterial.SetShaderParameter("u_sun_color", sunCol);
+            _raymarchMaterial.SetShaderParameter("u_ambient_color", ambCol);
+        }
+
+        _emberPool?.Material?.SetShaderParameter("u_sun_dir", sunDir);
     }
 
     private void SyncWindToWorld()
@@ -336,6 +571,102 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         Vector3 wind = CurrentWind;
         RenderingServer.GlobalShaderParameterSet("u_wind_vec", wind);
         SandboxServices.Instance?.TestbedPlate?.SetWindIndicator(wind);
+    }
+
+    private void SyncSolidObstaclesToPyro(IStructuralEngine? structural)
+    {
+        if (structural == null) return;
+        structural.GetOccupancyGrid(
+            _occupancyScratch,
+            OccNx,
+            OccNy,
+            OccNz,
+            ToGd(_pyro.WorldMin),
+            OccCellSize
+        );
+        _pyro.UpdateSolidObstaclesFromOccupancy(
+            _occupancyScratch,
+            OccNx,
+            OccNy,
+            OccNz,
+            _pyro.WorldMin,
+            OccCellSize
+        );
+    }
+
+    private void FeedActiveFiresIntoPyroVolume(float dt, float simTime)
+    {
+        var emitters = _core.LastActiveEmitters;
+        if (emitters.Count == 0) return;
+
+        float smokeMult = Math.Clamp(_atmosphere.SmokeDensity, 0.2f, 2.0f);
+        for (int i = 0; i < emitters.Count; i++)
+        {
+            var e = emitters[i];
+            if (e.IsPuddle)
+            {
+                // Crisp turbulent petroleum flames rising quickly into pitch-black oil smoke
+                float rad = Math.Clamp(e.Radius * 0.45f, 1.1f, 2.2f);
+                _pyro.InjectFireSource(
+                    e.WorldPos + new SysVec3(0f, 0.45f, 0f),
+                    rad,
+                    tempRate: 2.95f * e.Intensity,
+                    fuelRate: 1.55f * e.Intensity,
+                    smokeRate: 1.55f * e.Intensity * smokeMult,
+                    upwardVel: 8.6f,
+                    dt: dt,
+                    jitterPhase: simTime + i * 1.37f
+                );
+            }
+            else if (e.IsDebris)
+            {
+                _pyro.InjectFireSource(
+                    e.WorldPos + new SysVec3(0f, 0.25f, 0f),
+                    radius: Math.Clamp(e.Radius * 0.95f, 0.85f, 1.6f),
+                    tempRate: 2.1f * e.Intensity,
+                    fuelRate: 0.95f * e.Intensity,
+                    smokeRate: 0.85f * e.Intensity * smokeMult,
+                    upwardVel: 4.8f,
+                    dt: dt,
+                    jitterPhase: simTime + i * 2.11f
+                );
+            }
+            else
+            {
+                // Burning architectural timber piece: sleek bright base flames feeding tall dark smoke
+                _pyro.InjectFireSource(
+                    e.WorldPos + new SysVec3(0f, 0.20f, 0f),
+                    radius: 1.20f,
+                    tempRate: 2.85f * e.Intensity,
+                    fuelRate: 1.45f * e.Intensity,
+                    smokeRate: 1.10f * e.Intensity * smokeMult,
+                    upwardVel: 6.8f,
+                    dt: dt,
+                    jitterPhase: simTime + i * 0.79f
+                );
+            }
+        }
+    }
+
+    private void UploadPyroVolumeTexture()
+    {
+        if (_volumeTex == null || _sliceBytes.Length != _pyro.Nz)
+            return;
+
+        _pyro.PackToRgbaHalfSlices(_sliceBytes);
+
+        int minZ = _pyro.LastPackedMinZ;
+        int maxZ = _pyro.LastPackedMaxZ;
+        if (minZ > maxZ) return;
+
+        int nx = _pyro.Nx;
+        int ny = _pyro.Ny;
+        for (int z = minZ; z <= maxZ; z++)
+        {
+            _sliceImages[z].SetData(nx, ny, false, Image.Format.Rgbah, _sliceBytes[z]);
+        }
+
+        _volumeTex.Update(_sliceImages);
     }
 
     private void ApplyStepOutput(ThermalStepOutput output, float simTime)
@@ -390,145 +721,83 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         }
     }
 
-    private void EmitContinuousFireSmokeAndEmbers(float dt, float simTime)
+    private void EmitMicroEmbers(float dt, float simTime)
     {
         var emitters = _core.LastActiveEmitters;
         if (emitters.Count == 0)
         {
-            _flameSpawnAccum = 0f;
-            _smokeSpawnAccum = 0f;
             _emberSpawnAccum = 0f;
             return;
         }
 
-        // Sustain lush continuous plumes without overrunning ring buffers on any quality tier
-        float flameMaxRate = _flamePool.Capacity / 0.85f;
-        float smokeMaxRate = _smokePool.Capacity / 3.45f;
-        float emberMaxRate = _emberPool.Capacity / 1.85f;
-        if (_governorThrottled)
-        {
-            flameMaxRate *= 0.65f;
-            smokeMaxRate *= 0.65f;
-            emberMaxRate *= 0.65f;
-        }
+        float maxRate = _emberPool.Capacity / 1.95f;
+        if (_governorThrottled) maxRate *= 0.65f;
 
-        float desiredFlameRate = 0f;
-        float desiredSmokeRate = 0f;
-        float desiredEmberRate = 0f;
-        float smokeDensity = Math.Clamp(_atmosphere.SmokeDensity, 0.1f, 2.2f);
-
+        float desiredRate = 0f;
         for (int i = 0; i < emitters.Count; i++)
         {
             var e = emitters[i];
-            float mult = e.IsPuddle ? (2.4f + e.Radius * 0.75f) : (e.IsDebris ? 0.55f : 1.0f);
-            desiredFlameRate += 24.0f * e.Intensity * mult;
-            desiredSmokeRate += 18.5f * e.Intensity * mult * smokeDensity;
-            desiredEmberRate += 14.0f * e.Intensity * mult;
+            float mult = e.IsPuddle ? (2.2f + e.Radius * 0.6f) : (e.IsDebris ? 0.5f : 1.0f);
+            desiredRate += 12.0f * e.Intensity * mult;
         }
 
-        float flameRate = MathF.Min(desiredFlameRate, flameMaxRate);
-        float smokeRate = MathF.Min(desiredSmokeRate, smokeMaxRate);
-        float emberRate = MathF.Min(desiredEmberRate, emberMaxRate);
-
-        _flameSpawnAccum += flameRate * dt;
-        _smokeSpawnAccum += smokeRate * dt;
-        _emberSpawnAccum += emberRate * dt;
-
-        // Bound per-frame writes so CPU stays under 0.3ms even in giant infernos
-        int flameToSpawn = Math.Min((int)_flameSpawnAccum, 130);
-        int smokeToSpawn = Math.Min((int)_smokeSpawnAccum, 100);
-        int emberToSpawn = Math.Min((int)_emberSpawnAccum, 70);
-        _flameSpawnAccum -= flameToSpawn;
-        _smokeSpawnAccum -= smokeToSpawn;
-        _emberSpawnAccum -= emberToSpawn;
+        _emberSpawnAccum += MathF.Min(desiredRate, maxRate) * dt;
+        int toSpawn = Math.Min((int)_emberSpawnAccum, 48);
+        _emberSpawnAccum -= toSpawn;
 
         int emitterCount = emitters.Count;
-
-        for (int i = 0; i < flameToSpawn; i++)
-        {
-            int idx = (int)(NextRandU32() % (uint)emitterCount);
-            var e = emitters[idx];
-            Vector3 basePos = ToGd(e.WorldPos);
-            Vector3 offset = e.IsPuddle
-                ? RandomOnDisc(e.Radius * 0.80f) + new Vector3(0f, 0.18f, 0f)
-                : RandomInBox(e.Radius * 0.72f, 0.60f, e.Radius * 0.72f);
-
-            float sizeScale = e.IsPuddle ? 1.20f : (e.IsDebris ? 0.62f : 0.96f);
-            SpawnFlameParticle(basePos + offset, simTime, e.Intensity, sizeScale);
-        }
-
-        for (int i = 0; i < smokeToSpawn; i++)
-        {
-            int idx = (int)(NextRandU32() % (uint)emitterCount);
-            var e = emitters[idx];
-            Vector3 basePos = ToGd(e.WorldPos);
-            Vector3 offset = e.IsPuddle
-                ? RandomOnDisc(e.Radius * 0.78f) + new Vector3(0f, 0.95f + NextRand01() * 0.55f, 0f)
-                : RandomInBox(e.Radius * 0.70f, 0.65f, e.Radius * 0.70f) + new Vector3(0f, 0.90f + NextRand01() * 0.50f, 0f);
-
-            float sizeScale = e.IsPuddle ? 1.32f : (e.IsDebris ? 0.75f : 1.05f);
-            SpawnSmokeParticle(basePos + offset, simTime, e.Intensity, sizeScale);
-        }
-
-        for (int i = 0; i < emberToSpawn; i++)
+        for (int i = 0; i < toSpawn; i++)
         {
             int idx = (int)(NextRandU32() % (uint)emitterCount);
             var e = emitters[idx];
             Vector3 basePos = ToGd(e.WorldPos);
             Vector3 offset = e.IsPuddle
                 ? RandomOnDisc(e.Radius * 0.85f) + new Vector3(0f, 0.35f, 0f)
-                : RandomInBox(e.Radius * 0.75f, 0.75f, e.Radius * 0.75f) + new Vector3(0f, 0.30f, 0f);
+                : RandomInBox(e.Radius * 0.78f, 0.75f, e.Radius * 0.78f) + new Vector3(0f, 0.25f, 0f);
 
-            SpawnEmberParticle(basePos + offset, simTime, e.Intensity);
+            SpawnMicroEmber(basePos + offset, simTime, e.Intensity);
         }
     }
 
-    private void SpawnFlameParticle(Vector3 worldPos, float simTime, float intensity, float sizeScale)
+    /// <summary>
+    /// Spawns a razor-sharp 2-4cm incandescent hot ember spark drifting out of volumetric flames.
+    /// </summary>
+    private void SpawnMicroEmber(Vector3 worldPos, float simTime, float intensity)
     {
-        float life = 0.44f + NextRand01() * 0.44f;
-        float buoyancy = (2.5f + NextRand01() * 2.1f) * (0.85f + intensity * 0.25f);
-        float baseSize = (0.58f + NextRand01() * 0.48f) * sizeScale;
-        float intensityNorm = Math.Clamp((intensity - 0.35f) / 1.5f, 0.18f, 1.0f);
+        float life = 1.15f + NextRand01() * 1.45f;
+        float buoyancy = 3.8f + NextRand01() * 3.8f;
+        // Strict 2-4.5cm micro-ember size — NEVER large sprite circles!
+        float baseSize = 0.025f + NextRand01() * 0.022f;
+        float intensityNorm = Math.Clamp(0.60f + intensity * 0.32f, 0.50f, 1.0f);
         float seed = NextRand01();
-        float windDrag = 0.42f + NextRand01() * 0.28f;
-
-        _flamePool.SpawnParticle(worldPos, simTime, life, buoyancy, baseSize, ModeFlame, intensityNorm, seed, windDrag);
-    }
-
-    private void SpawnEmberParticle(Vector3 worldPos, float simTime, float intensity)
-    {
-        float life = 1.15f + NextRand01() * 1.25f;
-        float buoyancy = 4.0f + NextRand01() * 3.6f;
-        float baseSize = 0.14f + NextRand01() * 0.14f;
-        float intensityNorm = Math.Clamp(0.55f + intensity * 0.35f, 0.45f, 1.0f);
-        float seed = NextRand01();
-        float windDrag = 0.88f + NextRand01() * 0.48f;
+        float windDrag = 0.90f + NextRand01() * 0.50f;
 
         _emberPool.SpawnParticle(worldPos, simTime, life, buoyancy, baseSize, ModeEmber, intensityNorm, seed, windDrag);
     }
 
-    private void SpawnSmokeParticle(Vector3 worldPos, float simTime, float intensity, float sizeScale)
+    private void UpdateBlastFlashes(float dt)
     {
-        float life = 2.55f + NextRand01() * 1.65f;
-        float buoyancy = 2.55f + NextRand01() * 1.85f;
-        float baseSize = (0.95f + NextRand01() * 0.70f) * sizeScale;
-        float intensityNorm = Math.Clamp(0.55f + intensity * 0.32f, 0.35f, 1.0f);
-        float seed = NextRand01();
-        float windDrag = 0.82f + NextRand01() * 0.44f;
-
-        _smokePool.SpawnParticle(worldPos, simTime, life, buoyancy, baseSize, ModeSmoke, intensityNorm, seed, windDrag);
+        for (int i = _blastFlashes.Count - 1; i >= 0; i--)
+        {
+            var f = _blastFlashes[i];
+            f.RemainingSec -= dt;
+            if (f.RemainingSec <= 0f)
+                _blastFlashes.RemoveAt(i);
+            else
+                _blastFlashes[i] = f;
+        }
     }
 
-    private void SpawnSteamParticle(Vector3 worldPos, float simTime, float intensity)
+    private void PruneScorchesAfterSimTime(float simTime)
     {
-        float life = 1.55f + NextRand01() * 1.20f;
-        float buoyancy = 3.25f + NextRand01() * 2.25f;
-        float baseSize = (0.88f + NextRand01() * 0.68f) * Math.Clamp(0.85f + intensity * 0.24f, 0.8f, 1.55f);
-        float intensityNorm = Math.Clamp(0.62f + intensity * 0.28f, 0.50f, 1.0f);
-        float seed = NextRand01();
-        float windDrag = 0.62f + NextRand01() * 0.34f;
-
-        _steamPool.SpawnParticle(worldPos, simTime, life, buoyancy, baseSize, ModeSteam, intensityNorm, seed, windDrag);
+        for (int i = 0; i < _scorchMeshes.Count; i++)
+        {
+            if (_scorchMeshes[i].Visible && _scorchSpawnTimes[i] > simTime + 0.05f)
+            {
+                _scorchMeshes[i].Visible = false;
+                _scorchSpawnTimes[i] = -999f;
+            }
+        }
     }
 
     private void UpdateFuelPuddleVisuals()
@@ -541,7 +810,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             var p = puddles[i];
             var mesh = _puddleMeshes[i];
             mesh.Visible = true;
-            mesh.GlobalPosition = new Vector3(p.WorldPos.X, p.WorldPos.Y + 0.03f, p.WorldPos.Z);
+            mesh.GlobalPosition = new Vector3(p.WorldPos.X, p.WorldPos.Y + 0.035f, p.WorldPos.Z);
             float scale = p.Radius * 1.12f;
             mesh.Scale = new Vector3(scale, 1.0f, scale);
             mesh.SetInstanceShaderParameter("u_life_norm", p.NormalizedLife);
@@ -564,26 +833,45 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             _clustersDirty = false;
         }
 
-        int activeCount = Math.Min(maxLights, _lightClusters.Count);
         float smoothAlpha = 1.0f - MathF.Exp(-10.0f * dt);
+        int slotIdx = 0;
 
-        for (int i = 0; i < activeCount; i++)
+        // Priority 1: Bright transient explosion fireball flash lights
+        for (int b = 0; b < _blastFlashes.Count && slotIdx < maxLights; b++, slotIdx++)
         {
-            var cl = _lightClusters[i];
-            var light = _fireLights[i];
+            var bf = _blastFlashes[b];
+            var light = _fireLights[slotIdx];
+            float life = Math.Clamp(bf.RemainingSec / MathF.Max(0.05f, bf.TotalSec), 0f, 1f);
+            float decay = life * life;
+            float flicker = 0.88f + 0.14f * MathF.Sin(simTime * 23.0f + bf.Phase);
+
+            light.Visible = true;
+            light.GlobalPosition = bf.WorldPos;
+            light.OmniRange = bf.Range * (0.55f + 0.45f * life);
+            light.LightEnergy = bf.Intensity * 3.4f * decay * flicker;
+            light.LightColor = new Color(1.0f, 0.58f + 0.20f * life, 0.18f + 0.18f * life);
+            light.ShadowEnabled = slotIdx < shadowLights;
+            _lightSmoothPos[slotIdx] = bf.WorldPos;
+            _lightWasActive[slotIdx] = true;
+        }
+
+        // Priority 2: Spatially clustered persistent fire & fuel puddle lights
+        for (int c = 0; c < _lightClusters.Count && slotIdx < maxLights; c++, slotIdx++)
+        {
+            var cl = _lightClusters[c];
+            var light = _fireLights[slotIdx];
             Vector3 targetPos = ToGd(cl.WorldPos);
 
-            if (!_lightWasActive[i])
+            if (!_lightWasActive[slotIdx])
             {
-                _lightSmoothPos[i] = targetPos;
-                _lightWasActive[i] = true;
+                _lightSmoothPos[slotIdx] = targetPos;
+                _lightWasActive[slotIdx] = true;
             }
             else
             {
-                _lightSmoothPos[i] = _lightSmoothPos[i].Lerp(targetPos, smoothAlpha);
+                _lightSmoothPos[slotIdx] = _lightSmoothPos[slotIdx].Lerp(targetPos, smoothAlpha);
             }
 
-            // Organic multi-frequency firelight flicker
             float phase = cl.FlickerPhase;
             float flicker = 0.86f
                           + 0.09f * MathF.Sin(simTime * 11.7f + phase)
@@ -591,18 +879,18 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
                           + 0.04f * MathF.Cos(simTime * 29.1f + phase * 3.1f);
 
             light.Visible = true;
-            light.GlobalPosition = _lightSmoothPos[i] + new Vector3(0f, (flicker - 0.86f) * 0.45f, 0f);
+            light.GlobalPosition = _lightSmoothPos[slotIdx] + new Vector3(0f, (flicker - 0.86f) * 0.45f, 0f);
             light.OmniRange = cl.Range * (0.94f + 0.08f * flicker);
-            light.LightEnergy = cl.Intensity * 2.45f * flicker;
+            light.LightEnergy = cl.Intensity * 2.55f * flicker;
             light.LightColor = new Color(
                 1.0f,
                 Math.Clamp(0.46f + (flicker - 0.78f) * 0.45f, 0.38f, 0.62f),
                 Math.Clamp(0.14f + (flicker - 0.78f) * 0.25f, 0.08f, 0.24f)
             );
-            light.ShadowEnabled = cl.CastShadows;
+            light.ShadowEnabled = slotIdx < shadowLights;
         }
 
-        for (int i = activeCount; i < _fireLights.Count; i++)
+        for (int i = slotIdx; i < _fireLights.Count; i++)
         {
             _fireLights[i].Visible = false;
             _fireLights[i].ShadowEnabled = false;
@@ -610,31 +898,85 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         }
     }
 
-    private void BuildParticlePools()
+    private void BuildVolumetricRaymarchPipeline()
+    {
+        int nx = _pyro.Nx;
+        int ny = _pyro.Ny;
+        int nz = _pyro.Nz;
+
+        _sliceBytes = new byte[nz][];
+        _sliceImages = new Godot.Collections.Array<Image>();
+        int bytesPerSlice = nx * ny * 8; // RGBA16F (4 x uint16)
+
+        for (int z = 0; z < nz; z++)
+        {
+            _sliceBytes[z] = new byte[bytesPerSlice];
+            var img = Image.CreateFromData(nx, ny, false, Image.Format.Rgbah, _sliceBytes[z]);
+            _sliceImages.Add(img);
+        }
+
+        _volumeTex = new ImageTexture3D();
+        var err = _volumeTex.Create(Image.Format.Rgbah, nx, ny, nz, false, _sliceImages);
+        if (err != Error.Ok)
+            GD.PushWarning($"[ElementalFireEngine] ImageTexture3D.Create returned {err}");
+
+        var boxSize = ToGd(_pyro.WorldSize);
+        var boxCenter = ToGd((_pyro.WorldMin + _pyro.WorldMax) * 0.5f);
+
+        var boxMesh = new BoxMesh
+        {
+            Size = boxSize
+        };
+
+        Material mat;
+        if (ResourceLoader.Exists(RaymarchShaderPath))
+        {
+            var shader = GD.Load<Shader>(RaymarchShaderPath);
+            _raymarchMaterial = new ShaderMaterial
+            {
+                Shader = shader,
+                RenderPriority = 6 // Composite cleanly after opaque & SSFR water, behind micro-embers
+            };
+            _raymarchMaterial.SetShaderParameter("u_volume_tex", _volumeTex);
+            _raymarchMaterial.SetShaderParameter("u_vol_min", ToGd(_pyro.WorldMin));
+            _raymarchMaterial.SetShaderParameter("u_vol_max", ToGd(_pyro.WorldMax));
+            _raymarchMaterial.SetShaderParameter("u_dust_tint", new Vector3(_currentDustTint.R, _currentDustTint.G, _currentDustTint.B));
+            mat = _raymarchMaterial;
+        }
+        else
+        {
+            mat = new StandardMaterial3D
+            {
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                AlbedoColor = new Color(1f, 0.5f, 0.1f, 0.15f)
+            };
+        }
+
+        _volumeMesh = new MeshInstance3D
+        {
+            Name = "VolumetricPyroRaymarchBox",
+            Mesh = boxMesh,
+            MaterialOverride = mat,
+            Position = boxCenter,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            ExtraCullMargin = 500.0f,
+            Visible = false
+        };
+        AddChild(_volumeMesh);
+    }
+
+    private void BuildMicroEmberPool()
     {
         var quadMesh = new QuadMesh
         {
             Size = new Vector2(1.0f, 1.0f)
         };
 
-        var shader = ResourceLoader.Exists(FireCurlShaderPath)
-            ? GD.Load<Shader>(FireCurlShaderPath)
+        var shader = ResourceLoader.Exists(EmberShaderPath)
+            ? GD.Load<Shader>(EmberShaderPath)
             : null;
 
-        // Render order: dark smoke backdrop (0) -> wispy flames (1) -> bright white steam towers (2) -> glowing sparks (3)
-        _smokePool = CreateParticlePool("SmokeVfxPool", quadMesh, shader, renderPriority: 0, initialCap: 2048);
-        _flamePool = CreateParticlePool("FlameVfxPool", quadMesh, shader, renderPriority: 1, initialCap: 1536);
-        _steamPool = CreateParticlePool("SteamVfxPool", quadMesh, shader, renderPriority: 2, initialCap: 1024);
-        _emberPool = CreateParticlePool("EmberVfxPool", quadMesh, shader, renderPriority: 3, initialCap: 512);
-    }
-
-    private ParticleRingPool CreateParticlePool(
-        string nodeName,
-        QuadMesh quadMesh,
-        Shader? shader,
-        int renderPriority,
-        int initialCap)
-    {
         ShaderMaterial? shaderMat = null;
         Material overrideMat;
 
@@ -643,7 +985,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             shaderMat = new ShaderMaterial
             {
                 Shader = shader,
-                RenderPriority = renderPriority
+                RenderPriority = 7 // Render crisp tiny sparks cleanly over volumetric smoke
             };
             overrideMat = shaderMat;
         }
@@ -655,10 +997,11 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
                 ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
                 BillboardMode = BaseMaterial3D.BillboardModeEnum.Particles,
                 VertexColorUseAsAlbedo = true,
-                RenderPriority = renderPriority
+                RenderPriority = 7
             };
         }
 
+        const int initialCap = 1024;
         var mm = new MultiMesh
         {
             TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
@@ -671,7 +1014,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
 
         var mmi = new MultiMeshInstance3D
         {
-            Name = nodeName,
+            Name = "MicroEmberVfxPool",
             Multimesh = mm,
             MaterialOverride = overrideMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
@@ -681,7 +1024,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         };
         AddChild(mmi);
 
-        return new ParticleRingPool(mmi, mm, shaderMat, initialCap);
+        _emberPool = new ParticleRingPool(mmi, mm, shaderMat, initialCap);
     }
 
     private void BuildFuelPuddlePool()
@@ -736,6 +1079,59 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             };
             root.AddChild(mi);
             _puddleMeshes.Add(mi);
+        }
+    }
+
+    private void BuildGroundScorchPool()
+    {
+        var planeMesh = new PlaneMesh
+        {
+            Size = new Vector2(2.0f, 2.0f),
+            SubdivideWidth = 1,
+            SubdivideDepth = 1
+        };
+
+        Material mat;
+        if (ResourceLoader.Exists(GroundScorchShaderPath))
+        {
+            var shader = GD.Load<Shader>(GroundScorchShaderPath);
+            _scorchMaterial = new ShaderMaterial
+            {
+                Shader = shader,
+                RenderPriority = -2 // Sit cleanly beneath fuel puddles & volumetric smoke
+            };
+            mat = _scorchMaterial;
+        }
+        else
+        {
+            mat = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(0.04f, 0.04f, 0.045f, 0.85f),
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+            };
+        }
+
+        var root = new Node3D
+        {
+            Name = "GroundScorchPool",
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
+        };
+        AddChild(root);
+
+        for (int i = 0; i < MaxScorchPoolSize; i++)
+        {
+            var mi = new MeshInstance3D
+            {
+                Name = $"GroundScorch_{i}",
+                Mesh = planeMesh,
+                MaterialOverride = mat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+                Visible = false
+            };
+            root.AddChild(mi);
+            _scorchMeshes.Add(mi);
+            _scorchSpawnTimes[i] = -999f;
         }
     }
 
@@ -809,8 +1205,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
     private static Vector3 ToGd(SysVec3 v) => new(v.X, v.Y, v.Z);
 
     /// <summary>
-    /// Zero-GC ring-buffer GPU MultiMesh particle emitter driven by <c>u_sim_time</c>.
-    /// Only newly spawned slots incur native writes; alive particles animate &amp; rewind 100% on GPU.
+    /// Zero-GC ring-buffer GPU MultiMesh micro-ember spark emitter driven by <c>u_sim_time</c>.
     /// </summary>
     private sealed class ParticleRingPool
     {
@@ -949,7 +1344,6 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             if (structural == null || catalog == null || structural.StaticPieceCount == 0)
                 return;
 
-            // Pad grid search slightly so piece volumes straddling the sphere edge are never missed
             float paddedRadius = radius + GridSizeMeters * 0.55f;
             int minX = (int)MathF.Floor((center.X - paddedRadius) / GridSizeMeters);
             int maxX = (int)MathF.Ceiling((center.X + paddedRadius) / GridSizeMeters);

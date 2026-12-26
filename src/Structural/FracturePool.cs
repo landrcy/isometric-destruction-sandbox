@@ -42,6 +42,9 @@ public partial class FracturePool : Node3D
         public string MaterialId = "concrete";
         public string AudioBankId = "concrete";
         public bool IsGlassPane;
+        public SurfaceSlotRole[] SurfaceRoles = [SurfaceSlotRole.OuterFacade];
+        public Color DustTint = new(0.76f, 0.75f, 0.72f, 1.0f);
+        public float DustIntensityScale = 1.0f;
         public float RelativeMass = 0.5f;
         public float BoundingRadius = 0.25f;
         public float CharAmount;
@@ -53,6 +56,9 @@ public partial class FracturePool : Node3D
         public float ShrinkTimer;
         public float ShrinkDuration = 0.35f;
         public float AudioCooldown;
+        public bool TriggeredEdgeDigitize;
+        public float EdgeDigitizeCooldown;
+        public int EdgeDigitizePulses;
         public Vector3 PrevVelocity;
     }
 
@@ -61,6 +67,7 @@ public partial class FracturePool : Node3D
         public MeshInstance3D MeshNode = null!;
         public string MaterialId = "concrete";
         public bool IsGlassPane;
+        public SurfaceSlotRole[] SurfaceRoles = [SurfaceSlotRole.OuterFacade];
         public float BoundingRadius;
         public float AgeSinceConvertSec;
         public bool HiddenForRewind;
@@ -234,10 +241,11 @@ public partial class FracturePool : Node3D
         int spawnCount = (chunks.Length + step - 1) / step;
         EnforceActiveBudget(spawnCount);
 
-        Material sharedMat = StructuralMeshFactory.GetSharedPbrMaterial(mat, isGlassPane);
         Vector3 pieceCenterWorld = pieceWorldXform * new Vector3(0f, 1.0f, 0f);
         ITimeRewindEngine? rewind = SandboxServices.Instance?.TimeRewind;
         bool rewinding = rewind is { IsRewinding: true };
+        Color dustTint = StructuralMeshFactory.GetMaterialDustTint(mat);
+        float dustScale = StructuralMeshFactory.GetMaterialDustIntensityScale(mat);
 
         for (int i = 0; i < chunks.Length; i += step)
         {
@@ -253,6 +261,9 @@ public partial class FracturePool : Node3D
             slot.MaterialId = mat.Id;
             slot.AudioBankId = isGlassPane ? "glass" : mat.AudioBankId;
             slot.IsGlassPane = isGlassPane;
+            slot.SurfaceRoles = tmpl.SurfaceRoles;
+            slot.DustTint = dustTint;
+            slot.DustIntensityScale = dustScale;
             slot.RelativeMass = Mathf.Max(0.05f, pieceRelMass * tmpl.MassFraction);
             slot.BoundingRadius = tmpl.BoundingRadius;
             slot.CharAmount = charAmount;
@@ -262,10 +273,13 @@ public partial class FracturePool : Node3D
             slot.SettleTimer = 0f;
             slot.ShrinkTimer = 0f;
             slot.AudioCooldown = 0.08f; // Brief grace so spawn contact doesn't immediately double-play shatter sound
+            slot.TriggeredEdgeDigitize = false;
+            slot.EdgeDigitizeCooldown = 0f;
+            slot.EdgeDigitizePulses = 0;
 
-            // Configure geometry & shape cleanly (Body & Shape scale always remain 1.0!)
+            // Configure multi-surface geometry & shape cleanly (Body & Shape scale always remain 1.0!)
             slot.MeshNode.Mesh = tmpl.ChunkMesh;
-            slot.MeshNode.MaterialOverride = sharedMat;
+            StructuralMeshFactory.ApplySurfaceMaterials(slot.MeshNode, tmpl.SurfaceRoles, mat, isGlassPane);
             slot.MeshNode.Scale = Vector3.One;
             StructuralMeshFactory.ApplyInstanceThermalStress(slot.MeshNode, charAmount, sootAmount, wetness, 0f, localTriplanar: true);
 
@@ -395,6 +409,11 @@ public partial class FracturePool : Node3D
         float minAgeBeforeRubble = nearBudget ? 1.2f : 4.5f;
         IAudioEngine? audio = SandboxServices.Instance?.Audio;
         ITimeRewindEngine? rewind = SandboxServices.Instance?.TimeRewind;
+        IElementalFireEngine? fire = SandboxServices.Instance?.ElementalFire;
+        ITestbedPlate? plate = SandboxServices.Instance?.TestbedPlate;
+        float halfCore = StructuralMeshFactory.GetSolidCoreHalfExtent();
+        int dustBudgetThisTick = 3;
+        int digitizeBudgetThisTick = 3;
 
         for (int i = _activeShards.Count - 1; i >= 0; i--)
         {
@@ -413,9 +432,30 @@ public partial class FracturePool : Node3D
 
             slot.AgeSec += dt;
             if (slot.AudioCooldown > 0f) slot.AudioCooldown -= dt;
+            if (slot.EdgeDigitizeCooldown > 0f) slot.EdgeDigitizeCooldown -= dt;
+
+            Vector3 shardPos = slot.Body.GlobalPosition;
+
+            // Crisp hologram edge digitize bursts as tumbling shards cross past the solid concrete core frontier!
+            if (plate != null && digitizeBudgetThisTick > 0
+                && shardPos.Y > VoidParkY && shardPos.Y <= 12.0f
+                && StructuralMeshFactory.IsPastHologramFrontier(shardPos, halfCore))
+            {
+                bool shouldEmit = !slot.TriggeredEdgeDigitize
+                    || (slot.EdgeDigitizePulses < 2 && slot.EdgeDigitizeCooldown <= 0f && shardPos.Y < -1.2f);
+                if (shouldEmit)
+                {
+                    slot.TriggeredEdgeDigitize = true;
+                    slot.EdgeDigitizePulses++;
+                    slot.EdgeDigitizeCooldown = 0.48f;
+                    float fxScale = Mathf.Clamp(slot.BoundingRadius * 1.45f, 0.45f, 1.35f);
+                    plate.SpawnDigitizeEffect(shardPos, fxScale);
+                    digitizeBudgetThisTick--;
+                }
+            }
 
             // Void-fall parking below Y = -40m (retains body for 15s Hold-Ctrl+Z rewind!)
-            if (slot.Body.GlobalPosition.Y < VoidParkY)
+            if (shardPos.Y < VoidParkY)
             {
                 _activeShards.RemoveAt(i);
                 if (rewind != null)
@@ -436,9 +476,9 @@ public partial class FracturePool : Node3D
                 continue;
             }
 
-            // Detect significant shard collision impact for throttled foley audio
+            // Detect significant shard collision impact for throttled foley audio + impact dust puffs
             Vector3 curVel = slot.Body.LinearVelocity;
-            if (slot.AudioCooldown <= 0f && audio != null && slot.Body.GetContactCount() > 0)
+            if (slot.AudioCooldown <= 0f && slot.Body.GetContactCount() > 0)
             {
                 float dv = (slot.PrevVelocity - curVel).Length();
                 if (dv >= ImpactVelocityThreshold)
@@ -446,13 +486,28 @@ public partial class FracturePool : Node3D
                     float energy = 0.5f * slot.RelativeMass * dv * dv;
                     if (energy >= 2.2f)
                     {
-                        audio.PlayImpact(new ImpactAudioEvent(
+                        audio?.PlayImpact(new ImpactAudioEvent(
                             slot.AudioBankId,
-                            StructuralMeshFactory.ToNum(slot.Body.GlobalPosition),
+                            StructuralMeshFactory.ToNum(shardPos),
                             energy,
                             IsShatter: false
                         ));
                         slot.AudioCooldown = ShardAudioCooldownSec;
+
+                        if (fire != null && dustBudgetThisTick > 0 && dv >= 6.8f && energy >= 10.5f)
+                        {
+                            float dustIntensity = Mathf.Clamp(energy * 0.032f, 0.25f, 0.85f) * slot.DustIntensityScale;
+                            if (dustIntensity >= 0.20f)
+                            {
+                                fire.SpawnDustPlume(
+                                    shardPos + new Vector3(0f, 0.25f, 0f),
+                                    Mathf.Clamp(0.85f + slot.BoundingRadius * 1.4f, 0.9f, 2.2f),
+                                    dustIntensity,
+                                    slot.DustTint
+                                );
+                                dustBudgetThisTick--;
+                            }
+                        }
                     }
                 }
             }
@@ -461,7 +516,7 @@ public partial class FracturePool : Node3D
             // Convert settled shards into lightweight persistent static rubble (only on/above baseplate).
             // Keeping fresh settled shards as sleeping tracked rigid bodies for a few seconds preserves
             // smooth reverse trajectories when the player taps/holds Ctrl+Z shortly after a blast.
-            if (!slot.Body.Freeze && slot.Body.GlobalPosition.Y > -4.0f)
+            if (!slot.Body.Freeze && shardPos.Y > -4.0f)
             {
                 bool slowEnough = slot.Body.Sleeping ||
                                   (curVel.LengthSquared() < 0.05f && slot.Body.AngularVelocity.LengthSquared() < 0.12f);
@@ -580,10 +635,14 @@ public partial class FracturePool : Node3D
             var rubbleMesh = new MeshInstance3D
             {
                 Mesh = slot.MeshNode.Mesh,
-                MaterialOverride = slot.MeshNode.MaterialOverride,
                 GlobalTransform = slot.Body.GlobalTransform,
                 CastShadow = GeometryInstance3D.ShadowCastingSetting.On
             };
+            int surfCount = slot.MeshNode.Mesh.GetSurfaceCount();
+            for (int s = 0; s < surfCount; s++)
+            {
+                rubbleMesh.SetSurfaceOverrideMaterial(s, slot.MeshNode.GetSurfaceOverrideMaterial(s));
+            }
             _rubbleRoot.AddChild(rubbleMesh);
             StructuralMeshFactory.ApplyInstanceThermalStress(rubbleMesh, slot.CharAmount, slot.SootAmount, slot.Wetness, 0f, localTriplanar: true);
 
@@ -592,6 +651,7 @@ public partial class FracturePool : Node3D
                 MeshNode = rubbleMesh,
                 MaterialId = slot.MaterialId,
                 IsGlassPane = slot.IsGlassPane,
+                SurfaceRoles = slot.SurfaceRoles,
                 BoundingRadius = slot.BoundingRadius,
                 AgeSinceConvertSec = 0f,
                 HiddenForRewind = false
@@ -776,7 +836,7 @@ public partial class FracturePool : Node3D
             var slot = _activeShards[i];
             if (!GodotObject.IsInstanceValid(slot.MeshNode)) continue;
             var spec = catalog.GetMaterial(slot.MaterialId);
-            slot.MeshNode.MaterialOverride = StructuralMeshFactory.GetSharedPbrMaterial(spec, slot.IsGlassPane);
+            StructuralMeshFactory.ApplySurfaceMaterials(slot.MeshNode, slot.SurfaceRoles, spec, slot.IsGlassPane);
         }
 
         for (int i = 0; i < _staticRubble.Count; i++)
@@ -784,7 +844,7 @@ public partial class FracturePool : Node3D
             var rub = _staticRubble[i];
             if (!GodotObject.IsInstanceValid(rub.MeshNode)) continue;
             var spec = catalog.GetMaterial(rub.MaterialId);
-            rub.MeshNode.MaterialOverride = StructuralMeshFactory.GetSharedPbrMaterial(spec, rub.IsGlassPane);
+            StructuralMeshFactory.ApplySurfaceMaterials(rub.MeshNode, rub.SurfaceRoles, spec, rub.IsGlassPane);
         }
     }
 

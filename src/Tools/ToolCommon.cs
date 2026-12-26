@@ -221,7 +221,8 @@ public sealed class GizmoCanvas
             Name = name,
             Mesh = _mesh,
             MaterialOverride = mat,
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            PhysicsInterpolationMode = Node.PhysicsInterpolationModeEnum.Off
         };
     }
 

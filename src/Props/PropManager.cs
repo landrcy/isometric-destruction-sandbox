@@ -30,7 +30,11 @@ public partial class PropManager : Node3D, IPropManager
     public override void _Ready()
     {
         Name = "PropManager";
-        _vfxContainer = new Node3D { Name = "PropBlastVfx" };
+        _vfxContainer = new Node3D
+        {
+            Name = "PropBlastVfx",
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
+        };
         AddChild(_vfxContainer);
 
         if (SandboxServices.Instance != null)

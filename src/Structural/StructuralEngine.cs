@@ -33,6 +33,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         public bool HasGlassPane;
         public bool GlassIntact;
         public float AgeSinceGlassShatterSec;
+        public SurfaceSlotRole[] MainSurfaceRoles = [SurfaceSlotRole.OuterFacade];
     }
 
     public StressGraphCore Core { get; private set; } = null!;
@@ -554,18 +555,18 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             GD.PushWarning($"[StructuralEngine] PbrMaterialFactory.RefreshAll skipped: {ex.Message}");
         }
 
-        // Re-apply shared PBR materials across all standing pieces
+        // Re-apply shared multi-surface PBR materials across all standing pieces
         foreach (var kv in _staticVisuals)
         {
             var vis = kv.Value;
             var spec = _catalog.GetMaterial(vis.MaterialId);
             if (GodotObject.IsInstanceValid(vis.MainMesh))
             {
-                vis.MainMesh.MaterialOverride = StructuralMeshFactory.GetSharedPbrMaterial(spec, isGlassPane: false);
+                StructuralMeshFactory.ApplySurfaceMaterials(vis.MainMesh, vis.MainSurfaceRoles, spec, isGlassPane: false);
             }
             if (vis.GlassMesh != null && GodotObject.IsInstanceValid(vis.GlassMesh))
             {
-                vis.GlassMesh.MaterialOverride = StructuralMeshFactory.GetSharedPbrMaterial(spec, isGlassPane: true);
+                StructuralMeshFactory.ApplySurfaceMaterials(vis.GlassMesh, null, spec, isGlassPane: true);
             }
         }
 
@@ -738,9 +739,9 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             Name = "MainMesh",
             Mesh = tmpl.MainMesh,
             Transform = tmpl.MainTransform,
-            MaterialOverride = StructuralMeshFactory.GetSharedPbrMaterial(matSpec, isGlassPane: false),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.On
         };
+        StructuralMeshFactory.ApplySurfaceMaterials(mainMesh, tmpl.MainSurfaceRoles, matSpec, isGlassPane: false);
         body.AddChild(mainMesh);
         StructuralMeshFactory.ApplyInstanceThermalStress(mainMesh, n.CharAmount, n.SootAmount, n.Wetness, n.LoadRatio);
 
@@ -762,9 +763,9 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
                 Name = "GlassPane",
                 Mesh = tmpl.GlassPaneMesh,
                 Transform = tmpl.GlassTransform,
-                MaterialOverride = StructuralMeshFactory.GetSharedPbrMaterial(matSpec, isGlassPane: true),
                 CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
             };
+            StructuralMeshFactory.ApplySurfaceMaterials(glassMesh, null, matSpec, isGlassPane: true);
             body.AddChild(glassMesh);
             StructuralMeshFactory.ApplyInstanceThermalStress(glassMesh, 0f, n.SootAmount * 0.5f, n.Wetness, 0f);
 
@@ -809,7 +810,8 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             SootAmount = n.SootAmount,
             Wetness = n.Wetness,
             HasGlassPane = n.HasGlassPane,
-            GlassIntact = n.GlassIntact
+            GlassIntact = n.GlassIntact,
+            MainSurfaceRoles = tmpl.MainSurfaceRoles
         };
     }
 
@@ -849,7 +851,16 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             vis.GlassBody.CollisionLayer = 0;
         }
 
-        FracturePool.SpawnGlassPaneFracture(_catalog.GetMaterial("glass"), worldXform, impactImpulse);
+        var glassMat = _catalog.GetMaterial("glass");
+        FracturePool.SpawnGlassPaneFracture(glassMat, worldXform, impactImpulse);
+
+        Vector3 centerWorld = StructuralMeshFactory.ToGodot(vis.Pos.ToWorldCenter(Core.GridSizeMeters));
+        SandboxServices.Instance?.ElementalFire?.SpawnDustPlume(
+            centerWorld,
+            1.15f,
+            0.28f,
+            StructuralMeshFactory.GetMaterialDustTint(glassMat)
+        );
 
         SandboxServices.Instance?.Audio?.PlayImpact(new ImpactAudioEvent(
             "glass",
@@ -861,6 +872,9 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
 
     private void ProcessBreakEvents(List<StructuralBreakEvent> breaks)
     {
+        // Cap per-batch dust plume calls cleanly so massive blast waves inject crisp localized
+        // mineral dust without creating an opaque smog wall over shattered triangular rebar debris.
+        int dustStride = Math.Max(1, breaks.Count / 4);
         for (int i = 0; i < breaks.Count; i++)
         {
             var evt = breaks[i];
@@ -870,7 +884,9 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             float wetness = vis?.Wetness ?? 0f;
             bool glassIntact = vis?.GlassIntact ?? false;
 
-            ShatterBreakEvent(evt, charAmt, sootAmt, wetness, glassIntact);
+            bool emitDust = (i % dustStride) == 0;
+            float dustBoost = breaks.Count >= 6 ? 1.15f : 0.95f;
+            ShatterBreakEvent(evt, charAmt, sootAmt, wetness, glassIntact, emitDust, dustBoost);
         }
     }
 
@@ -879,7 +895,9 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         float charAmount,
         float sootAmount,
         float wetness,
-        bool glassIntact)
+        bool glassIntact,
+        bool emitDustPlume = true,
+        float dustBoost = 1.0f)
     {
         var pieceSpec = _catalog.GetPiece(evt.PieceId);
         var matSpec = _catalog.GetMaterial(evt.MaterialId);
@@ -914,6 +932,20 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         }
 
         RecordPieceFracturedEvent(evt, _spawnedShardIdsScratch);
+
+        Vector3 centerWorld = StructuralMeshFactory.ToGodot(evt.GridPos.ToWorldCenter(Core.GridSizeMeters));
+        if (emitDustPlume && SandboxServices.Instance?.ElementalFire is { } fire)
+        {
+            float matScale = StructuralMeshFactory.GetMaterialDustIntensityScale(matSpec);
+            float dustIntensity = Mathf.Clamp(0.55f * matScale * dustBoost, 0.20f, 1.05f);
+            float dustRadius = Mathf.Clamp(1.55f * (dustBoost > 1.05f ? 1.30f : 1.0f), 1.3f, 2.6f);
+            fire.SpawnDustPlume(
+                centerWorld,
+                dustRadius,
+                dustIntensity,
+                StructuralMeshFactory.GetMaterialDustTint(matSpec)
+            );
+        }
 
         float energy = Mathf.Clamp(matSpec.FractureEnergyThreshold * 0.75f + breakImp.Length() * 3.5f, 16f, 140f);
         SandboxServices.Instance?.Audio?.PlayImpact(new ImpactAudioEvent(

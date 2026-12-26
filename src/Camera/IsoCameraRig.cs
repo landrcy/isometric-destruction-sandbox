@@ -6,19 +6,24 @@ using Godot;
 namespace DestructionSandbox.Camera;
 
 /// <summary>
-/// True isometric orthographic camera rig (CameraRig -> YawPivot -> PitchPivot[-35.264°] -> Camera3D)
-/// with 0.18s cubic ease-out 90° snap yaw, XZ-projected WASD + Middle-Mouse ground panning,
-/// scroll zoom, horizontal Y-layer slicing (u_slice_y), and harmonic trauma shake.
+/// Cinema-grade Isometric Camera Rig supporting seamless switching between:
+/// - TelephotoIsometric (16° Perspective telephoto lens for realistic depth, reflections, and volumetric raymarching)
+/// - TrueOrthographic (zero-perspective architectural projection)
+/// Preserves exact world-space framing across lens switches, supports 0.18s cubic ease-out 90° snap yaw,
+/// XZ-projected WASD + 1:1 ray-plane Middle-Mouse ground panning, smooth zoom, horizontal Y-layer slicing,
+/// dynamic distance-anchored depth fog & 4-cascade shadow fitting, and quadratic harmonic trauma shake.
 /// </summary>
 public partial class IsoCameraRig : Node3D, ICameraController
 {
     public const float TrueIsoPitchDeg = -35.2643897f;
-    public const float MinOrthoSize = 12.0f;
+    public const float TelephotoFovDeg = 16.0f;
+
+    public const float MinOrthoSize = 6.0f;
     public const float MaxOrthoSize = 95.0f;
     public const float DefaultOrthoSize = 46.0f;
-    public const float CameraPullbackMeters = 180.0f;
-    public const float CameraNear = 0.1f;
-    public const float CameraFar = 600.0f;
+    public const float OrthoPullbackMeters = 180.0f;
+    public const float OrthoCameraNear = 0.1f;
+    public const float CameraFar = 950.0f;
 
     public const int MaxSliceLayer = 24;
     public const int SliceShowAll = 999;
@@ -33,10 +38,14 @@ public partial class IsoCameraRig : Node3D, ICameraController
     private const float TraumaDecayPerSec = 1.65f;
 
     private static readonly float SinIsoPitch = MathF.Sin(Mathf.DegToRad(MathF.Abs(TrueIsoPitchDeg)));
+    private static readonly float TwoTanHalfTelephotoFov = 2.0f * MathF.Tan(Mathf.DegToRad(TelephotoFovDeg * 0.5f));
 
     private Node3D _yawPivot = null!;
     private Node3D _pitchPivot = null!;
     private Camera3D _camera = null!;
+
+    private CameraLensMode _lensMode = CameraLensMode.TelephotoIsometric;
+    private bool _hasExplicitLensMode;
 
     private int _yawStep;
     private float _currentYawDeg = BaseYawDeg;
@@ -46,13 +55,16 @@ public partial class IsoCameraRig : Node3D, ICameraController
     private bool _isYawAnimating;
 
     private Vector3 _targetPosition = Vector3.Zero;
-    private float _targetOrthoSize = DefaultOrthoSize;
+    private float _currentFramingSize = DefaultOrthoSize;
+    private float _targetFramingSize = DefaultOrthoSize;
     private bool _hasExplicitInitialTarget;
     private bool _isMiddleDragging;
 
     private int _activeSliceLayer = SliceShowAll;
     private float _trauma;
     private float _shakeTime;
+    private float _lastSyncedBudgetDist = -1f;
+    private float _lastSyncedBudgetSize = -1f;
 
     public Camera3D Camera
     {
@@ -65,9 +77,11 @@ public partial class IsoCameraRig : Node3D, ICameraController
 
     public int ActiveSliceLayer => _activeSliceLayer;
     public int YawStep => _yawStep;
+    public CameraLensMode LensMode => _lensMode;
 
     public event Action<int>? SliceLayerChanged;
     public event Action<int>? YawStepChanged;
+    public event Action<CameraLensMode>? LensModeChanged;
 
     public override void _EnterTree()
     {
@@ -81,24 +95,41 @@ public partial class IsoCameraRig : Node3D, ICameraController
     {
         EnsureHierarchy();
         _camera.MakeCurrent();
+
         if (_hasExplicitInitialTarget)
             GlobalPosition = _targetPosition;
         else
             _targetPosition = GlobalPosition;
 
-        _targetOrthoSize = Mathf.Clamp(_targetOrthoSize, MinOrthoSize, MaxOrthoSize);
-        _camera.Size = _targetOrthoSize;
+        var services = SandboxServices.Instance;
+        if (services != null)
+        {
+            if (!_hasExplicitLensMode && services.Catalog?.Atmosphere != null)
+                _lensMode = services.Catalog.Atmosphere.LensMode;
 
+            services.Camera = this;
+            services.LightingPresetChanged += OnLightingOrCatalogChanged;
+            services.CatalogChanged += OnCatalogChanged;
+        }
+
+        _targetFramingSize = Mathf.Clamp(_targetFramingSize, MinOrthoSize, MaxOrthoSize);
+        _currentFramingSize = _targetFramingSize;
+
+        ApplyLensAndFramingImmediate();
         ApplySliceShaderUniform();
-
-        if (SandboxServices.Instance != null)
-            SandboxServices.Instance.Camera = this;
+        SyncDepthFogAndShadows(force: true);
     }
 
     public override void _ExitTree()
     {
-        if (SandboxServices.Instance != null && ReferenceEquals(SandboxServices.Instance.Camera, this))
-            SandboxServices.Instance.Camera = null;
+        var services = SandboxServices.Instance;
+        if (services != null)
+        {
+            if (ReferenceEquals(services.Camera, this))
+                services.Camera = null;
+            services.LightingPresetChanged -= OnLightingOrCatalogChanged;
+            services.CatalogChanged -= OnCatalogChanged;
+        }
     }
 
     private void EnsureHierarchy()
@@ -120,13 +151,11 @@ public partial class IsoCameraRig : Node3D, ICameraController
 
         _yawPivot.RotationDegrees = new Vector3(0f, _currentYawDeg, 0f);
         _pitchPivot.RotationDegrees = new Vector3(TrueIsoPitchDeg, 0f, 0f);
-
-        _camera.Projection = Camera3D.ProjectionType.Orthogonal;
-        _camera.Size = Mathf.Clamp(_targetOrthoSize, MinOrthoSize, MaxOrthoSize);
-        _camera.Near = CameraNear;
-        _camera.Far = CameraFar;
-        _camera.Position = new Vector3(0f, 0f, CameraPullbackMeters);
         _camera.Rotation = Vector3.Zero;
+        _camera.Far = CameraFar;
+        _camera.Fov = TelephotoFovDeg;
+
+        ApplyLensAndFramingImmediate();
     }
 
     public override void _UnhandledInput(InputEvent @event)
@@ -207,7 +236,7 @@ public partial class IsoCameraRig : Node3D, ICameraController
         }
         else if (@event is InputEventMouseMotion mm && _isMiddleDragging)
         {
-            ApplyMiddleMouseDrag(mm.Relative);
+            ApplyMiddleMouseDrag(mm);
             GetViewport()?.SetInputAsHandled();
         }
     }
@@ -235,6 +264,7 @@ public partial class IsoCameraRig : Node3D, ICameraController
         UpdateKeyboardPan(unscaledDt);
         UpdatePositionAndZoom(unscaledDt);
         UpdateTraumaShake(unscaledDt);
+        SyncDepthFogAndShadows(force: false);
     }
 
     public void AddTrauma(float amount)
@@ -246,6 +276,20 @@ public partial class IsoCameraRig : Node3D, ICameraController
     public void TriggerHitstop(float durationSec)
     {
         SandboxServices.Instance?.TriggerMicroHitstop(durationSec);
+    }
+
+    public void SetLensMode(CameraLensMode mode)
+    {
+        EnsureHierarchy();
+        _hasExplicitLensMode = true;
+        bool changed = _lensMode != mode;
+        _lensMode = mode;
+
+        ApplyLensAndFramingImmediate();
+        SyncDepthFogAndShadows(force: true);
+
+        if (changed)
+            LensModeChanged?.Invoke(_lensMode);
     }
 
     public void SetSliceLayer(int layerY)
@@ -282,14 +326,16 @@ public partial class IsoCameraRig : Node3D, ICameraController
         else
             Position = Vector3.Zero;
 
-        _targetOrthoSize = DefaultOrthoSize;
-        _camera.Size = DefaultOrthoSize;
+        _targetFramingSize = DefaultOrthoSize;
+        _currentFramingSize = DefaultOrthoSize;
+        ApplyLensAndFramingImmediate();
 
         _trauma = 0f;
         _camera.HOffset = 0f;
         _camera.VOffset = 0f;
 
         SetSliceLayer(SliceShowAll);
+        SyncDepthFogAndShadows(force: true);
         YawStepChanged?.Invoke(_yawStep);
     }
 
@@ -305,8 +351,10 @@ public partial class IsoCameraRig : Node3D, ICameraController
         else
             Position = _targetPosition;
 
-        _targetOrthoSize = Mathf.Clamp(orthoSize, MinOrthoSize, MaxOrthoSize);
-        _camera.Size = _targetOrthoSize;
+        _targetFramingSize = Mathf.Clamp(orthoSize, MinOrthoSize, MaxOrthoSize);
+        _currentFramingSize = _targetFramingSize;
+        ApplyLensAndFramingImmediate();
+        SyncDepthFogAndShadows(force: true);
     }
 
     public void RotateYawStep(int deltaSteps)
@@ -321,6 +369,108 @@ public partial class IsoCameraRig : Node3D, ICameraController
 
         SandboxServices.Instance?.Audio?.PlayUiClick(deltaSteps > 0 ? 1.12f : 0.94f);
         YawStepChanged?.Invoke(_yawStep);
+    }
+
+    private float ComputeFocusDistanceForSize(float framingSize)
+    {
+        if (_lensMode == CameraLensMode.TrueOrthographic)
+            return OrthoPullbackMeters;
+
+        // Exact vertical framing match at focus plane: size = 2 * dist * tan(fov/2)
+        return framingSize / TwoTanHalfTelephotoFov;
+    }
+
+    private void ApplyLensAndFramingImmediate()
+    {
+        if (_camera == null || !IsInstanceValid(_camera))
+            return;
+
+        float clampedSize = Mathf.Clamp(_currentFramingSize, MinOrthoSize, MaxOrthoSize);
+        _currentFramingSize = clampedSize;
+        _camera.Size = clampedSize;
+        _camera.Far = CameraFar;
+
+        if (_lensMode == CameraLensMode.TelephotoIsometric)
+        {
+            float dist = ComputeFocusDistanceForSize(clampedSize);
+            _camera.Projection = Camera3D.ProjectionType.Perspective;
+            _camera.Fov = TelephotoFovDeg;
+            // Adaptive near plane preserves sharp depth precision for 3D volumetric raymarching & SSFR
+            // while keeping ample clearance in front of flying debris.
+            _camera.Near = Mathf.Clamp(dist * 0.10f, 0.35f, 12.0f);
+            _camera.Position = new Vector3(0f, 0f, dist);
+        }
+        else
+        {
+            _camera.Projection = Camera3D.ProjectionType.Orthogonal;
+            _camera.Near = OrthoCameraNear;
+            _camera.Position = new Vector3(0f, 0f, OrthoPullbackMeters);
+        }
+    }
+
+    private void SyncDepthFogAndShadows(bool force)
+    {
+        var services = SandboxServices.Instance;
+        if (services == null) return;
+
+        float focusDist = ComputeFocusDistanceForSize(_currentFramingSize);
+        float desiredFogBegin = focusDist + MathF.Max(46.0f, _currentFramingSize * 1.10f);
+        float desiredFogEnd = desiredFogBegin + MathF.Max(165.0f, _currentFramingSize * 3.80f);
+        float desiredShadowMaxDist = MathF.Max(210.0f, focusDist + _currentFramingSize * 1.85f);
+
+        var env = services.StudioEnvironment?.Environment;
+        var sun = services.StudioSun;
+
+        bool envNeedsSync = env != null && env.FogEnabled && env.FogMode == Godot.Environment.FogModeEnum.Depth &&
+                            (MathF.Abs(env.FogDepthBegin - desiredFogBegin) > 1.0f ||
+                             MathF.Abs(env.FogDepthEnd - desiredFogEnd) > 1.0f);
+        bool sunNeedsSync = sun != null &&
+                            MathF.Abs(sun.DirectionalShadowMaxDistance - desiredShadowMaxDist) > 1.0f;
+
+        if (!force && !envNeedsSync && !sunNeedsSync &&
+            MathF.Abs(focusDist - _lastSyncedBudgetDist) < 0.25f &&
+            MathF.Abs(_currentFramingSize - _lastSyncedBudgetSize) < 0.15f)
+        {
+            return;
+        }
+
+        if (env != null && sun != null)
+        {
+            _lastSyncedBudgetDist = focusDist;
+            _lastSyncedBudgetSize = _currentFramingSize;
+        }
+
+        // Keep depth fog anchored past the solid concrete core & hologram dissolve frontier
+        // so buildings and debris stay 100% crisp while the infinite hologram field fades cleanly into the horizon.
+        if (env != null && env.FogEnabled && env.FogMode == Godot.Environment.FogModeEnum.Depth)
+        {
+            env.FogDepthBegin = desiredFogBegin;
+            env.FogDepthEnd = desiredFogEnd;
+        }
+
+        // Fit 4-cascade directional shadows cleanly around the camera's active focus depth
+        // so Telephoto 16° (164m+ pullback) and True Orthographic (180m) keep full sharp shadows at every zoom.
+        if (sun != null)
+        {
+            sun.DirectionalShadowMaxDistance = desiredShadowMaxDist;
+
+            float s1 = Mathf.Clamp((focusDist - _currentFramingSize * 0.32f) / desiredShadowMaxDist, 0.14f, 0.72f);
+            float s2 = Mathf.Clamp((focusDist + _currentFramingSize * 0.25f) / desiredShadowMaxDist, s1 + 0.08f, 0.86f);
+            float s3 = Mathf.Clamp((focusDist + _currentFramingSize * 0.85f) / desiredShadowMaxDist, s2 + 0.06f, 0.96f);
+            sun.DirectionalShadowSplit1 = s1;
+            sun.DirectionalShadowSplit2 = s2;
+            sun.DirectionalShadowSplit3 = s3;
+        }
+    }
+
+    private void OnLightingOrCatalogChanged(LightingPresetKind _)
+    {
+        SyncDepthFogAndShadows(force: true);
+    }
+
+    private void OnCatalogChanged()
+    {
+        SyncDepthFogAndShadows(force: true);
     }
 
     private void StepSliceLayer(int delta)
@@ -384,7 +534,7 @@ public partial class IsoCameraRig : Node3D, ICameraController
     private void AdjustZoom(int wheelDir)
     {
         float factor = wheelDir > 0 ? ZoomStepFactor : (1.0f / ZoomStepFactor);
-        _targetOrthoSize = Mathf.Clamp(_targetOrthoSize * factor, MinOrthoSize, MaxOrthoSize);
+        _targetFramingSize = Mathf.Clamp(_targetFramingSize * factor, MinOrthoSize, MaxOrthoSize);
     }
 
     private void UpdateYawAnimation(float unscaledDt)
@@ -412,7 +562,7 @@ public partial class IsoCameraRig : Node3D, ICameraController
 
     private void GetHorizontalBasis(out Vector3 right, out Vector3 forward)
     {
-        Basis basis = _yawPivot.GlobalBasis;
+        Basis basis = IsInsideTree() ? _yawPivot.GlobalBasis : _yawPivot.Basis;
         right = new Vector3(basis.X.X, 0f, basis.X.Z);
         right = right.LengthSquared() > 1e-6f ? right.Normalized() : Vector3.Right;
 
@@ -440,30 +590,56 @@ public partial class IsoCameraRig : Node3D, ICameraController
         Vector2 inputDir = new Vector2(xAxis, zAxis).Normalized();
         GetHorizontalBasis(out Vector3 right, out Vector3 forward);
 
-        float panSpeed = Mathf.Clamp(_camera.Size * 0.90f, 10.0f, 88.0f);
+        float panSpeed = Mathf.Clamp(_currentFramingSize * 0.90f, 8.0f, 88.0f);
         Vector3 deltaMove = (right * inputDir.X + forward * inputDir.Y) * (panSpeed * unscaledDt);
         _targetPosition = ClampToArenaBounds(_targetPosition + deltaMove);
     }
 
-    private void ApplyMiddleMouseDrag(Vector2 mouseDelta)
+    private void ApplyMiddleMouseDrag(InputEventMouseMotion mm)
     {
         Viewport? vp = GetViewport();
         if (vp == null) return;
 
+        // True ray-plane differential works identically with 1:1 cursor-to-ground precision
+        // in BOTH Telephoto Perspective (16°) and True Orthographic projection.
+        var groundPlane = new Plane(Vector3.Up, _targetPosition.Y);
+        Vector2 currPos = mm.Position;
+        Vector2 prevPos = mm.Position - mm.Relative;
+
+        Vector3? prevHit = groundPlane.IntersectsRay(_camera.ProjectRayOrigin(prevPos), _camera.ProjectRayNormal(prevPos));
+        Vector3? currHit = groundPlane.IntersectsRay(_camera.ProjectRayOrigin(currPos), _camera.ProjectRayNormal(currPos));
+
+        Vector3 move;
+        float maxStepSq = _currentFramingSize * _currentFramingSize * 4.0f;
+        if (prevHit.HasValue && currHit.HasValue)
+        {
+            move = prevHit.Value - currHit.Value;
+            move.Y = 0f;
+            if (move.LengthSquared() > maxStepSq)
+                move = ComputeFallbackPixelPan(vp, mm.Relative);
+        }
+        else
+        {
+            move = ComputeFallbackPixelPan(vp, mm.Relative);
+        }
+
+        _targetPosition = ClampToArenaBounds(_targetPosition + move);
+        GlobalPosition = _targetPosition;
+    }
+
+    private Vector3 ComputeFallbackPixelPan(Viewport vp, Vector2 mouseDelta)
+    {
         Vector2 vpSize = vp.GetVisibleRect().Size;
         float refPixels = _camera.KeepAspect == Camera3D.KeepAspectEnum.Width
             ? MathF.Max(1f, vpSize.X)
             : MathF.Max(1f, vpSize.Y);
 
-        float metersPerPixel = _camera.Size / refPixels;
+        float metersPerPixel = _currentFramingSize / refPixels;
         GetHorizontalBasis(out Vector3 right, out Vector3 forward);
 
         float rightShift = -mouseDelta.X * metersPerPixel;
         float forwardShift = (mouseDelta.Y * metersPerPixel) / MathF.Max(0.1f, SinIsoPitch);
-
-        Vector3 move = right * rightShift + forward * forwardShift;
-        _targetPosition = ClampToArenaBounds(_targetPosition + move);
-        GlobalPosition = _targetPosition;
+        return right * rightShift + forward * forwardShift;
     }
 
     private void UpdatePositionAndZoom(float unscaledDt)
@@ -475,10 +651,20 @@ public partial class IsoCameraRig : Node3D, ICameraController
             GlobalPosition = _targetPosition;
 
         float zoomAlpha = 1f - MathF.Exp(-ZoomSmoothSpeed * unscaledDt);
-        if (MathF.Abs(_camera.Size - _targetOrthoSize) > 1e-4f)
-            _camera.Size = Mathf.Clamp(Mathf.Lerp(_camera.Size, _targetOrthoSize, zoomAlpha), MinOrthoSize, MaxOrthoSize);
-        else
-            _camera.Size = _targetOrthoSize;
+        if (MathF.Abs(_currentFramingSize - _targetFramingSize) > 1e-4f)
+        {
+            _currentFramingSize = Mathf.Clamp(
+                Mathf.Lerp(_currentFramingSize, _targetFramingSize, zoomAlpha),
+                MinOrthoSize,
+                MaxOrthoSize
+            );
+            ApplyLensAndFramingImmediate();
+        }
+        else if (MathF.Abs(_currentFramingSize - _targetFramingSize) > 0f)
+        {
+            _currentFramingSize = _targetFramingSize;
+            ApplyLensAndFramingImmediate();
+        }
     }
 
     private void UpdateTraumaShake(float unscaledDt)
@@ -495,7 +681,9 @@ public partial class IsoCameraRig : Node3D, ICameraController
 
         _shakeTime += unscaledDt;
         float shake = _trauma * _trauma;
-        float maxOffset = MathF.Max(0.45f, _camera.Size * 0.032f);
+        // Scale world-space lateral offset with framing size so screen-space shake amplitude matches
+        // across both Telephoto 16° Perspective and True Orthographic at every zoom level.
+        float maxOffset = MathF.Max(0.28f, _currentFramingSize * 0.032f);
 
         // Multi-octave non-commensurate harmonic noise (smooth, deterministic, zero-GC).
         float nx = 0.52f * MathF.Sin(_shakeTime * 37.3f + 0.7f)
@@ -520,10 +708,10 @@ public partial class IsoCameraRig : Node3D, ICameraController
     private Vector3 ClampToArenaBounds(Vector3 pos)
     {
         float plateSize = SandboxServices.Instance?.Catalog?.Atmosphere.BaseplateSizeMeters ?? 64f;
-        float limit = plateSize * 0.85f + 18.0f;
+        float limit = plateSize * 0.85f + 28.0f;
         return new Vector3(
             Mathf.Clamp(pos.X, -limit, limit),
-            Mathf.Clamp(pos.Y, -4.0f, MaxSliceLayer * GridLayerHeightMeters + 10.0f),
+            Mathf.Clamp(pos.Y, -4.0f, MaxSliceLayer * GridLayerHeightMeters + 12.0f),
             Mathf.Clamp(pos.Z, -limit, limit)
         );
     }

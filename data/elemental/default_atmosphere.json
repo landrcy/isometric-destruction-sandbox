@@ -1,5 +1,5 @@
 {
-  "name": "Houdini Studio Daylight",
+  "name": "Daylight Photo Studio",
   "wind_direction_deg": 32,
   "wind_speed": 5.5,
   "wind_gust_amplitude": 2,
@@ -13,8 +13,10 @@
   "water_viscosity_scale": 1,
   "water_surface_tension_scale": 1,
   "sun_azimuth_deg": 38,
-  "sun_elevation_deg": 52,
-  "studio_exposure": 1,
-  "ambient_energy": 0.36,
-  "baseplate_size_meters": 64
+  "sun_elevation_deg": 46,
+  "studio_exposure": 1.06,
+  "ambient_energy": 0.42,
+  "baseplate_size_meters": 64,
+  "lighting_preset": "DaylightPhotoStudio",
+  "lens_mode": "TelephotoIsometric"
 }

@@ -52,6 +52,8 @@ public partial class CustomizerDrawerF1 : CanvasLayer
     private readonly List<UiThemeFactory.SliderBinding> _weaponSliders = new();
 
     // Tab 4: Elements & Atmosphere
+    private readonly Dictionary<LightingPresetKind, Button> _lightingButtons = new();
+    private readonly Dictionary<CameraLensMode, Button> _lensButtons = new();
     private readonly Dictionary<int, Button> _plateSizeButtons = new();
     private readonly List<UiThemeFactory.SliderBinding> _atmosphereSliders = new();
 
@@ -98,6 +100,8 @@ public partial class CustomizerDrawerF1 : CanvasLayer
             svc.HudVisibilityChanged += OnHudVisibilityChanged;
             svc.CatalogChanged += OnExternalCatalogChanged;
             svc.QualityApplied += OnQualityApplied;
+            svc.LightingPresetChanged += OnLightingPresetChanged;
+            svc.LensModeChanged += OnLensModeChanged;
 
             _root.Visible = svc.HudVisible;
         }
@@ -116,6 +120,8 @@ public partial class CustomizerDrawerF1 : CanvasLayer
             svc.HudVisibilityChanged -= OnHudVisibilityChanged;
             svc.CatalogChanged -= OnExternalCatalogChanged;
             svc.QualityApplied -= OnQualityApplied;
+            svc.LightingPresetChanged -= OnLightingPresetChanged;
+            svc.LensModeChanged -= OnLensModeChanged;
         }
     }
 
@@ -578,6 +584,70 @@ public partial class CustomizerDrawerF1 : CanvasLayer
             target.AddChild(binding.Root);
         }
 
+        // Cinema Mood & Camera Lens Card
+        var cinemaCard = UiThemeFactory.CreateSectionCard(out var cinemaBody, "Cinema Mood & Camera Lens");
+
+        var moodLabel = new Label { Text = "Lighting Preset" };
+        moodLabel.AddThemeFontSizeOverride("font_size", 11);
+        moodLabel.AddThemeColorOverride("font_color", UiThemeFactory.InkMuted);
+        cinemaBody.AddChild(moodLabel);
+
+        var moodRow = new HBoxContainer();
+        moodRow.AddThemeConstantOverride("separation", 5);
+        (LightingPresetKind Preset, string Label, string Tip)[] moodPresets =
+        [
+            (LightingPresetKind.DaylightPhotoStudio, "Daylight", "Daylight Photo Studio (AgX natural sun & soft bounce)"),
+            (LightingPresetKind.GoldenHourCinematic, "Golden", "Golden Hour Cinematic (low warm key sun & deep shadows)"),
+            (LightingPresetKind.DarkHolodeck, "Holodeck", "Dark Holodeck (night sky & vivid cyan hologram grid)")
+        ];
+        foreach (var (preset, label, tip) in moodPresets)
+        {
+            var p = preset;
+            var btn = UiThemeFactory.CreatePillButton(label, true, tip, 11, 8, 5);
+            btn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            btn.Pressed += () =>
+            {
+                if (Services == null) return;
+                Services.ApplyLightingPreset(p);
+                Services.Audio?.PlayUiClick(1.10f);
+                RefreshCinemaButtons();
+                RefreshAtmosphereSliders();
+            };
+            _lightingButtons[p] = btn;
+            moodRow.AddChild(btn);
+        }
+        cinemaBody.AddChild(moodRow);
+
+        var lensLabel = new Label { Text = "Camera Optics" };
+        lensLabel.AddThemeFontSizeOverride("font_size", 11);
+        lensLabel.AddThemeColorOverride("font_color", UiThemeFactory.InkMuted);
+        cinemaBody.AddChild(lensLabel);
+
+        var lensRow = new HBoxContainer();
+        lensRow.AddThemeConstantOverride("separation", 5);
+        (CameraLensMode Mode, string Label, string Tip)[] lensModes =
+        [
+            (CameraLensMode.TelephotoIsometric, "Tele 16°", "Telephoto Isometric perspective (16° FOV cinema depth)"),
+            (CameraLensMode.TrueOrthographic, "Ortho", "True Orthographic architectural projection")
+        ];
+        foreach (var (mode, label, tip) in lensModes)
+        {
+            var m = mode;
+            var btn = UiThemeFactory.CreatePillButton(label, true, tip, 11, 8, 5);
+            btn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            btn.Pressed += () =>
+            {
+                if (Services == null) return;
+                Services.SetCameraLensMode(m);
+                Services.Audio?.PlayUiClick(1.06f);
+                RefreshCinemaButtons();
+            };
+            _lensButtons[m] = btn;
+            lensRow.AddChild(btn);
+        }
+        cinemaBody.AddChild(lensRow);
+        page.AddChild(cinemaCard);
+
         var windCard = UiThemeFactory.CreateSectionCard(out var windBody, "Wind Field");
         AddAtmSlider(windBody, "Wind Speed", 0.0, 25.0, 0.5, a => a.WindSpeed, (a, v) => a.WindSpeed = (float)v, "0.0", " m/s");
         AddAtmSlider(windBody, "Gust Amplitude", 0.0, 10.0, 0.2, a => a.WindGustAmplitude, (a, v) => a.WindGustAmplitude = (float)v, "0.0", " m/s");
@@ -871,6 +941,8 @@ public partial class CustomizerDrawerF1 : CanvasLayer
 
         svc.Governor.AutoGovernorEnabled = true;
         svc.ApplyQualityTier(QualityTier.High);
+        svc.ApplyLightingPreset(LightingPresetKind.DaylightPhotoStudio);
+        svc.SetCameraLensMode(CameraLensMode.TelephotoIsometric);
 
         RefreshAllControls();
         EmitCatalogEdited();
@@ -899,9 +971,24 @@ public partial class CustomizerDrawerF1 : CanvasLayer
         RebuildMaterialDropdown();
         RefreshMaterialEditorFields();
         RefreshWeaponSliders();
+        RefreshCinemaButtons();
         RefreshAtmosphereSliders();
         RefreshPlateSizeButtons();
         RefreshQualityButtons();
+    }
+
+    private void RefreshCinemaButtons()
+    {
+        var svc = Services;
+        if (svc == null) return;
+
+        var activePreset = svc.Catalog.Atmosphere.LightingPreset;
+        foreach (var kv in _lightingButtons)
+            kv.Value.SetPressedNoSignal(kv.Key == activePreset);
+
+        var activeLens = svc.Camera?.LensMode ?? svc.Catalog.Atmosphere.LensMode;
+        foreach (var kv in _lensButtons)
+            kv.Value.SetPressedNoSignal(kv.Key == activeLens);
     }
 
     private void RefreshPieceSection()
@@ -1077,9 +1164,21 @@ public partial class CustomizerDrawerF1 : CanvasLayer
     private void OnExternalCatalogChanged()
     {
         if (_suppressCatalogRefresh) return;
+        RefreshCinemaButtons();
         RefreshAtmosphereSliders();
         RefreshPlateSizeButtons();
         RefreshWeaponSliders();
+    }
+
+    private void OnLightingPresetChanged(LightingPresetKind preset)
+    {
+        RefreshCinemaButtons();
+        RefreshAtmosphereSliders();
+    }
+
+    private void OnLensModeChanged(CameraLensMode mode)
+    {
+        RefreshCinemaButtons();
     }
 
     private void OnQualityApplied(QualityPreset preset, bool throttling)

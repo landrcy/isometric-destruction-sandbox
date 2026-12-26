@@ -8,17 +8,20 @@ using Godot;
 namespace DestructionSandbox.Editor;
 
 /// <summary>
-/// Custom Engine #1 (Godot Auto-Importer half):
-/// Godot 4 C# EditorScenePostImport processor for 3D Voronoi fractured `.glb` scenes under
-/// `res://assets/meshes/fractured/`.
+/// Custom Engine #1 (Wave 4 Godot Auto-Importer half):
+/// Godot 4 C# EditorScenePostImport processor for triangular/Voronoi fractured `.glb` scenes
+/// under `res://assets/meshes/fractured/`.
 ///
 /// For each fractured piece variant, this post-importer:
-///   1. Collects all Voronoi chunk `MeshInstance3D` nodes in deterministic order.
-///   2. Builds a simplified `ConvexPolygonShape3D` hull per chunk and stores it in chunk metadata
-///      (`fracture_convex_shape` and `fracture_hull_points`) for zero-overhead Jolt instantiation.
-///   3. Computes exact signed-tetrahedron mesh volumes and normalized volume-proportional mass
-///      ratios (`fracture_volume_m3`, `fracture_mass_ratio`, summing to 1.0 across the piece).
-///   4. Attaches piece-level aggregate stats on the root node and logs a concise import summary.
+///   1. Collects all chunk `MeshInstance3D` nodes in deterministic order.
+///   2. Separates structural body surfaces (`OuterFacade`, `FractureInterior`, `GlassPane`) from
+///      protruding steel `Rebar` surfaces so bent rebar rods never bloat Jolt physics hulls or
+///      cause spawn interpenetration.
+///   3. Builds a simplified `ConvexPolygonShape3D` hull per chunk from the structural body only
+///      and stores it in chunk metadata (`fracture_convex_shape`, `fracture_hull_points`).
+///   4. Computes exact signed-tetrahedron structural volumes and normalized volume-proportional
+///      mass ratios (`fracture_volume_m3`, `fracture_mass_ratio`, summing to 1.0).
+///   5. Records multi-slot / rebar metadata on chunks + root node and logs concise chunk stats.
 /// </summary>
 [Tool]
 public partial class FracturePostImporter : EditorScenePostImport
@@ -34,7 +37,11 @@ public partial class FracturePostImporter : EditorScenePostImport
         float VolumeM3,
         Vector3 CentroidLocal,
         Vector3 AabbSize,
-        int TriangleCount,
+        int BodyTriangleCount,
+        int RebarTriangleCount,
+        int SurfaceCount,
+        bool HasInteriorSlot,
+        bool HasRebarSlot,
         ConvexPolygonShape3D ConvexShape);
 
     public override GodotObject _PostImport(Node scene)
@@ -62,7 +69,9 @@ public partial class FracturePostImporter : EditorScenePostImport
 
         var chunkStats = new List<ChunkImportStats>(meshNodes.Count);
         float totalVolume = 0f;
-        int totalTriangles = 0;
+        int totalBodyTriangles = 0;
+        int totalRebarTriangles = 0;
+        int rebarChunkCount = 0;
 
         for (int i = 0; i < meshNodes.Count; i++)
         {
@@ -73,13 +82,27 @@ public partial class FracturePostImporter : EditorScenePostImport
                 continue;
             }
 
-            Vector3[] faces = mesh.GetFaces();
-            int triCount = faces.Length / 3;
-            totalTriangles += triCount;
+            ExtractStructuralBodyGeometry(
+                mesh,
+                out Vector3[] bodyFaces,
+                out Aabb bodyAabb,
+                out ArrayMesh? bodyOnlyMesh,
+                out int rebarTriCount,
+                out int surfCount,
+                out bool hasInteriorSlot,
+                out bool hasRebarSlot);
 
-            Aabb aabb = mesh.GetAabb();
-            ComputeVolumeAndCentroid(faces, aabb, out float volumeM3, out Vector3 centroidLocal);
-            ConvexPolygonShape3D convexShape = BuildSimplifiedConvexHull(mesh, faces);
+            int bodyTriCount = bodyFaces.Length / 3;
+            totalBodyTriangles += bodyTriCount;
+            totalRebarTriangles += rebarTriCount;
+            if (hasRebarSlot)
+            {
+                rebarChunkCount++;
+            }
+
+            ComputeVolumeAndCentroid(bodyFaces, bodyAabb, out float volumeM3, out Vector3 centroidLocal);
+            Mesh hullSourceMesh = hasRebarSlot && bodyOnlyMesh != null ? bodyOnlyMesh : mesh;
+            ConvexPolygonShape3D convexShape = BuildSimplifiedConvexHull(hullSourceMesh, bodyFaces);
 
             totalVolume += volumeM3;
             chunkStats.Add(new ChunkImportStats(
@@ -87,8 +110,12 @@ public partial class FracturePostImporter : EditorScenePostImport
                 chunkStats.Count,
                 volumeM3,
                 centroidLocal,
-                aabb.Size,
-                triCount,
+                bodyAabb.Size,
+                bodyTriCount,
+                rebarTriCount,
+                surfCount,
+                hasInteriorSlot,
+                hasRebarSlot,
                 convexShape));
         }
 
@@ -127,7 +154,11 @@ public partial class FracturePostImporter : EditorScenePostImport
             node.SetMeta("fracture_mass_ratio", massRatio);
             node.SetMeta("fracture_centroid_local", stats.CentroidLocal);
             node.SetMeta("fracture_aabb_size", stats.AabbSize);
-            node.SetMeta("fracture_triangle_count", stats.TriangleCount);
+            node.SetMeta("fracture_triangle_count", stats.BodyTriangleCount);
+            node.SetMeta("fracture_rebar_triangles", stats.RebarTriangleCount);
+            node.SetMeta("fracture_surface_count", stats.SurfaceCount);
+            node.SetMeta("fracture_has_interior_slot", stats.HasInteriorSlot);
+            node.SetMeta("fracture_has_rebar", stats.HasRebarSlot);
             node.SetMeta("fracture_convex_shape", stats.ConvexShape);
             node.SetMeta("fracture_hull_points", hullPts);
             node.SetMeta("fracture_hull_point_count", hullCount);
@@ -138,15 +169,18 @@ public partial class FracturePostImporter : EditorScenePostImport
         scene.SetMeta("fracture_source_file", sourceFile);
         scene.SetMeta("fracture_chunk_count", chunkStats.Count);
         scene.SetMeta("fracture_total_volume_m3", totalVolume);
-        scene.SetMeta("fracture_total_triangles", totalTriangles);
+        scene.SetMeta("fracture_total_triangles", totalBodyTriangles);
+        scene.SetMeta("fracture_rebar_chunk_count", rebarChunkCount);
+        scene.SetMeta("fracture_total_rebar_triangles", totalRebarTriangles);
         scene.SetMeta("fracture_mass_ratios", massRatios);
         scene.SetMeta("fracture_avg_hull_points", avgHullPts);
 
         string fileName = Path.GetFileName(sourceFile);
         GD.Print(string.Create(
             CultureInfo.InvariantCulture,
-            $"[FracturePostImporter] {fileName}: {chunkStats.Count} chunks, totalVol={totalVolume:0.000} m³, " +
-            $"tris={totalTriangles}, hullPts={minHullPts}..{maxHullPts} (avg {avgHullPts:0.1}), " +
+            $"[FracturePostImporter] {fileName}: {chunkStats.Count} chunks ({rebarChunkCount} w/ rebar), " +
+            $"totalVol={totalVolume:0.000} m³, bodyTris={totalBodyTriangles}, rebarTris={totalRebarTriangles}, " +
+            $"hullPts={minHullPts}..{maxHullPts} (avg {avgHullPts:0.1}), " +
             $"massRatio={minMassRatio:0.000}..{maxMassRatio:0.000}"));
 
         return scene;
@@ -178,8 +212,102 @@ public partial class FracturePostImporter : EditorScenePostImport
     }
 
     /// <summary>
+    /// Extracts triangle soup and a structural-body-only `ArrayMesh` excluding protruding `Rebar`
+    /// surfaces so Jolt collision hulls and chunk mass ratios strictly match the solid chunk body.
+    /// </summary>
+    private static void ExtractStructuralBodyGeometry(
+        Mesh mesh,
+        out Vector3[] bodyFaces,
+        out Aabb bodyAabb,
+        out ArrayMesh? bodyOnlyMesh,
+        out int rebarTriangleCount,
+        out int surfaceCount,
+        out bool hasInteriorSlot,
+        out bool hasRebarSlot)
+    {
+        surfaceCount = mesh.GetSurfaceCount();
+        rebarTriangleCount = 0;
+        hasInteriorSlot = false;
+        hasRebarSlot = false;
+        bodyOnlyMesh = null;
+
+        if (surfaceCount <= 0)
+        {
+            bodyFaces = mesh.GetFaces();
+            bodyAabb = mesh.GetAabb();
+            return;
+        }
+
+        var bodyFaceList = new List<Vector3>(128);
+        var structuralMesh = new ArrayMesh();
+        bool hasAnyBodyVertex = false;
+        Vector3 minV = new(float.MaxValue, float.MaxValue, float.MaxValue);
+        Vector3 maxV = new(float.MinValue, float.MinValue, float.MinValue);
+
+        for (int s = 0; s < surfaceCount; s++)
+        {
+            Material? mat = mesh.SurfaceGetMaterial(s);
+            string matName = mat?.ResourceName ?? string.Empty;
+            bool isRebar = matName.Contains("Rebar", StringComparison.OrdinalIgnoreCase);
+            bool isInterior = matName.Contains("FractureInterior", StringComparison.OrdinalIgnoreCase)
+                || matName.Contains("Interior", StringComparison.OrdinalIgnoreCase);
+
+            if (isInterior) hasInteriorSlot = true;
+
+            Godot.Collections.Array arrays = mesh.SurfaceGetArrays(s);
+            if (arrays.Count <= (int)Mesh.ArrayType.Vertex)
+            {
+                continue;
+            }
+
+            Vector3[] verts = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+            int[] indices = arrays.Count > (int)Mesh.ArrayType.Index && arrays[(int)Mesh.ArrayType.Index].VariantType != Variant.Type.Nil
+                ? arrays[(int)Mesh.ArrayType.Index].AsInt32Array()
+                : Array.Empty<int>();
+
+            int triIndexCount = indices.Length > 0 ? indices.Length : verts.Length;
+
+            if (isRebar)
+            {
+                hasRebarSlot = true;
+                rebarTriangleCount += triIndexCount / 3;
+                continue;
+            }
+
+            structuralMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+
+            int triLimit = triIndexCount - (triIndexCount % 3);
+            for (int k = 0; k < triLimit; k++)
+            {
+                int vi = indices.Length > 0 ? indices[k] : k;
+                if ((uint)vi >= (uint)verts.Length)
+                {
+                    continue;
+                }
+                Vector3 p = verts[vi];
+                bodyFaceList.Add(p);
+                minV = minV.Min(p);
+                maxV = maxV.Max(p);
+                hasAnyBodyVertex = true;
+            }
+        }
+
+        if (hasAnyBodyVertex)
+        {
+            bodyFaces = bodyFaceList.ToArray();
+            bodyAabb = new Aabb(minV, maxV - minV);
+            bodyOnlyMesh = structuralMesh.GetSurfaceCount() > 0 ? structuralMesh : null;
+        }
+        else
+        {
+            bodyFaces = mesh.GetFaces();
+            bodyAabb = mesh.GetAabb();
+        }
+    }
+
+    /// <summary>
     /// Computes closed-mesh signed tetrahedron volume and volume-weighted local centroid
-    /// using the divergence theorem on the triangle soup returned by `Mesh.GetFaces()`.
+    /// using the divergence theorem on the structural triangle soup.
     /// </summary>
     private static void ComputeVolumeAndCentroid(
         Vector3[] faces,
@@ -220,7 +348,6 @@ public partial class FracturePostImporter : EditorScenePostImport
             return;
         }
 
-        // Degenerate/open fallback: approximate volume from AABB
         Vector3 size = aabb.Size;
         float boxVol = MathF.Abs(size.X * size.Y * size.Z);
         volumeM3 = MathF.Max(MinChunkVolumeM3, boxVol * 0.5f);
@@ -249,7 +376,6 @@ public partial class FracturePostImporter : EditorScenePostImport
             return shape;
         }
 
-        // Deduplicate vertices on a 2mm spatial grid as fallback convex point cloud
         var unique = new List<Vector3>(Math.Min(MaxFallbackHullPoints, faces.Length));
         var seen = new HashSet<(int, int, int)>();
         for (int i = 0; i < faces.Length && unique.Count < MaxFallbackHullPoints; i++)
@@ -265,12 +391,11 @@ public partial class FracturePostImporter : EditorScenePostImport
             }
         }
 
-        var fallback = new ConvexPolygonShape3D
+        return new ConvexPolygonShape3D
         {
             Points = unique.ToArray(),
             Margin = ConvexCollisionMargin
         };
-        return fallback;
     }
 }
 #endif

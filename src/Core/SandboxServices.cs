@@ -246,19 +246,134 @@ public partial class SandboxServices : Node
         CatalogChanged?.Invoke();
     }
 
+    public DirectionalLight3D? StudioRimLight { get; set; }
+    public event Action<LightingPresetKind>? LightingPresetChanged;
+    public event Action<CameraLensMode>? LensModeChanged;
+
+    public void ApplyLightingPreset(LightingPresetKind preset)
+    {
+        var atm = Catalog.Atmosphere;
+        atm.LightingPreset = preset;
+        switch (preset)
+        {
+            case LightingPresetKind.DaylightPhotoStudio:
+                atm.Name = "Daylight Photo Studio";
+                atm.SunAzimuthDeg = 38f;
+                atm.SunElevationDeg = 46f;
+                atm.StudioExposure = 1.06f;
+                atm.AmbientEnergy = 0.42f;
+                break;
+            case LightingPresetKind.GoldenHourCinematic:
+                atm.Name = "Golden Hour Cinematic";
+                atm.SunAzimuthDeg = 64f;
+                atm.SunElevationDeg = 19f;
+                atm.StudioExposure = 1.12f;
+                atm.AmbientEnergy = 0.30f;
+                break;
+            case LightingPresetKind.DarkHolodeck:
+                atm.Name = "Dark Holodeck";
+                atm.SunAzimuthDeg = 32f;
+                atm.SunElevationDeg = 38f;
+                atm.StudioExposure = 1.15f;
+                atm.AmbientEnergy = 0.22f;
+                break;
+        }
+        ApplyStudioLighting();
+        TestbedPlate?.SetLightingMood(preset);
+        LightingPresetChanged?.Invoke(preset);
+        CatalogChanged?.Invoke();
+        StatusToastRequested?.Invoke($"Lighting: {atm.Name}");
+    }
+
+    public void SetCameraLensMode(CameraLensMode mode)
+    {
+        Catalog.Atmosphere.LensMode = mode;
+        Camera?.SetLensMode(mode);
+        LensModeChanged?.Invoke(mode);
+        StatusToastRequested?.Invoke(mode == CameraLensMode.TelephotoIsometric ? "Lens: Telephoto Isometric (16°)" : "Lens: True Orthographic");
+    }
+
     public void ApplyStudioLighting()
     {
         var atm = Catalog.Atmosphere;
+        var preset = atm.LightingPreset;
         if (StudioSun != null)
         {
             float az = Mathf.DegToRad(atm.SunAzimuthDeg);
             float el = Mathf.DegToRad(atm.SunElevationDeg);
             StudioSun.Rotation = new Vector3(-el, az, 0f);
+            StudioSun.LightColor = preset switch
+            {
+                LightingPresetKind.GoldenHourCinematic => new Color(1.0f, 0.78f, 0.52f),
+                LightingPresetKind.DarkHolodeck => new Color(0.76f, 0.88f, 1.0f),
+                _ => new Color(1.0f, 0.97f, 0.92f)
+            };
+            StudioSun.LightEnergy = preset switch
+            {
+                LightingPresetKind.GoldenHourCinematic => 2.15f,
+                LightingPresetKind.DarkHolodeck => 1.05f,
+                _ => 1.65f
+            };
         }
+
+        if (StudioRimLight != null)
+        {
+            StudioRimLight.LightColor = preset switch
+            {
+                LightingPresetKind.GoldenHourCinematic => new Color(0.45f, 0.62f, 0.95f),
+                LightingPresetKind.DarkHolodeck => new Color(0.18f, 0.82f, 1.0f),
+                _ => new Color(0.76f, 0.86f, 1.0f)
+            };
+            StudioRimLight.LightEnergy = preset switch
+            {
+                LightingPresetKind.GoldenHourCinematic => 0.48f,
+                LightingPresetKind.DarkHolodeck => 0.65f,
+                _ => 0.38f
+            };
+        }
+
         if (StudioEnvironment?.Environment != null)
         {
-            StudioEnvironment.Environment.TonemapExposure = atm.StudioExposure;
-            StudioEnvironment.Environment.AmbientLightEnergy = atm.AmbientEnergy;
+            var env = StudioEnvironment.Environment;
+            env.TonemapMode = Godot.Environment.ToneMapper.Agx;
+            env.TonemapExposure = atm.StudioExposure;
+            env.AmbientLightEnergy = atm.AmbientEnergy;
+            env.FogEnabled = true;
+            env.FogMode = Godot.Environment.FogModeEnum.Depth;
+            env.FogDepthBegin = 210f;
+            env.FogDepthEnd = 420f;
+            env.FogDepthCurve = 1.35f;
+
+            if (env.Sky?.SkyMaterial is ProceduralSkyMaterial sky)
+            {
+                switch (preset)
+                {
+                    case LightingPresetKind.GoldenHourCinematic:
+                        sky.SkyTopColor = new Color(0.11f, 0.17f, 0.30f);
+                        sky.SkyHorizonColor = new Color(0.68f, 0.44f, 0.30f);
+                        sky.GroundBottomColor = new Color(0.06f, 0.08f, 0.12f);
+                        sky.GroundHorizonColor = new Color(0.18f, 0.16f, 0.20f);
+                        env.FogLightColor = new Color(0.28f, 0.22f, 0.23f);
+                        env.AmbientLightColor = new Color(0.84f, 0.68f, 0.56f);
+                        break;
+                    case LightingPresetKind.DarkHolodeck:
+                        sky.SkyTopColor = new Color(0.015f, 0.025f, 0.045f);
+                        sky.SkyHorizonColor = new Color(0.03f, 0.06f, 0.10f);
+                        sky.GroundBottomColor = new Color(0.01f, 0.015f, 0.025f);
+                        sky.GroundHorizonColor = new Color(0.025f, 0.05f, 0.085f);
+                        env.FogLightColor = new Color(0.025f, 0.055f, 0.095f);
+                        env.AmbientLightColor = new Color(0.28f, 0.52f, 0.72f);
+                        break;
+                    default: // DaylightPhotoStudio
+                        sky.SkyTopColor = new Color(0.32f, 0.54f, 0.84f);
+                        sky.SkyHorizonColor = new Color(0.76f, 0.84f, 0.92f);
+                        sky.GroundBottomColor = new Color(0.16f, 0.19f, 0.23f);
+                        sky.GroundHorizonColor = new Color(0.58f, 0.66f, 0.75f);
+                        env.FogLightColor = new Color(0.68f, 0.76f, 0.84f);
+                        env.AmbientLightColor = new Color(0.76f, 0.83f, 0.92f);
+                        break;
+                }
+            }
         }
     }
 
@@ -277,8 +392,9 @@ public partial class SandboxServices : Node
     }
 
     /// <summary>
-    /// Unified cross-engine blast dispatch: damages structures, splashes fire,
-    /// chain-detonates nearby props, splashes GPU fluid, shakes camera, and plays blast foley.
+    /// Unified cross-engine blast dispatch: damages structures, injects real 3D volumetric
+    /// fireball + smoke shockwave + dust + ground scorch, splashes fire, chain-detonates
+    /// nearby props, splashes GPU fluid, shakes camera, and plays blast foley.
     /// </summary>
     public void TriggerBlast(BlastEvent blast)
     {
@@ -286,8 +402,15 @@ public partial class SandboxServices : Node
         Structural?.ApplyBlast(blast);
         Props?.ApplyBlastToProps(blast);
         FluidWater?.ApplyBlastImpulse(blast);
+
+        // Inject real spherical fireball + radial shockwave into the 3D Navier-Stokes pyro grid!
+        float fireballRadius = Mathf.Clamp(blast.Radius * 0.65f, 1.8f, 7.5f);
+        ElementalFire?.InjectExplosionVolume(gOrigin, fireballRadius, 3.6f, 2.4f, Mathf.Clamp(blast.Impulse * 0.045f, 10f, 34f));
+        ElementalFire?.SpawnDustPlume(gOrigin, blast.Radius * 0.95f, 1.25f, new Color(0.72f, 0.68f, 0.62f));
+        ElementalFire?.SpawnGroundScorch(new Vector3(gOrigin.X, 0.02f, gOrigin.Z), blast.Radius * 0.72f);
+
         if (blast.FireSplashRadius > 0.25f)
-            ElementalFire?.IgniteAt(gOrigin, blast.FireSplashRadius, 1.25f);
+            ElementalFire?.IgniteAt(gOrigin, blast.FireSplashRadius, 1.35f);
 
         float trauma = Mathf.Clamp(blast.Radius / 12.0f, 0.22f, 0.92f);
         Camera?.AddTrauma(trauma);

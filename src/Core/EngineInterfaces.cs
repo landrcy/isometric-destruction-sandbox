@@ -66,6 +66,9 @@ public interface IElementalFireEngine
     void SpawnBurningFuelPuddle(Vector3 worldPos, float radius, float durationSec);
     void ApplyWaterCooling(Vector3 worldPos, float radius, float coolingStrength);
     void SpawnSteamBurst(Vector3 worldPos, float intensity);
+    void InjectExplosionVolume(Vector3 worldPos, float radius, float temperature, float fuel, float radialVelocity);
+    void SpawnDustPlume(Vector3 worldPos, float radius, float intensity, Color dustTint);
+    void SpawnGroundScorch(Vector3 worldPos, float radius);
     void ExtinguishAll();
     void ApplyQualityPreset(QualityPreset preset, bool governorThrottled);
     void ApplyElementalConfig(ElementalConfig cfg);
@@ -115,6 +118,8 @@ public interface ICameraController
     void SetSliceLayer(int layerY);
     int ActiveSliceLayer { get; }
     int YawStep { get; }
+    CameraLensMode LensMode { get; }
+    void SetLensMode(CameraLensMode mode);
     void ResetView();
     void FocusOn(Vector3 worldPos, float orthoSize);
 }
@@ -130,4 +135,6 @@ public interface ITestbedPlate
     int SizeMeters { get; }
     void SetPlateSize(int sizeMeters);
     void SetWindIndicator(Vector3 windVec);
+    void SetLightingMood(LightingPresetKind preset);
+    void SpawnDigitizeEffect(Vector3 worldPos, float scale = 1.0f);
 }

@@ -1,39 +1,91 @@
 using System;
 using DestructionSandbox.Core;
+using DestructionSandbox.Data;
 using Godot;
 
 namespace DestructionSandbox.Render;
 
 /// <summary>
-/// Thick chamfered Floating Architectural Baseplate (StaticBody3D on Layer 1, 2.0m slab
-/// with top deck at exact Y = 0.0) supporting instant 32m / 64m / 96m presets and a
-/// sleek physical animated brushed-steel corner Wind Vane.
+/// Infinite Concrete-to-Hologram Architectural Testbed Plate (Wave 4 Cinema Realism):
+/// - Solid Jolt StaticBody3D collider (Layer 1, 2.0m thick, exact Y = 0.0 top) spanning [-halfCore, +halfCore]
+///   so debris and liquid water pour cleanly past the solid frontier into the void.
+/// - Opaque alpha-scissored 2K cast concrete core dissolving geometrically into blazing cyan (#28E0FF)
+///   holographic tiles across [halfCore - 4m .. halfCore + 6m].
+/// - Continuous 520m x 520m translucent infinite cyan holographic coordinate field extending endlessly
+///   into horizon depth fog, adapting seamlessly across Daylight, Golden Hour, and Dark Holodeck moods.
+/// - Zero-GC pooled luminous cyan holographic wireframe flash + rising data-spark digitize VFX when
+///   debris or fluid crosses past the solid core frontier.
+/// - Sleek physical animated brushed-steel corner Wind Vane.
 /// </summary>
 public partial class TestbedPlate : Node3D, ITestbedPlate
 {
     private const float SlabThickness = 2.0f;
-    private const float TopChamfer = 0.14f;
-    private const float BottomInsetHeight = 0.22f;
-    private const float BottomInsetDepth = 0.34f;
-    private const float VaneMaxCornerInset = 7.2f;
+    private const float InfiniteFieldSpanMeters = 520.0f;
+    private const float DissolveMarginMeters = 7.5f;
+    private const float VaneMaxCornerInset = 8.2f;
+
+    private const int MaxDigitizeBursts = 48;
+    private const int SparksPerBurst = 10;
+    private const int TotalSparkInstances = MaxDigitizeBursts * SparksPerBurst;
+    private const float DigitizeDurationSec = 0.65f;
+
+    private struct DigitizeBurstSlot
+    {
+        public bool Active;
+        public float Age;
+        public float Duration;
+        public float BaseScale;
+        public Vector3 Origin;
+        public Vector3 RingOrigin;
+        public float SpinSpeed;
+        public float InitialYaw;
+        public MeshInstance3D WireCube;
+        public MeshInstance3D RippleRing;
+    }
+
+    private struct SparkMotion
+    {
+        public Vector3 Offset;
+        public Vector3 Velocity;
+        public float Size;
+        public float Phase;
+    }
 
     public int SizeMeters { get; private set; } = 64;
 
     private StaticBody3D _body = null!;
     private CollisionShape3D _collisionShape = null!;
     private BoxShape3D _boxShape = null!;
-    private MeshInstance3D _slabMeshInstance = null!;
+    private MeshInstance3D _concreteCoreMesh = null!;
+    private PlaneMesh _concreteCorePlane = null!;
+    private MeshInstance3D _infiniteHoloMesh = null!;
 
     // Physical corner Wind Vane assembly
     private Node3D _windVaneRoot = null!;
     private Node3D _vanePivot = null!;
     private readonly Node3D[] _streamerSegments = new Node3D[3];
 
+    // Pooled Hologram Digitize VFX (wireframe flash + ripple ring + single-draw-call rising sparks)
+    private Node3D _digitizeRoot = null!;
+    private readonly DigitizeBurstSlot[] _digitizePool = new DigitizeBurstSlot[MaxDigitizeBursts];
+    private readonly SparkMotion[] _sparkMotions = new SparkMotion[TotalSparkInstances];
+    private MultiMeshInstance3D _sparkMultiMeshNode = null!;
+    private MultiMesh _sparkMultiMesh = null!;
+    private StandardMaterial3D _wireframeMat = null!;
+    private StandardMaterial3D _rippleMat = null!;
+    private StandardMaterial3D _sparkMat = null!;
+    private int _nextDigitizeSlot;
+    private int _activeDigitizeCount;
+    private double _lastSpawnTimeSec = -10.0;
+    private Vector3 _lastSpawnPos;
+    private uint _rngState = 0x9E3779B9u;
+
     private Vector3 _targetWind = new(2.5f, 0f, 1.0f);
     private float _currentYawRad;
     private float _yawVelocity;
     private float _smoothedSpeed = 2.7f;
     private float _flutterPhase;
+    private LightingPresetKind _activeMood = LightingPresetKind.DaylightPhotoStudio;
 
     public override void _Ready()
     {
@@ -41,10 +93,14 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
 
         int initialSize = SandboxServices.Instance?.Catalog?.Atmosphere?.BaseplateSizeMeters ?? 64;
         SizeMeters = SanitizeSize(initialSize);
+        _activeMood = SandboxServices.Instance?.Catalog?.Atmosphere?.LightingPreset
+            ?? LightingPresetKind.DaylightPhotoStudio;
 
         BuildBaseplateHierarchy();
         BuildWindVaneHierarchy();
+        BuildDigitizeVfxPool();
         ApplyPlateGeometry(SizeMeters);
+        SetLightingMood(_activeMood);
 
         if (SandboxServices.Instance != null)
         {
@@ -63,7 +119,7 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
     public void SetPlateSize(int sizeMeters)
     {
         int clamped = SanitizeSize(sizeMeters);
-        if (clamped == SizeMeters && _slabMeshInstance?.Mesh != null)
+        if (clamped == SizeMeters && _concreteCoreMesh?.Mesh != null)
             return;
 
         SizeMeters = clamped;
@@ -75,27 +131,112 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         _targetWind = new Vector3(windVec.X, 0f, windVec.Z);
     }
 
+    public void SetLightingMood(LightingPresetKind preset)
+    {
+        _activeMood = preset;
+        PbrMaterialFactory.ApplyBaseplateLightingMood(preset);
+
+        if (_wireframeMat != null && _rippleMat != null && _sparkMat != null)
+        {
+            float glow = preset switch
+            {
+                LightingPresetKind.DarkHolodeck => 5.4f,
+                LightingPresetKind.GoldenHourCinematic => 3.5f,
+                _ => 2.8f
+            };
+            _wireframeMat.EmissionEnergyMultiplier = glow;
+            _rippleMat.EmissionEnergyMultiplier = glow * 0.9f;
+            _sparkMat.EmissionEnergyMultiplier = glow * 1.15f;
+        }
+    }
+
+    public void SpawnDigitizeEffect(Vector3 worldPos, float scale = 1.0f)
+    {
+        if (_digitizeRoot == null) return;
+
+        // Soft spatial+temporal throttle so huge waterfalls/avalanches create an electric curtain
+        // along the entire boundary without saturating all 48 slots in one single point
+        double now = Time.GetTicksMsec() * 0.001;
+        if (now - _lastSpawnTimeSec < 0.032 && worldPos.DistanceSquaredTo(_lastSpawnPos) < 1.44f)
+            return;
+
+        _lastSpawnTimeSec = now;
+        _lastSpawnPos = worldPos;
+
+        int slotIdx = _nextDigitizeSlot;
+        _nextDigitizeSlot = (_nextDigitizeSlot + 1) % MaxDigitizeBursts;
+
+        ref var slot = ref _digitizePool[slotIdx];
+        if (!slot.Active)
+        {
+            _activeDigitizeCount++;
+        }
+
+        float clampedScale = Mathf.Clamp(scale, 0.35f, 3.2f);
+        slot.Active = true;
+        slot.Age = 0f;
+        slot.Duration = DigitizeDurationSec * Mathf.Lerp(0.85f, 1.25f, NextRand01());
+        slot.BaseScale = clampedScale;
+        slot.Origin = new Vector3(worldPos.X, Mathf.Max(worldPos.Y, -1.5f), worldPos.Z);
+        slot.RingOrigin = new Vector3(worldPos.X, 0.035f, worldPos.Z);
+        slot.InitialYaw = NextRand01() * Mathf.Tau;
+        slot.SpinSpeed = (NextRand01() > 0.5f ? 1f : -1f) * (1.8f + NextRand01() * 2.2f);
+
+        slot.WireCube.Visible = true;
+        slot.WireCube.Position = slot.Origin;
+        slot.WireCube.Rotation = new Vector3(0f, slot.InitialYaw, 0f);
+        slot.WireCube.Scale = Vector3.One * (clampedScale * 0.72f);
+
+        slot.RippleRing.Visible = true;
+        slot.RippleRing.Position = slot.RingOrigin;
+        slot.RippleRing.Scale = Vector3.One * (clampedScale * 0.5f);
+
+        // Seed 10 rising cyan data-spark voxels for this burst
+        int sparkBase = slotIdx * SparksPerBurst;
+        for (int i = 0; i < SparksPerBurst; i++)
+        {
+            float ang = NextRand01() * Mathf.Tau;
+            float rad = (0.18f + NextRand01() * 0.65f) * clampedScale;
+            float speedOut = (0.6f + NextRand01() * 2.0f) * clampedScale;
+            float speedUp = 2.6f + NextRand01() * 4.8f * Mathf.Sqrt(clampedScale);
+
+            _sparkMotions[sparkBase + i] = new SparkMotion
+            {
+                Offset = new Vector3(Mathf.Cos(ang) * rad, (NextRand01() - 0.3f) * 0.6f * clampedScale, Mathf.Sin(ang) * rad),
+                Velocity = new Vector3(Mathf.Cos(ang) * speedOut, speedUp, Mathf.Sin(ang) * speedOut),
+                Size = (0.075f + NextRand01() * 0.095f) * Mathf.Clamp(clampedScale, 0.6f, 1.8f),
+                Phase = NextRand01() * Mathf.Tau
+            };
+        }
+    }
+
     public override void _Process(double delta)
+    {
+        float dt = Mathf.Clamp((float)delta, 0.0001f, 0.1f);
+        UpdateWindVane(dt);
+        if (_activeDigitizeCount > 0)
+        {
+            UpdateDigitizePool(dt);
+        }
+    }
+
+    private void UpdateWindVane(float dt)
     {
         if (_vanePivot == null) return;
 
-        float dt = Mathf.Clamp((float)delta, 0.0001f, 0.1f);
         float targetSpeed = _targetWind.Length();
         _smoothedSpeed = Mathf.Lerp(_smoothedSpeed, targetSpeed, 1f - Mathf.Exp(-5.0f * dt));
 
-        // Compute target heading so the arrow & streamer point downwind (matching smoke & wind dial)
         float targetYaw = targetSpeed > 0.05f
             ? Mathf.Atan2(_targetWind.X, _targetWind.Z)
             : _currentYawRad;
 
-        // Critically-damped spring yaw tracking + wind-gust aerodynamic chatter
         float angleDiff = Mathf.Wrap(targetYaw - _currentYawRad, -Mathf.Pi, Mathf.Pi);
         float stiffness = 18.0f + Mathf.Clamp(_smoothedSpeed * 2.2f, 0f, 38.0f);
         float damping = 2.0f * Mathf.Sqrt(stiffness) * 0.85f;
         _yawVelocity += (angleDiff * stiffness - _yawVelocity * damping) * dt;
         _currentYawRad = Mathf.Wrap(_currentYawRad + _yawVelocity * dt, -Mathf.Pi, Mathf.Pi);
 
-        // High-frequency vibration scaling naturally with wind speed (calm -> breeze -> gale)
         float speedNorm = Mathf.Clamp(_smoothedSpeed / 16.0f, 0f, 1.5f);
         _flutterPhase += dt * (4.0f + speedNorm * 22.0f);
 
@@ -105,7 +246,6 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
 
         _vanePivot.Rotation = new Vector3(microJitterPitch, _currentYawRad + microJitterYaw, 0f);
 
-        // Articulated wind-streamer pennant trailing downwind: droops when calm, whips horizontally in gale
         float droopAngle = Mathf.Lerp(-0.78f, -0.04f, Mathf.Clamp(speedNorm * 1.15f, 0f, 1f));
         for (int i = 0; i < _streamerSegments.Length; i++)
         {
@@ -120,6 +260,75 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         }
     }
 
+    private void UpdateDigitizePool(float dt)
+    {
+        int stillActive = 0;
+        Transform3D hiddenXform = new(Basis.FromScale(new Vector3(0.0001f, 0.0001f, 0.0001f)), new Vector3(0f, -9999f, 0f));
+
+        for (int s = 0; s < MaxDigitizeBursts; s++)
+        {
+            ref var slot = ref _digitizePool[s];
+            int sparkBase = s * SparksPerBurst;
+
+            if (!slot.Active)
+                continue;
+
+            slot.Age += dt;
+            float t = slot.Age / Mathf.Max(slot.Duration, 0.05f);
+            if (t >= 1.0f)
+            {
+                slot.Active = false;
+                slot.WireCube.Visible = false;
+                slot.RippleRing.Visible = false;
+                for (int i = 0; i < SparksPerBurst; i++)
+                {
+                    _sparkMultiMesh.SetInstanceTransform(sparkBase + i, hiddenXform);
+                }
+                continue;
+            }
+
+            stillActive++;
+
+            // Holographic wireframe cube flashes bright, rises slightly, expands & collapses cleanly
+            float inv = 1.0f - t;
+            float easeOut = 1.0f - inv * inv * inv;
+            float wireScale = slot.BaseScale * (0.68f + easeOut * 0.95f) * Mathf.Clamp(inv * 1.35f, 0.04f, 1.0f);
+            slot.WireCube.Position = slot.Origin + new Vector3(0f, easeOut * 0.85f * slot.BaseScale, 0f);
+            slot.WireCube.Rotation = new Vector3(t * 0.8f, slot.InitialYaw + slot.SpinSpeed * slot.Age, t * 0.5f);
+            slot.WireCube.Scale = Vector3.One * Mathf.Max(0.02f, wireScale);
+
+            // Flat holographic ripple square ring expands outward on Y = 0.035m
+            float ringScale = slot.BaseScale * (0.55f + easeOut * 2.25f);
+            slot.RippleRing.Scale = new Vector3(ringScale, 1.0f, ringScale);
+            slot.RippleRing.Visible = t < 0.82f;
+
+            // Update 10 rising holographic cyan data sparks with slight digital step jitter
+            for (int i = 0; i < SparksPerBurst; i++)
+            {
+                ref readonly var sp = ref _sparkMotions[sparkBase + i];
+                float age = slot.Age;
+                float drag = 1.0f - Mathf.Exp(-2.2f * age);
+                Vector3 pos = slot.Origin + sp.Offset
+                    + new Vector3(sp.Velocity.X * drag * 0.55f, sp.Velocity.Y * age - 0.8f * age * age, sp.Velocity.Z * drag * 0.55f);
+
+                // Subtle quantized holographic flicker
+                float flicker = 0.55f + 0.45f * Mathf.Sin(age * 28.0f + sp.Phase);
+                float sz = sp.Size * inv * (0.6f + 0.6f * flicker);
+                if (sz < 0.005f)
+                {
+                    _sparkMultiMesh.SetInstanceTransform(sparkBase + i, hiddenXform);
+                }
+                else
+                {
+                    Basis b = Basis.FromEuler(new Vector3(age * 3.0f, sp.Phase + age * 4.5f, 0f)).Scaled(new Vector3(sz, sz * 1.85f, sz));
+                    _sparkMultiMesh.SetInstanceTransform(sparkBase + i, new Transform3D(b, pos));
+                }
+            }
+        }
+
+        _activeDigitizeCount = stillActive;
+    }
+
     private static int SanitizeSize(int sizeMeters)
     {
         if (sizeMeters <= 0) return 64;
@@ -128,6 +337,7 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
 
     private void BuildBaseplateHierarchy()
     {
+        // Solid Jolt collider strictly covering the concrete core [-halfCore, +halfCore] at exact Y = 0.0
         _body = new StaticBody3D
         {
             Name = "BaseplateBody",
@@ -150,12 +360,36 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         };
         _body.AddChild(_collisionShape);
 
-        _slabMeshInstance = new MeshInstance3D
+        // Layer A: Opaque alpha-scissored 2K cast concrete core + glowing cyan tile dissolve frontier at Y = 0.0
+        _concreteCorePlane = new PlaneMesh
         {
-            Name = "BaseplateMesh",
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.On
+            SubdivideWidth = 1,
+            SubdivideDepth = 1
         };
-        _body.AddChild(_slabMeshInstance);
+        _concreteCoreMesh = new MeshInstance3D
+        {
+            Name = "ConcreteCoreMesh",
+            Mesh = _concreteCorePlane,
+            Position = Vector3.Zero,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+        };
+        _body.AddChild(_concreteCoreMesh);
+
+        // Layer B: Continuous 520m x 520m translucent glowing cyan holographic coordinate field at Y = -0.008m
+        var holoPlane = new PlaneMesh
+        {
+            Size = new Vector2(InfiniteFieldSpanMeters, InfiniteFieldSpanMeters),
+            SubdivideWidth = 1,
+            SubdivideDepth = 1
+        };
+        _infiniteHoloMesh = new MeshInstance3D
+        {
+            Name = "InfiniteHologramField",
+            Mesh = holoPlane,
+            Position = new Vector3(0f, -0.008f, 0f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+        };
+        AddChild(_infiniteHoloMesh);
     }
 
     private void ApplyPlateGeometry(int sizeMeters)
@@ -165,111 +399,187 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         _boxShape.Size = new Vector3(sizeMeters, SlabThickness, sizeMeters);
         _collisionShape.Position = new Vector3(0f, -SlabThickness * 0.5f, 0f);
 
-        _slabMeshInstance.Mesh = BuildChamferedPlinthMesh(half);
-        _slabMeshInstance.MaterialOverride = PbrMaterialFactory.GetBaseplateMaterial(half);
+        float concreteSpan = (half + DissolveMarginMeters) * 2.0f;
+        _concreteCorePlane.Size = new Vector2(concreteSpan, concreteSpan);
+        _concreteCoreMesh.MaterialOverride = PbrMaterialFactory.GetBaseplateMaterial(half);
+        _infiniteHoloMesh.MaterialOverride = PbrMaterialFactory.GetHologramFieldMaterial(half);
 
-        // Anchor physical Wind Vane cleanly onto the visible SW slab corner inside the default
-        // isometric viewport (clear of all 4 showcase buildings and the right-side F1 drawer)
+        // Anchor physical Wind Vane firmly on the solid concrete SW corner (inside the dissolve frontier)
         if (_windVaneRoot != null)
         {
-            float inset = Mathf.Clamp(half * 0.225f, 2.2f, VaneMaxCornerInset);
+            float inset = Mathf.Clamp(half * 0.25f, 5.2f, VaneMaxCornerInset);
             _windVaneRoot.Position = new Vector3(-half + inset, 0f, half - inset);
         }
     }
 
-    /// <summary>
-    /// Builds a thick chamfered architectural plinth mesh with:
-    /// - Flat studio top deck at exact Y = 0.0
-    /// - Crisp 45-degree 0.14m perimeter bevel
-    /// - Vertical monolith slab skirt down to Y = -1.78m
-    /// - Stepped shadow-reveal inset plinth base down to Y = -2.0m
-    /// </summary>
-    private static ArrayMesh BuildChamferedPlinthMesh(float half)
+    private void BuildDigitizeVfxPool()
     {
-        var st = new SurfaceTool();
-        st.Begin(Mesh.PrimitiveType.Triangles);
-
-        float topInset = Mathf.Max(1.0f, half - TopChamfer);
-        float bottomInset = Mathf.Max(0.5f, half - BottomInsetDepth);
-        float yTop = 0.0f;
-        float yBevel = -TopChamfer;
-        float ySkirtBot = -(SlabThickness - BottomInsetHeight);
-        float yBot = -SlabThickness;
-
-        // Corner rings in CW order when viewed from +Y (top)
-        Vector3[] rTop = Ring(topInset, yTop);
-        Vector3[] rBevel = Ring(half, yBevel);
-        Vector3[] rSkirtBot = Ring(half, ySkirtBot);
-        Vector3[] rInsetTop = Ring(bottomInset, ySkirtBot);
-        Vector3[] rBot = Ring(bottomInset, yBot);
-
-        // 1. Top flat studio deck (normal +Y)
-        AddQuad(st, rTop[0], rTop[1], rTop[2], rTop[3], Vector3.Up);
-
-        // 2. Perimeter 45-degree chamfer bevels, vertical slab skirts, shadow-gap ledge, and base plinth
-        for (int i = 0; i < 4; i++)
+        _digitizeRoot = new Node3D
         {
-            int next = (i + 1) & 3;
+            Name = "HologramDigitizeVfx",
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
+        };
+        AddChild(_digitizeRoot);
 
-            // Top chamfer bevel (outward 45-degree normal)
-            AddQuadAutoNormal(st, rTop[i], rBevel[i], rBevel[next], rTop[next]);
+        Color cyan = Color.FromHtml("#28E0FF");
+        _wireframeMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+            AlbedoColor = new Color(0.55f, 0.96f, 1.0f, 0.92f),
+            EmissionEnabled = true,
+            Emission = cyan,
+            EmissionEnergyMultiplier = 2.8f,
+            NoDepthTest = false
+        };
 
-            // Vertical outer monolith wall
-            AddQuadAutoNormal(st, rBevel[i], rSkirtBot[i], rSkirtBot[next], rBevel[next]);
+        _rippleMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+            AlbedoColor = new Color(0.35f, 0.92f, 1.0f, 0.85f),
+            EmissionEnabled = true,
+            Emission = cyan,
+            EmissionEnergyMultiplier = 2.5f
+        };
 
-            // Horizontal shadow-reveal underside step (normal -Y)
-            AddQuad(st, rSkirtBot[i], rInsetTop[i], rInsetTop[next], rSkirtBot[next], Vector3.Down);
+        _sparkMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+            AlbedoColor = new Color(0.75f, 0.98f, 1.0f, 0.96f),
+            EmissionEnabled = true,
+            Emission = cyan,
+            EmissionEnergyMultiplier = 3.2f
+        };
 
-            // Lower recessed plinth skirt
-            AddQuadAutoNormal(st, rInsetTop[i], rBot[i], rBot[next], rInsetTop[next]);
+        ArrayMesh wireCubeMesh = BuildWireframeCubeMesh();
+        ArrayMesh rippleMesh = BuildHologramSquareRingMesh();
+
+        for (int i = 0; i < MaxDigitizeBursts; i++)
+        {
+            var wire = new MeshInstance3D
+            {
+                Name = $"DigitizeWire_{i}",
+                Mesh = wireCubeMesh,
+                MaterialOverride = _wireframeMat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+                Visible = false
+            };
+            _digitizeRoot.AddChild(wire);
+
+            var ring = new MeshInstance3D
+            {
+                Name = $"DigitizeRing_{i}",
+                Mesh = rippleMesh,
+                MaterialOverride = _rippleMat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+                Visible = false
+            };
+            _digitizeRoot.AddChild(ring);
+
+            _digitizePool[i] = new DigitizeBurstSlot
+            {
+                Active = false,
+                WireCube = wire,
+                RippleRing = ring
+            };
         }
 
-        // 3. Bottom soffit cap (normal -Y)
-        AddQuad(st, rBot[3], rBot[2], rBot[1], rBot[0], Vector3.Down);
+        // Single-draw-call pooled MultiMesh for all 480 rising cyan holographic data-spark voxels
+        _sparkMultiMesh = new MultiMesh
+        {
+            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+            InstanceCount = TotalSparkInstances,
+            Mesh = new BoxMesh { Size = Vector3.One }
+        };
 
+        Transform3D hiddenXform = new(Basis.FromScale(new Vector3(0.0001f, 0.0001f, 0.0001f)), new Vector3(0f, -9999f, 0f));
+        for (int i = 0; i < TotalSparkInstances; i++)
+        {
+            _sparkMultiMesh.SetInstanceTransform(i, hiddenXform);
+        }
+
+        _sparkMultiMeshNode = new MultiMeshInstance3D
+        {
+            Name = "DigitizeSparkPool",
+            Multimesh = _sparkMultiMesh,
+            MaterialOverride = _sparkMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
+        };
+        _digitizeRoot.AddChild(_sparkMultiMeshNode);
+    }
+
+    private static ArrayMesh BuildWireframeCubeMesh()
+    {
+        var st = new SurfaceTool();
+        st.Begin(Mesh.PrimitiveType.Lines);
+
+        float h = 0.5f;
+        Vector3[] v =
+        [
+            new(-h, -h, -h), new( h, -h, -h), new( h, -h,  h), new(-h, -h,  h),
+            new(-h,  h, -h), new( h,  h, -h), new( h,  h,  h), new(-h,  h,  h),
+        ];
+
+        int[] edges =
+        [
+            0,1, 1,2, 2,3, 3,0,
+            4,5, 5,6, 6,7, 7,4,
+            0,4, 1,5, 2,6, 3,7,
+            // Internal holographic cross-diagonals
+            0,6, 1,7, 2,4, 3,5
+        ];
+
+        for (int i = 0; i < edges.Length; i++)
+        {
+            st.AddVertex(v[edges[i]]);
+        }
         return st.Commit();
     }
 
-    private static Vector3[] Ring(float h, float y) =>
-    [
-        new(-h, y, -h), // 0: NW
-        new( h, y, -h), // 1: NE
-        new( h, y,  h), // 2: SE
-        new(-h, y,  h), // 3: SW
-    ];
-
-    private static void AddQuad(SurfaceTool st, Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 normal)
+    private static ArrayMesh BuildHologramSquareRingMesh()
     {
-        st.SetNormal(normal);
-        st.SetUV(new Vector2(a.X, a.Z));
-        st.AddVertex(a);
+        var st = new SurfaceTool();
+        st.Begin(Mesh.PrimitiveType.Lines);
 
-        st.SetNormal(normal);
-        st.SetUV(new Vector2(b.X, b.Z));
-        st.AddVertex(b);
+        float outer = 0.65f;
+        float inner = 0.42f;
+        Vector3[] o =
+        [
+            new(-outer, 0f, -outer), new(outer, 0f, -outer),
+            new(outer, 0f, outer), new(-outer, 0f, outer)
+        ];
+        Vector3[] n =
+        [
+            new(-inner, 0f, -inner), new(inner, 0f, -inner),
+            new(inner, 0f, inner), new(-inner, 0f, inner)
+        ];
 
-        st.SetNormal(normal);
-        st.SetUV(new Vector2(c.X, c.Z));
-        st.AddVertex(c);
-
-        st.SetNormal(normal);
-        st.SetUV(new Vector2(a.X, a.Z));
-        st.AddVertex(a);
-
-        st.SetNormal(normal);
-        st.SetUV(new Vector2(c.X, c.Z));
-        st.AddVertex(c);
-
-        st.SetNormal(normal);
-        st.SetUV(new Vector2(d.X, d.Z));
-        st.AddVertex(d);
+        for (int i = 0; i < 4; i++)
+        {
+            int next = (i + 1) & 3;
+            st.AddVertex(o[i]); st.AddVertex(o[next]);
+            st.AddVertex(n[i]); st.AddVertex(n[next]);
+            st.AddVertex(o[i]); st.AddVertex(n[i]);
+        }
+        return st.Commit();
     }
 
-    private static void AddQuadAutoNormal(SurfaceTool st, Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+    private float NextRand01()
     {
-        // Godot front-face winding is CW; outward normal is (c - a) x (b - a)
-        Vector3 n = (c - a).Cross(b - a).Normalized();
-        AddQuad(st, a, b, c, d, n);
+        uint x = _rngState;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        _rngState = x;
+        return (x & 0x00FFFFFFu) / 16777216.0f;
     }
 
     private void BuildWindVaneHierarchy()
@@ -282,7 +592,6 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         };
         AddChild(_windVaneRoot);
 
-        // Materials: brushed architectural steel + anodized dark slate collar + crisp vermilion indicator
         var steelMat = new StandardMaterial3D
         {
             AlbedoColor = Color.FromHtml("#687482"),
@@ -309,7 +618,6 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
             CullMode = BaseMaterial3D.CullModeEnum.Disabled
         };
 
-        // 1. Recessed circular architectural compass pad + stepped mounting flange at Y = 0.0
         var compassPad = new MeshInstance3D
         {
             Name = "CompassPlinthPad",
@@ -340,7 +648,6 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         };
         _windVaneRoot.AddChild(baseFlange);
 
-        // Crisp cardinal N/E/S/W compass ticks on plinth pad
         for (int i = 0; i < 4; i++)
         {
             float ang = i * Mathf.Pi * 0.5f;
@@ -355,7 +662,6 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
             _windVaneRoot.AddChild(pip);
         }
 
-        // 2. Tapered brushed-steel spire mast (3.6m tall)
         var mast = new MeshInstance3D
         {
             Name = "SpireMast",
@@ -371,7 +677,6 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         };
         _windVaneRoot.AddChild(mast);
 
-        // Top finial sphere
         var finial = new MeshInstance3D
         {
             Name = "ApexFinial",
@@ -381,7 +686,6 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         };
         _windVaneRoot.AddChild(finial);
 
-        // 3. Rotating aerodynamic wind arrow & articulated trailing streamer at Y = 3.22m
         _vanePivot = new Node3D
         {
             Name = "VanePivot",
@@ -389,7 +693,6 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         };
         _windVaneRoot.AddChild(_vanePivot);
 
-        // Hub collar
         var hub = new MeshInstance3D
         {
             Name = "PivotHub",
@@ -398,7 +701,6 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         };
         _vanePivot.AddChild(hub);
 
-        // Horizontal cross-rod along local Z (pointing downwind toward +Z)
         var shaft = new MeshInstance3D
         {
             Name = "VaneShaft",
@@ -409,7 +711,6 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         };
         _vanePivot.AddChild(shaft);
 
-        // Sharp vermilion downwind nose cone at +Z
         var arrowHead = new MeshInstance3D
         {
             Name = "ArrowCone",
@@ -426,7 +727,6 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         };
         _vanePivot.AddChild(arrowHead);
 
-        // Sleek brushed-steel vertical stabilizer tail fin at -Z
         var tailFin = new MeshInstance3D
         {
             Name = "TailFin",
@@ -436,7 +736,6 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         };
         _vanePivot.AddChild(tailFin);
 
-        // Counterweight ring at tail tip
         var counterWeight = new MeshInstance3D
         {
             Name = "CounterWeight",
@@ -446,7 +745,6 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         };
         _vanePivot.AddChild(counterWeight);
 
-        // 4. Articulated 3-segment architectural wind streamer trailing along +Z from behind the hub
         Node3D parent = _vanePivot;
         float[] segLengths = [0.46f, 0.44f, 0.40f];
         float[] segHeights = [0.14f, 0.11f, 0.075f];
@@ -477,7 +775,6 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
 
     private static ArrayMesh BuildTailFinMesh()
     {
-        // Sleek swept architectural vertical vane fin (thin double-sided trapezoid)
         var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Triangles);
 
@@ -488,15 +785,29 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         Vector3 p3 = new(0f, -0.16f, -0.20f);
 
         Vector3 offset = new(halfT, 0f, 0f);
-        // Right side (+X) and Left side (-X)
         AddQuad(st, p0 + offset, p1 + offset, p2 + offset, p3 + offset, Vector3.Right);
         AddQuad(st, p3 - offset, p2 - offset, p1 - offset, p0 - offset, Vector3.Left);
-        // Perimeter watertight caps (all outward CW normals)
-        AddQuadAutoNormal(st, p0 + offset, p0 - offset, p1 - offset, p1 + offset); // Front
-        AddQuadAutoNormal(st, p1 + offset, p1 - offset, p2 - offset, p2 + offset); // Top
-        AddQuadAutoNormal(st, p2 + offset, p2 - offset, p3 - offset, p3 + offset); // Rear
-        AddQuadAutoNormal(st, p3 + offset, p3 - offset, p0 - offset, p0 + offset); // Bottom
+        AddQuadAutoNormal(st, p0 + offset, p0 - offset, p1 - offset, p1 + offset);
+        AddQuadAutoNormal(st, p1 + offset, p1 - offset, p2 - offset, p2 + offset);
+        AddQuadAutoNormal(st, p2 + offset, p2 - offset, p3 - offset, p3 + offset);
+        AddQuadAutoNormal(st, p3 + offset, p3 - offset, p0 - offset, p0 + offset);
 
         return st.Commit();
+    }
+
+    private static void AddQuad(SurfaceTool st, Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 normal)
+    {
+        st.SetNormal(normal); st.SetUV(new Vector2(a.X, a.Z)); st.AddVertex(a);
+        st.SetNormal(normal); st.SetUV(new Vector2(b.X, b.Z)); st.AddVertex(b);
+        st.SetNormal(normal); st.SetUV(new Vector2(c.X, c.Z)); st.AddVertex(c);
+        st.SetNormal(normal); st.SetUV(new Vector2(a.X, a.Z)); st.AddVertex(a);
+        st.SetNormal(normal); st.SetUV(new Vector2(c.X, c.Z)); st.AddVertex(c);
+        st.SetNormal(normal); st.SetUV(new Vector2(d.X, d.Z)); st.AddVertex(d);
+    }
+
+    private static void AddQuadAutoNormal(SurfaceTool st, Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+    {
+        Vector3 n = (c - a).Cross(b - a).Normalized();
+        AddQuad(st, a, b, c, d, n);
     }
 }

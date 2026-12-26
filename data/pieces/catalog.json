@@ -5,7 +5,7 @@
     "size_meters": [
       2,
       2,
-      0.35
+      0.36
     ],
     "grid_footprint": [
       1,
@@ -37,7 +37,7 @@
     "size_meters": [
       2,
       2,
-      0.35
+      0.36
     ],
     "grid_footprint": [
       1,
@@ -67,9 +67,9 @@
     "id": "pillar",
     "display_name": "Pillar",
     "size_meters": [
-      0.55,
+      0.62,
       2,
-      0.55
+      0.62
     ],
     "grid_footprint": [
       1,
@@ -99,9 +99,9 @@
     "id": "floor_slab",
     "display_name": "Floor Slab",
     "size_meters": [
-      2,
-      0.32,
-      2
+      2.04,
+      0.36,
+      2.04
     ],
     "grid_footprint": [
       1,
@@ -132,8 +132,8 @@
     "display_name": "Beam / Girder",
     "size_meters": [
       2,
-      0.42,
-      0.42
+      0.44,
+      0.44
     ],
     "grid_footprint": [
       1,
@@ -163,9 +163,9 @@
     "id": "sloped_roof",
     "display_name": "Sloped Roof",
     "size_meters": [
-      2,
-      2,
-      2
+      2.04,
+      2.04,
+      2.04
     ],
     "grid_footprint": [
       1,

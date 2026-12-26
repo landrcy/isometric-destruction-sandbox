@@ -25,7 +25,7 @@ public partial class LiveBuildController : Node3D, IBuildController
     private const uint BuildSurfaceMask = BaseplateLayerBit | StaticStructureLayerBit;
 
     private const string GhostShaderPath = "res://assets/shaders/ghost_preview.gdshader";
-    private const float RayLengthMeters = 600.0f;
+    private const float RayLengthMeters = 900.0f;
     private const float GroundGuideY = 0.035f;
 
     private static readonly string[] MaterialHotkeys = ["wood", "brick", "concrete", "steel", "glass"];

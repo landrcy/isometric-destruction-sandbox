@@ -371,103 +371,200 @@ public static class PropPhysicsUtil
 }
 
 /// <summary>
-/// Short-lived Houdini-style volumetric blast core + expanding shockwave ring that auto-frees cleanly.
+/// Ultra-brief cinema-grade detonation flash: a blinding 0.14s incandescent core flash
+/// paired with a razor-thin luminous white-gold-cyan additive air-pressure shockwave rim
+/// that expands rapidly and fades completely within 0.28s (zero lingering opaque rings).
 /// </summary>
 public partial class BlastFlashVfx : Node3D
 {
+    private const float TotalDurationSec = 0.28f;
+    private const float CoreFlashDurationSec = 0.14f;
+    private const float OuterRimDurationSec = 0.22f;
+    private const float FlashLightDurationSec = 0.18f;
+
     private MeshInstance3D? _coreMesh;
     private MeshInstance3D? _ringMesh;
+    private MeshInstance3D? _outerRimMesh;
     private OmniLight3D? _flashLight;
     private StandardMaterial3D? _coreMat;
     private StandardMaterial3D? _ringMat;
+    private StandardMaterial3D? _outerRimMat;
+    private Color _coreFlashColor;
     private float _elapsed;
-    private float _duration = 0.34f;
-    private float _maxRadius = 4.0f;
+    private float _coreMaxRadius = 2.2f;
+    private float _ringMaxRadius = 6.5f;
+    private float _lightPeakEnergy = 8.0f;
+
+    private static readonly Color RimHotColor  = new(1.0f, 0.95f, 0.82f);
+    private static readonly Color RimCoolColor = new(0.72f, 0.95f, 1.0f);
 
     public void Initialize(Vector3 worldPos, float radius, Color coreColor)
     {
-        GlobalPosition = worldPos;
-        _maxRadius = Math.Clamp(radius * 0.72f, 1.4f, 8.5f);
-        _duration = Math.Clamp(0.24f + radius * 0.025f, 0.26f, 0.55f);
+        PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off;
+        GlobalPosition = new Vector3(worldPos.X, MathF.Max(worldPos.Y, 0.14f), worldPos.Z);
 
+        _coreMaxRadius = Math.Clamp(radius * 0.42f, 0.85f, 3.0f);
+        _ringMaxRadius = Math.Clamp(radius * 0.95f, 2.2f, 8.2f);
+        _coreFlashColor = coreColor.Lerp(new Color(1.0f, 0.98f, 0.90f), 0.72f);
+
+        // 1. Brief 0.14s blinding incandescent core flash sphere (additive, zero muddy alpha)
         _coreMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            AlbedoColor = new Color(coreColor.R, coreColor.G, coreColor.B, 0.92f),
+            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+            DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled,
+            AlbedoColor = new Color(_coreFlashColor.R, _coreFlashColor.G, _coreFlashColor.B, 0.95f),
             EmissionEnabled = true,
-            Emission = coreColor,
-            EmissionEnergyMultiplier = 4.5f,
+            Emission = _coreFlashColor,
+            EmissionEnergyMultiplier = 6.2f,
             CullMode = BaseMaterial3D.CullModeEnum.Disabled
         };
 
         _coreMesh = new MeshInstance3D
         {
-            Mesh = new SphereMesh { Radius = 0.5f, Height = 1.0f, RadialSegments = 16, Rings = 10 },
+            Mesh = new SphereMesh { Radius = 0.5f, Height = 1.0f, RadialSegments = 18, Rings = 10 },
             MaterialOverride = _coreMat,
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            Scale = new Vector3(0.45f, 0.45f, 0.45f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
         };
         AddChild(_coreMesh);
 
+        // 2. Razor-thin luminous white-gold-cyan air-pressure shockwave rim (0.28s max)
         _ringMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            AlbedoColor = new Color(1.0f, 0.82f, 0.52f, 0.75f),
+            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+            DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled,
+            AlbedoColor = new Color(RimHotColor.R, RimHotColor.G, RimHotColor.B, 0.88f),
             EmissionEnabled = true,
-            Emission = new Color(1.0f, 0.75f, 0.42f),
-            EmissionEnergyMultiplier = 2.6f,
+            Emission = RimHotColor,
+            EmissionEnergyMultiplier = 4.2f,
             CullMode = BaseMaterial3D.CullModeEnum.Disabled
         };
 
         _ringMesh = new MeshInstance3D
         {
-            Mesh = new TorusMesh { InnerRadius = 0.78f, OuterRadius = 1.0f, Rings = 24, RingSegments = 8 },
+            Mesh = new TorusMesh { InnerRadius = 0.968f, OuterRadius = 1.0f, Rings = 40, RingSegments = 10 },
             MaterialOverride = _ringMat,
-            Scale = new Vector3(0.4f, 0.25f, 0.4f),
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            Scale = new Vector3(0.45f, 0.055f, 0.45f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
         };
         AddChild(_ringMesh);
 
+        // 3. Delicate hairline leading cyan-white air condensation rim (0.22s max)
+        _outerRimMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+            DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled,
+            AlbedoColor = new Color(RimCoolColor.R, RimCoolColor.G, RimCoolColor.B, 0.45f),
+            EmissionEnabled = true,
+            Emission = RimCoolColor,
+            EmissionEnergyMultiplier = 2.4f,
+            CullMode = BaseMaterial3D.CullModeEnum.Disabled
+        };
+
+        _outerRimMesh = new MeshInstance3D
+        {
+            Mesh = new TorusMesh { InnerRadius = 0.984f, OuterRadius = 1.0f, Rings = 40, RingSegments = 8 },
+            MaterialOverride = _outerRimMat,
+            Scale = new Vector3(0.55f, 0.035f, 0.55f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
+        };
+        AddChild(_outerRimMesh);
+
+        // 4. Short-lived detonation illumination pop
+        _lightPeakEnergy = Math.Clamp(radius * 1.35f, 4.5f, 13.0f);
         _flashLight = new OmniLight3D
         {
-            LightColor = coreColor,
-            LightEnergy = Math.Clamp(radius * 1.4f, 4.0f, 14.0f),
-            OmniRange = Math.Clamp(radius * 2.2f, 6.0f, 22.0f),
-            ShadowEnabled = false
+            LightColor = _coreFlashColor,
+            LightEnergy = _lightPeakEnergy,
+            OmniRange = Math.Clamp(radius * 2.1f, 6.0f, 20.0f),
+            ShadowEnabled = false,
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
         };
         AddChild(_flashLight);
     }
 
     public override void _Process(double delta)
     {
-        _elapsed += (float)delta;
-        float t = MathF.Min(1.0f, _elapsed / _duration);
-        float easeOut = 1.0f - MathF.Pow(1.0f - t, 3.0f);
+        if (SandboxServices.Instance?.TimeRewind?.IsRewinding ?? false)
+        {
+            QueueFree();
+            return;
+        }
 
+        _elapsed += (float)delta;
+        if (_elapsed >= TotalDurationSec)
+        {
+            QueueFree();
+            return;
+        }
+
+        // Core flash sphere: blinding over 0..0.14s, then immediately hidden
         if (_coreMesh != null && _coreMat != null)
         {
-            float s = Mathf.Lerp(0.35f, _maxRadius, easeOut);
-            _coreMesh.Scale = new Vector3(s, s, s);
-            float alpha = MathF.Max(0f, (1.0f - t) * (1.0f - t));
-            _coreMat.AlbedoColor = new Color(_coreMat.Emission.R, _coreMat.Emission.G, _coreMat.Emission.B, alpha * 0.9f);
-            _coreMat.EmissionEnergyMultiplier = 4.5f * (1.0f - t);
+            if (_elapsed >= CoreFlashDurationSec)
+            {
+                _coreMesh.Visible = false;
+            }
+            else
+            {
+                float ct = _elapsed / CoreFlashDurationSec;
+                float cEase = 1.0f - MathF.Pow(1.0f - ct, 3.0f);
+                float cFade = MathF.Pow(1.0f - ct, 2.4f);
+                float s = Mathf.Lerp(0.45f, _coreMaxRadius, cEase);
+                _coreMesh.Scale = new Vector3(s, s, s);
+                _coreMat.AlbedoColor = new Color(_coreFlashColor.R * cFade, _coreFlashColor.G * cFade, _coreFlashColor.B * cFade, cFade * 0.92f);
+                _coreMat.EmissionEnergyMultiplier = 6.2f * cFade;
+            }
         }
 
+        // Primary air-pressure rim: fast quartic expansion, sharp luminous decay to 0 at 0.28s
         if (_ringMesh != null && _ringMat != null)
         {
-            float rs = Mathf.Lerp(0.45f, _maxRadius * 1.65f, easeOut);
-            _ringMesh.Scale = new Vector3(rs, 0.18f, rs);
-            float rAlpha = MathF.Max(0f, 1.0f - t);
-            _ringMat.AlbedoColor = new Color(1.0f, 0.85f, 0.6f, rAlpha * 0.65f);
+            float rt = MathF.Min(1.0f, _elapsed / TotalDurationSec);
+            float rEase = 1.0f - MathF.Pow(1.0f - rt, 4.0f);
+            float rFade = MathF.Pow(1.0f - rt, 2.5f);
+            float rs = Mathf.Lerp(0.50f, _ringMaxRadius, rEase);
+            _ringMesh.Scale = new Vector3(rs, Mathf.Lerp(0.065f, 0.025f, rt), rs);
+
+            Color rimCol = RimHotColor.Lerp(RimCoolColor, MathF.Min(1.0f, rt * 1.25f));
+            _ringMat.AlbedoColor = new Color(rimCol.R * rFade, rimCol.G * rFade, rimCol.B * rFade, rFade * 0.85f);
+            _ringMat.Emission = rimCol;
+            _ringMat.EmissionEnergyMultiplier = 4.2f * rFade;
         }
 
+        // Secondary leading hairline condensation rim: vanishes cleanly by 0.22s
+        if (_outerRimMesh != null && _outerRimMat != null)
+        {
+            if (_elapsed >= OuterRimDurationSec)
+            {
+                _outerRimMesh.Visible = false;
+            }
+            else
+            {
+                float ot = _elapsed / OuterRimDurationSec;
+                float oEase = 1.0f - MathF.Pow(1.0f - ot, 3.5f);
+                float oFade = MathF.Pow(1.0f - ot, 2.2f);
+                float ors = Mathf.Lerp(0.60f, _ringMaxRadius * 1.14f, oEase);
+                _outerRimMesh.Scale = new Vector3(ors, 0.03f, ors);
+                _outerRimMat.AlbedoColor = new Color(RimCoolColor.R * oFade, RimCoolColor.G * oFade, RimCoolColor.B * oFade, oFade * 0.45f);
+                _outerRimMat.EmissionEnergyMultiplier = 2.4f * oFade;
+            }
+        }
+
+        // Illumination pop decays sharply over 0.18s
         if (_flashLight != null)
         {
-            _flashLight.LightEnergy = MathF.Max(0f, (1.0f - t) * (1.0f - t)) * 10.0f;
+            float lt = MathF.Min(1.0f, _elapsed / FlashLightDurationSec);
+            _flashLight.LightEnergy = MathF.Pow(1.0f - lt, 2.5f) * _lightPeakEnergy;
         }
-
-        if (_elapsed >= _duration)
-            QueueFree();
     }
 }
