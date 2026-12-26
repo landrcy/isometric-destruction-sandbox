@@ -403,19 +403,20 @@ public partial class SandboxServices : Node
         Props?.ApplyBlastToProps(blast);
         FluidWater?.ApplyBlastImpulse(blast);
 
-        // Inject real spherical fireball + radial shockwave into the 3D Navier-Stokes pyro grid!
-        float fireballRadius = Mathf.Clamp(blast.Radius * 0.65f, 1.8f, 7.5f);
-        ElementalFire?.InjectExplosionVolume(gOrigin, fireballRadius, 3.6f, 2.4f, Mathf.Clamp(blast.Impulse * 0.045f, 10f, 34f));
-        ElementalFire?.SpawnDustPlume(gOrigin, blast.Radius * 0.95f, 1.25f, new Color(0.72f, 0.68f, 0.62f));
-        ElementalFire?.SpawnGroundScorch(new Vector3(gOrigin.X, 0.02f, gOrigin.Z), blast.Radius * 0.72f);
+        // Inject real spherical fireball + radial shockwave + Hollywood BOOM VFX!
+        float fireballRadius = Mathf.Clamp(blast.Radius * 0.72f, 2.2f, 8.2f);
+        ElementalFire?.InjectExplosionVolume(gOrigin, fireballRadius, 4.6f, 2.8f, Mathf.Clamp(blast.Impulse * 0.055f, 14f, 38f));
+        ElementalFire?.SpawnExplosionBoom(gOrigin, blast.Radius, blast.Impulse);
+        ElementalFire?.SpawnDustPlume(gOrigin, blast.Radius * 1.15f, 1.45f, new Color(0.68f, 0.64f, 0.59f));
+        ElementalFire?.SpawnGroundScorch(new Vector3(gOrigin.X, 0.02f, gOrigin.Z), blast.Radius * 0.85f);
 
         if (blast.FireSplashRadius > 0.25f)
             ElementalFire?.IgniteAt(gOrigin, blast.FireSplashRadius, 1.35f);
 
-        float trauma = Mathf.Clamp(blast.Radius / 12.0f, 0.22f, 0.92f);
+        float trauma = Mathf.Clamp(blast.Radius / 10.5f, 0.28f, 1.0f);
         Camera?.AddTrauma(trauma);
-        if (blast.Radius >= 6.0f)
-            TriggerMicroHitstop(0.042f);
+        if (blast.Radius >= 5.0f)
+            TriggerMicroHitstop(0.055f);
 
         Audio?.PlayBlast(gOrigin, blast.Radius);
     }

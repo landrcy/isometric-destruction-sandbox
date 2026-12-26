@@ -256,7 +256,17 @@
         0
       ],
       "rot_y": 0,
-      "piece": "support_brace",
+      "piece": "truss_span",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        2,
+        1,
+        2
+      ],
+      "rot_y": 0,
+      "piece": "truss_span",
       "mat": "steel"
     },
     {
@@ -271,32 +281,12 @@
     },
     {
       "pos": [
-        2,
-        1,
-        2
-      ],
-      "rot_y": 0,
-      "piece": "support_brace",
-      "mat": "steel"
-    },
-    {
-      "pos": [
         3,
         1,
         0
       ],
       "rot_y": 0,
-      "piece": "support_brace",
-      "mat": "steel"
-    },
-    {
-      "pos": [
-        3,
-        1,
-        1
-      ],
-      "rot_y": 0,
-      "piece": "support_brace",
+      "piece": "truss_span",
       "mat": "steel"
     },
     {
@@ -306,7 +296,17 @@
         2
       ],
       "rot_y": 0,
-      "piece": "support_brace",
+      "piece": "truss_span",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        3,
+        1,
+        1
+      ],
+      "rot_y": 0,
+      "piece": "beam",
       "mat": "steel"
     },
     {
@@ -316,17 +316,7 @@
         0
       ],
       "rot_y": 0,
-      "piece": "support_brace",
-      "mat": "steel"
-    },
-    {
-      "pos": [
-        4,
-        1,
-        1
-      ],
-      "rot_y": 0,
-      "piece": "support_brace",
+      "piece": "truss_span",
       "mat": "steel"
     },
     {
@@ -336,7 +326,17 @@
         2
       ],
       "rot_y": 0,
-      "piece": "support_brace",
+      "piece": "truss_span",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        4,
+        1,
+        1
+      ],
+      "rot_y": 0,
+      "piece": "beam",
       "mat": "steel"
     },
     {
@@ -345,18 +345,8 @@
         1,
         0
       ],
-      "rot_y": 2,
-      "piece": "support_brace",
-      "mat": "steel"
-    },
-    {
-      "pos": [
-        5,
-        1,
-        1
-      ],
-      "rot_y": 2,
-      "piece": "support_brace",
+      "rot_y": 0,
+      "piece": "truss_span",
       "mat": "steel"
     },
     {
@@ -365,8 +355,18 @@
         1,
         2
       ],
-      "rot_y": 2,
-      "piece": "support_brace",
+      "rot_y": 0,
+      "piece": "truss_span",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        5,
+        1,
+        1
+      ],
+      "rot_y": 0,
+      "piece": "beam",
       "mat": "steel"
     },
     {
@@ -375,18 +375,8 @@
         1,
         0
       ],
-      "rot_y": 2,
-      "piece": "support_brace",
-      "mat": "steel"
-    },
-    {
-      "pos": [
-        6,
-        1,
-        1
-      ],
-      "rot_y": 2,
-      "piece": "support_brace",
+      "rot_y": 0,
+      "piece": "truss_span",
       "mat": "steel"
     },
     {
@@ -394,6 +384,16 @@
         6,
         1,
         2
+      ],
+      "rot_y": 0,
+      "piece": "truss_span",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        6,
+        1,
+        1
       ],
       "rot_y": 2,
       "piece": "support_brace",
@@ -406,7 +406,7 @@
         1
       ],
       "rot_y": 0,
-      "piece": "floor_slab",
+      "piece": "road_deck",
       "mat": "concrete"
     },
     {
@@ -417,7 +417,7 @@
       ],
       "rot_y": 0,
       "piece": "beam",
-      "mat": "steel"
+      "mat": "concrete"
     },
     {
       "pos": [
@@ -427,7 +427,7 @@
       ],
       "rot_y": 0,
       "piece": "beam",
-      "mat": "steel"
+      "mat": "concrete"
     },
     {
       "pos": [
@@ -436,7 +436,7 @@
         1
       ],
       "rot_y": 0,
-      "piece": "floor_slab",
+      "piece": "road_deck",
       "mat": "concrete"
     },
     {
@@ -466,7 +466,7 @@
         1
       ],
       "rot_y": 0,
-      "piece": "floor_slab",
+      "piece": "road_deck",
       "mat": "concrete"
     },
     {
@@ -476,7 +476,7 @@
         0
       ],
       "rot_y": 0,
-      "piece": "support_brace",
+      "piece": "truss_span",
       "mat": "steel"
     },
     {
@@ -486,7 +486,7 @@
         2
       ],
       "rot_y": 0,
-      "piece": "support_brace",
+      "piece": "truss_span",
       "mat": "steel"
     },
     {
@@ -496,7 +496,7 @@
         1
       ],
       "rot_y": 0,
-      "piece": "floor_slab",
+      "piece": "road_deck",
       "mat": "concrete"
     },
     {
@@ -506,7 +506,7 @@
         0
       ],
       "rot_y": 0,
-      "piece": "support_brace",
+      "piece": "truss_span",
       "mat": "steel"
     },
     {
@@ -516,7 +516,7 @@
         2
       ],
       "rot_y": 0,
-      "piece": "support_brace",
+      "piece": "truss_span",
       "mat": "steel"
     },
     {
@@ -526,7 +526,7 @@
         1
       ],
       "rot_y": 0,
-      "piece": "floor_slab",
+      "piece": "road_deck",
       "mat": "concrete"
     },
     {
@@ -536,7 +536,7 @@
         0
       ],
       "rot_y": 0,
-      "piece": "support_brace",
+      "piece": "truss_span",
       "mat": "steel"
     },
     {
@@ -546,7 +546,7 @@
         2
       ],
       "rot_y": 0,
-      "piece": "support_brace",
+      "piece": "truss_span",
       "mat": "steel"
     },
     {
@@ -556,7 +556,7 @@
         1
       ],
       "rot_y": 0,
-      "piece": "floor_slab",
+      "piece": "road_deck",
       "mat": "concrete"
     },
     {
@@ -565,8 +565,8 @@
         2,
         0
       ],
-      "rot_y": 2,
-      "piece": "support_brace",
+      "rot_y": 0,
+      "piece": "truss_span",
       "mat": "steel"
     },
     {
@@ -575,8 +575,8 @@
         2,
         2
       ],
-      "rot_y": 2,
-      "piece": "support_brace",
+      "rot_y": 0,
+      "piece": "truss_span",
       "mat": "steel"
     },
     {
@@ -586,7 +586,7 @@
         1
       ],
       "rot_y": 0,
-      "piece": "floor_slab",
+      "piece": "road_deck",
       "mat": "concrete"
     },
     {
@@ -595,8 +595,8 @@
         2,
         0
       ],
-      "rot_y": 2,
-      "piece": "support_brace",
+      "rot_y": 0,
+      "piece": "truss_span",
       "mat": "steel"
     },
     {
@@ -605,8 +605,8 @@
         2,
         2
       ],
-      "rot_y": 2,
-      "piece": "support_brace",
+      "rot_y": 0,
+      "piece": "truss_span",
       "mat": "steel"
     },
     {
@@ -616,7 +616,7 @@
         1
       ],
       "rot_y": 0,
-      "piece": "floor_slab",
+      "piece": "road_deck",
       "mat": "concrete"
     },
     {
@@ -646,7 +646,7 @@
         1
       ],
       "rot_y": 0,
-      "piece": "floor_slab",
+      "piece": "road_deck",
       "mat": "concrete"
     },
     {
@@ -657,7 +657,7 @@
       ],
       "rot_y": 0,
       "piece": "beam",
-      "mat": "steel"
+      "mat": "concrete"
     },
     {
       "pos": [
@@ -667,7 +667,7 @@
       ],
       "rot_y": 0,
       "piece": "beam",
-      "mat": "steel"
+      "mat": "concrete"
     },
     {
       "pos": [

@@ -48,11 +48,11 @@ public sealed class SandboxDataCatalog
             CharRate = 0.065f,
             SootSusceptibility = 0.95f,
             FractureStyle = FractureArchetype.Splinter,
-            AlbedoHex = "#B78A5B",
-            Roughness = 0.78f,
+            AlbedoHex = "#8C6D50",
+            Roughness = 0.80f,
             Metallic = 0.0f,
             Transmission = 0.0f,
-            NormalStrength = 0.65f,
+            NormalStrength = 0.72f,
             AudioBankId = "wood"
         };
 
@@ -73,11 +73,11 @@ public sealed class SandboxDataCatalog
             CharRate = 0.0f,
             SootSusceptibility = 0.75f,
             FractureStyle = FractureArchetype.Masonry,
-            AlbedoHex = "#A95541",
-            Roughness = 0.88f,
+            AlbedoHex = "#86473B",
+            Roughness = 0.90f,
             Metallic = 0.0f,
             Transmission = 0.0f,
-            NormalStrength = 0.85f,
+            NormalStrength = 0.92f,
             AudioBankId = "brick"
         };
 
@@ -98,11 +98,11 @@ public sealed class SandboxDataCatalog
             CharRate = 0.0f,
             SootSusceptibility = 0.68f,
             FractureStyle = FractureArchetype.Slab,
-            AlbedoHex = "#9EA4AA",
-            Roughness = 0.84f,
-            Metallic = 0.03f,
+            AlbedoHex = "#95989C",
+            Roughness = 0.86f,
+            Metallic = 0.02f,
             Transmission = 0.0f,
-            NormalStrength = 0.72f,
+            NormalStrength = 0.82f,
             AudioBankId = "concrete"
         };
 
@@ -123,11 +123,11 @@ public sealed class SandboxDataCatalog
             CharRate = 0.0f,
             SootSusceptibility = 0.40f,
             FractureStyle = FractureArchetype.MetalBend,
-            AlbedoHex = "#48525E",
-            Roughness = 0.34f,
+            AlbedoHex = "#343B44",
+            Roughness = 0.36f,
             Metallic = 0.86f,
             Transmission = 0.0f,
-            NormalStrength = 0.40f,
+            NormalStrength = 0.45f,
             AudioBankId = "steel"
         };
 
@@ -148,86 +148,131 @@ public sealed class SandboxDataCatalog
             CharRate = 0.0f,
             SootSusceptibility = 0.30f,
             FractureStyle = FractureArchetype.GlassShatter,
-            AlbedoHex = "#BFE5EE",
-            Roughness = 0.08f,
-            Metallic = 0.05f,
-            Transmission = 0.76f,
+            AlbedoHex = "#98C6D6",
+            Roughness = 0.06f,
+            Metallic = 0.08f,
+            Transmission = 0.78f,
             NormalStrength = 0.1f,
             AudioBankId = "glass"
         };
 
-        // 8 Architectural 2m Pieces
+        // 13 Architectural 2m Pieces (8 core + 5 cinema architectural hero pieces)
         cat.Pieces["wall"] = new PieceSpec
         {
             Id = "wall", DisplayName = "Wall",
-            SizeMeters = [2.0f, 2.0f, 0.35f], MassScale = 1.0f,
+            SizeMeters = [2.0f, 2.0f, 0.28f], MassScale = 1.0f,
             IsVerticalSupport = true, IsHorizontalBeam = false,
-            BevelWidth = 0.022f, FractureChunkCount = 9,
+            BevelWidth = 0.016f, FractureChunkCount = 10,
             IntactMeshPath = "res://assets/meshes/intact/wall.glb",
             FractureVariantPaths = ["res://assets/meshes/fractured/wall_frac_a.glb", "res://assets/meshes/fractured/wall_frac_b.glb"]
         };
         cat.Pieces["window_wall"] = new PieceSpec
         {
             Id = "window_wall", DisplayName = "Window Wall",
-            SizeMeters = [2.0f, 2.0f, 0.35f], HasGlassPane = true, MassScale = 0.78f,
+            SizeMeters = [2.0f, 2.0f, 0.28f], HasGlassPane = true, MassScale = 0.78f,
             IsVerticalSupport = true, IsHorizontalBeam = false,
-            BevelWidth = 0.022f, FractureChunkCount = 8,
+            BevelWidth = 0.016f, FractureChunkCount = 9,
             IntactMeshPath = "res://assets/meshes/intact/window_wall.glb",
             FractureVariantPaths = ["res://assets/meshes/fractured/window_wall_frac_a.glb", "res://assets/meshes/fractured/window_wall_frac_b.glb"]
+        };
+        cat.Pieces["curtain_wall"] = new PieceSpec
+        {
+            Id = "curtain_wall", DisplayName = "Curtain Wall",
+            SizeMeters = [2.0f, 2.0f, 0.22f], HasGlassPane = true, MassScale = 0.62f,
+            IsVerticalSupport = true, IsHorizontalBeam = false,
+            BevelWidth = 0.012f, FractureChunkCount = 8,
+            IntactMeshPath = "res://assets/meshes/intact/curtain_wall.glb",
+            FractureVariantPaths = ["res://assets/meshes/fractured/curtain_wall_frac_a.glb", "res://assets/meshes/fractured/curtain_wall_frac_b.glb"]
+        };
+        cat.Pieces["door_wall"] = new PieceSpec
+        {
+            Id = "door_wall", DisplayName = "Door / Bay Wall",
+            SizeMeters = [2.0f, 2.0f, 0.28f], HasGlassPane = false, MassScale = 0.80f,
+            IsVerticalSupport = true, IsHorizontalBeam = false,
+            BevelWidth = 0.016f, FractureChunkCount = 9,
+            IntactMeshPath = "res://assets/meshes/intact/door_wall.glb",
+            FractureVariantPaths = ["res://assets/meshes/fractured/door_wall_frac_a.glb", "res://assets/meshes/fractured/door_wall_frac_b.glb"]
         };
         cat.Pieces["pillar"] = new PieceSpec
         {
             Id = "pillar", DisplayName = "Pillar",
-            SizeMeters = [0.55f, 2.0f, 0.55f], MassScale = 0.65f, SupportBonus = 0.25f,
+            SizeMeters = [0.38f, 2.0f, 0.38f], MassScale = 0.62f, SupportBonus = 0.28f,
             IsVerticalSupport = true, IsHorizontalBeam = false,
-            BevelWidth = 0.02f, FractureChunkCount = 6, GrainStretch = [0.6f, 2.2f, 0.6f],
+            BevelWidth = 0.014f, FractureChunkCount = 7, GrainStretch = [0.6f, 2.3f, 0.6f],
             IntactMeshPath = "res://assets/meshes/intact/pillar.glb",
             FractureVariantPaths = ["res://assets/meshes/fractured/pillar_frac_a.glb", "res://assets/meshes/fractured/pillar_frac_b.glb"]
         };
         cat.Pieces["floor_slab"] = new PieceSpec
         {
             Id = "floor_slab", DisplayName = "Floor Slab",
-            SizeMeters = [2.0f, 0.32f, 2.0f], MassScale = 1.15f,
+            SizeMeters = [2.02f, 0.26f, 2.02f], MassScale = 1.10f,
             IsVerticalSupport = false, IsHorizontalBeam = true,
-            BevelWidth = 0.02f, FractureChunkCount = 10,
+            BevelWidth = 0.014f, FractureChunkCount = 11,
             IntactMeshPath = "res://assets/meshes/intact/floor_slab.glb",
             FractureVariantPaths = ["res://assets/meshes/fractured/floor_slab_frac_a.glb", "res://assets/meshes/fractured/floor_slab_frac_b.glb"]
+        };
+        cat.Pieces["road_deck"] = new PieceSpec
+        {
+            Id = "road_deck", DisplayName = "Road Deck",
+            SizeMeters = [2.02f, 0.34f, 2.04f], MassScale = 1.15f, SpanBonus = 1,
+            IsVerticalSupport = false, IsHorizontalBeam = true,
+            BevelWidth = 0.014f, FractureChunkCount = 10,
+            IntactMeshPath = "res://assets/meshes/intact/road_deck.glb",
+            FractureVariantPaths = ["res://assets/meshes/fractured/road_deck_frac_a.glb", "res://assets/meshes/fractured/road_deck_frac_b.glb"]
         };
         cat.Pieces["beam"] = new PieceSpec
         {
             Id = "beam", DisplayName = "Beam / Girder",
-            SizeMeters = [2.0f, 0.42f, 0.42f], MassScale = 0.62f, SpanBonus = 1,
+            SizeMeters = [2.0f, 0.34f, 0.32f], MassScale = 0.58f, SpanBonus = 1,
             IsVerticalSupport = false, IsHorizontalBeam = true,
-            BevelWidth = 0.018f, FractureChunkCount = 6, GrainStretch = [2.4f, 0.6f, 0.6f],
+            BevelWidth = 0.012f, FractureChunkCount = 7, GrainStretch = [2.4f, 0.6f, 0.6f],
             IntactMeshPath = "res://assets/meshes/intact/beam.glb",
             FractureVariantPaths = ["res://assets/meshes/fractured/beam_frac_a.glb", "res://assets/meshes/fractured/beam_frac_b.glb"]
         };
         cat.Pieces["sloped_roof"] = new PieceSpec
         {
             Id = "sloped_roof", DisplayName = "Sloped Roof",
-            SizeMeters = [2.0f, 2.0f, 2.0f], MassScale = 0.85f,
+            SizeMeters = [2.04f, 1.35f, 2.16f], MassScale = 0.72f,
             IsVerticalSupport = false, IsHorizontalBeam = true,
-            BevelWidth = 0.022f, FractureChunkCount = 8,
+            BevelWidth = 0.014f, FractureChunkCount = 9,
             IntactMeshPath = "res://assets/meshes/intact/sloped_roof.glb",
             FractureVariantPaths = ["res://assets/meshes/fractured/sloped_roof_frac_a.glb", "res://assets/meshes/fractured/sloped_roof_frac_b.glb"]
         };
         cat.Pieces["stairs"] = new PieceSpec
         {
             Id = "stairs", DisplayName = "Stairs / Ramp",
-            SizeMeters = [2.0f, 2.0f, 2.0f], MassScale = 0.95f,
+            SizeMeters = [2.0f, 2.0f, 2.0f], MassScale = 0.90f,
             IsVerticalSupport = true, IsHorizontalBeam = true,
-            BevelWidth = 0.016f, FractureChunkCount = 8,
+            BevelWidth = 0.012f, FractureChunkCount = 9,
             IntactMeshPath = "res://assets/meshes/intact/stairs.glb",
             FractureVariantPaths = ["res://assets/meshes/fractured/stairs_frac_a.glb", "res://assets/meshes/fractured/stairs_frac_b.glb"]
         };
         cat.Pieces["support_brace"] = new PieceSpec
         {
             Id = "support_brace", DisplayName = "Support Brace",
-            SizeMeters = [2.0f, 2.0f, 0.36f], MassScale = 0.55f, SupportBonus = 0.35f, SpanBonus = 1,
+            SizeMeters = [2.0f, 2.0f, 0.28f], MassScale = 0.52f, SupportBonus = 0.38f, SpanBonus = 1,
             IsVerticalSupport = true, IsHorizontalBeam = true,
-            BevelWidth = 0.018f, FractureChunkCount = 6,
+            BevelWidth = 0.012f, FractureChunkCount = 7,
             IntactMeshPath = "res://assets/meshes/intact/support_brace.glb",
             FractureVariantPaths = ["res://assets/meshes/fractured/support_brace_frac_a.glb", "res://assets/meshes/fractured/support_brace_frac_b.glb"]
+        };
+        cat.Pieces["truss_span"] = new PieceSpec
+        {
+            Id = "truss_span", DisplayName = "Lattice Truss",
+            SizeMeters = [2.0f, 2.0f, 0.34f], MassScale = 0.55f, SupportBonus = 0.42f, SpanBonus = 2,
+            IsVerticalSupport = true, IsHorizontalBeam = true,
+            BevelWidth = 0.010f, FractureChunkCount = 8,
+            IntactMeshPath = "res://assets/meshes/intact/truss_span.glb",
+            FractureVariantPaths = ["res://assets/meshes/fractured/truss_span_frac_a.glb", "res://assets/meshes/fractured/truss_span_frac_b.glb"]
+        };
+        cat.Pieces["rooftop_hvac"] = new PieceSpec
+        {
+            Id = "rooftop_hvac", DisplayName = "Rooftop HVAC",
+            SizeMeters = [1.85f, 1.35f, 1.85f], MassScale = 0.48f,
+            IsVerticalSupport = false, IsHorizontalBeam = false,
+            BevelWidth = 0.012f, FractureChunkCount = 7,
+            IntactMeshPath = "res://assets/meshes/intact/rooftop_hvac.glb",
+            FractureVariantPaths = ["res://assets/meshes/fractured/rooftop_hvac_frac_a.glb", "res://assets/meshes/fractured/rooftop_hvac_frac_b.glb"]
         };
 
         // 3 Interactive Props

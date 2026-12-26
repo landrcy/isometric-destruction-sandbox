@@ -4,9 +4,9 @@
   "type": "blueprint",
   "grid_size_meters": 2,
   "bounds": [
-    4,
-    4,
-    4
+    5,
+    3,
+    3
   ],
   "pieces": [
     {
@@ -21,8 +21,8 @@
     },
     {
       "pos": [
-        3,
         0,
+        1,
         0
       ],
       "rot_y": 0,
@@ -32,18 +32,8 @@
     {
       "pos": [
         0,
-        0,
-        3
-      ],
-      "rot_y": 0,
-      "piece": "pillar",
-      "mat": "brick"
-    },
-    {
-      "pos": [
-        3,
-        0,
-        3
+        2,
+        0
       ],
       "rot_y": 0,
       "piece": "pillar",
@@ -56,8 +46,38 @@
         0
       ],
       "rot_y": 0,
-      "piece": "wall",
-      "mat": "wood"
+      "piece": "pillar",
+      "mat": "brick"
+    },
+    {
+      "pos": [
+        4,
+        0,
+        0
+      ],
+      "rot_y": 0,
+      "piece": "pillar",
+      "mat": "brick"
+    },
+    {
+      "pos": [
+        1,
+        0,
+        2
+      ],
+      "rot_y": 0,
+      "piece": "pillar",
+      "mat": "brick"
+    },
+    {
+      "pos": [
+        4,
+        0,
+        2
+      ],
+      "rot_y": 0,
+      "piece": "pillar",
+      "mat": "brick"
     },
     {
       "pos": [
@@ -66,26 +86,6 @@
         0
       ],
       "rot_y": 0,
-      "piece": "window_wall",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        0,
-        0,
-        1
-      ],
-      "rot_y": 1,
-      "piece": "wall",
-      "mat": "brick"
-    },
-    {
-      "pos": [
-        0,
-        0,
-        2
-      ],
-      "rot_y": 1,
       "piece": "wall",
       "mat": "wood"
     },
@@ -93,66 +93,6 @@
       "pos": [
         3,
         0,
-        1
-      ],
-      "rot_y": 3,
-      "piece": "wall",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        3,
-        0,
-        2
-      ],
-      "rot_y": 3,
-      "piece": "window_wall",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        2,
-        0,
-        2
-      ],
-      "rot_y": 2,
-      "piece": "window_wall",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        1,
-        0,
-        1
-      ],
-      "rot_y": 0,
-      "piece": "stairs",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        0,
-        1,
-        0
-      ],
-      "rot_y": 0,
-      "piece": "pillar",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        3,
-        1,
-        0
-      ],
-      "rot_y": 0,
-      "piece": "pillar",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        1,
-        1,
         0
       ],
       "rot_y": 0,
@@ -161,29 +101,9 @@
     },
     {
       "pos": [
-        2,
         1,
-        0
-      ],
-      "rot_y": 0,
-      "piece": "wall",
-      "mat": "wood"
-    },
-    {
-      "pos": [
         0,
-        1,
         1
-      ],
-      "rot_y": 1,
-      "piece": "wall",
-      "mat": "brick"
-    },
-    {
-      "pos": [
-        0,
-        1,
-        2
       ],
       "rot_y": 1,
       "piece": "wall",
@@ -191,8 +111,8 @@
     },
     {
       "pos": [
-        3,
-        1,
+        4,
+        0,
         1
       ],
       "rot_y": 3,
@@ -201,29 +121,19 @@
     },
     {
       "pos": [
-        3,
-        1,
-        2
-      ],
-      "rot_y": 3,
-      "piece": "wall",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        1,
-        1,
-        2
-      ],
-      "rot_y": 0,
-      "piece": "beam",
-      "mat": "wood"
-    },
-    {
-      "pos": [
         2,
-        1,
-        2
+        0,
+        1
+      ],
+      "rot_y": 2,
+      "piece": "door_wall",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        3,
+        0,
+        1
       ],
       "rot_y": 2,
       "piece": "window_wall",
@@ -233,157 +143,7 @@
       "pos": [
         1,
         1,
-        1
-      ],
-      "rot_y": 0,
-      "piece": "beam",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        2,
-        1,
-        1
-      ],
-      "rot_y": 0,
-      "piece": "floor_slab",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        0,
-        1,
-        3
-      ],
-      "rot_y": 0,
-      "piece": "pillar",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        3,
-        1,
-        3
-      ],
-      "rot_y": 0,
-      "piece": "pillar",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        1,
-        1,
-        3
-      ],
-      "rot_y": 0,
-      "piece": "beam",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        2,
-        1,
-        3
-      ],
-      "rot_y": 0,
-      "piece": "beam",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        0,
-        2,
         0
-      ],
-      "rot_y": 2,
-      "piece": "sloped_roof",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        0,
-        2,
-        3
-      ],
-      "rot_y": 0,
-      "piece": "sloped_roof",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        1,
-        2,
-        0
-      ],
-      "rot_y": 2,
-      "piece": "sloped_roof",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        1,
-        2,
-        3
-      ],
-      "rot_y": 0,
-      "piece": "sloped_roof",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        2,
-        2,
-        0
-      ],
-      "rot_y": 2,
-      "piece": "sloped_roof",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        2,
-        2,
-        3
-      ],
-      "rot_y": 0,
-      "piece": "sloped_roof",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        3,
-        2,
-        0
-      ],
-      "rot_y": 2,
-      "piece": "sloped_roof",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        3,
-        2,
-        3
-      ],
-      "rot_y": 0,
-      "piece": "sloped_roof",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        0,
-        2,
-        1
-      ],
-      "rot_y": 0,
-      "piece": "pillar",
-      "mat": "brick"
-    },
-    {
-      "pos": [
-        0,
-        2,
-        2
       ],
       "rot_y": 1,
       "piece": "wall",
@@ -391,9 +151,9 @@
     },
     {
       "pos": [
-        3,
-        2,
-        1
+        4,
+        1,
+        0
       ],
       "rot_y": 3,
       "piece": "wall",
@@ -401,98 +161,98 @@
     },
     {
       "pos": [
-        3,
         2,
-        2
+        1,
+        0
       ],
-      "rot_y": 3,
+      "rot_y": 0,
+      "piece": "window_wall",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        3,
+        1,
+        0
+      ],
+      "rot_y": 0,
       "piece": "wall",
       "mat": "wood"
     },
     {
       "pos": [
         1,
-        2,
+        1,
         1
       ],
-      "rot_y": 0,
-      "piece": "beam",
+      "rot_y": 1,
+      "piece": "window_wall",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        4,
+        1,
+        1
+      ],
+      "rot_y": 3,
+      "piece": "window_wall",
       "mat": "wood"
     },
     {
       "pos": [
         2,
-        2,
+        1,
         1
       ],
-      "rot_y": 0,
-      "piece": "beam",
+      "rot_y": 2,
+      "piece": "window_wall",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        3,
+        1,
+        1
+      ],
+      "rot_y": 2,
+      "piece": "window_wall",
       "mat": "wood"
     },
     {
       "pos": [
         1,
-        2,
-        2
-      ],
-      "rot_y": 0,
-      "piece": "beam",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        2,
-        2,
-        2
-      ],
-      "rot_y": 0,
-      "piece": "beam",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        0,
-        3,
-        1
-      ],
-      "rot_y": 0,
-      "piece": "pillar",
-      "mat": "brick"
-    },
-    {
-      "pos": [
         1,
-        3,
-        1
+        2
       ],
-      "rot_y": 2,
+      "rot_y": 0,
       "piece": "sloped_roof",
       "mat": "wood"
     },
     {
       "pos": [
         2,
-        3,
-        1
+        1,
+        2
       ],
-      "rot_y": 2,
+      "rot_y": 0,
       "piece": "sloped_roof",
       "mat": "wood"
     },
     {
       "pos": [
         3,
-        3,
-        1
+        1,
+        2
       ],
-      "rot_y": 2,
+      "rot_y": 0,
       "piece": "sloped_roof",
       "mat": "wood"
     },
     {
       "pos": [
-        0,
-        3,
+        4,
+        1,
         2
       ],
       "rot_y": 0,
@@ -502,8 +262,18 @@
     {
       "pos": [
         1,
-        3,
-        2
+        2,
+        0
+      ],
+      "rot_y": 2,
+      "piece": "sloped_roof",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        1,
+        2,
+        1
       ],
       "rot_y": 0,
       "piece": "sloped_roof",
@@ -512,8 +282,18 @@
     {
       "pos": [
         2,
-        3,
-        2
+        2,
+        0
+      ],
+      "rot_y": 2,
+      "piece": "sloped_roof",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        2,
+        2,
+        1
       ],
       "rot_y": 0,
       "piece": "sloped_roof",
@@ -522,8 +302,38 @@
     {
       "pos": [
         3,
+        2,
+        0
+      ],
+      "rot_y": 2,
+      "piece": "sloped_roof",
+      "mat": "wood"
+    },
+    {
+      "pos": [
         3,
-        2
+        2,
+        1
+      ],
+      "rot_y": 0,
+      "piece": "sloped_roof",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        4,
+        2,
+        0
+      ],
+      "rot_y": 2,
+      "piece": "sloped_roof",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        4,
+        2,
+        1
       ],
       "rot_y": 0,
       "piece": "sloped_roof",
@@ -533,9 +343,9 @@
   "props": [
     {
       "pos": [
-        4,
+        6,
         0,
-        6
+        4
       ],
       "rot_deg": 25,
       "prop": "explosive_barrel"

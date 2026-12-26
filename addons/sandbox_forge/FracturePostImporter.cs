@@ -41,6 +41,7 @@ public partial class FracturePostImporter : EditorScenePostImport
         int RebarTriangleCount,
         int SurfaceCount,
         bool HasInteriorSlot,
+        bool HasAsphaltSlot,
         bool HasRebarSlot,
         ConvexPolygonShape3D ConvexShape);
 
@@ -90,6 +91,7 @@ public partial class FracturePostImporter : EditorScenePostImport
                 out int rebarTriCount,
                 out int surfCount,
                 out bool hasInteriorSlot,
+                out bool hasAsphaltSlot,
                 out bool hasRebarSlot);
 
             int bodyTriCount = bodyFaces.Length / 3;
@@ -115,6 +117,7 @@ public partial class FracturePostImporter : EditorScenePostImport
                 rebarTriCount,
                 surfCount,
                 hasInteriorSlot,
+                hasAsphaltSlot,
                 hasRebarSlot,
                 convexShape));
         }
@@ -158,6 +161,7 @@ public partial class FracturePostImporter : EditorScenePostImport
             node.SetMeta("fracture_rebar_triangles", stats.RebarTriangleCount);
             node.SetMeta("fracture_surface_count", stats.SurfaceCount);
             node.SetMeta("fracture_has_interior_slot", stats.HasInteriorSlot);
+            node.SetMeta("fracture_has_asphalt_slot", stats.HasAsphaltSlot);
             node.SetMeta("fracture_has_rebar", stats.HasRebarSlot);
             node.SetMeta("fracture_convex_shape", stats.ConvexShape);
             node.SetMeta("fracture_hull_points", hullPts);
@@ -223,11 +227,13 @@ public partial class FracturePostImporter : EditorScenePostImport
         out int rebarTriangleCount,
         out int surfaceCount,
         out bool hasInteriorSlot,
+        out bool hasAsphaltSlot,
         out bool hasRebarSlot)
     {
         surfaceCount = mesh.GetSurfaceCount();
         rebarTriangleCount = 0;
         hasInteriorSlot = false;
+        hasAsphaltSlot = false;
         hasRebarSlot = false;
         bodyOnlyMesh = null;
 
@@ -251,8 +257,11 @@ public partial class FracturePostImporter : EditorScenePostImport
             bool isRebar = matName.Contains("Rebar", StringComparison.OrdinalIgnoreCase);
             bool isInterior = matName.Contains("FractureInterior", StringComparison.OrdinalIgnoreCase)
                 || matName.Contains("Interior", StringComparison.OrdinalIgnoreCase);
+            bool isAsphalt = matName.Contains("AsphaltRoad", StringComparison.OrdinalIgnoreCase)
+                || matName.Contains("Asphalt", StringComparison.OrdinalIgnoreCase);
 
             if (isInterior) hasInteriorSlot = true;
+            if (isAsphalt) hasAsphaltSlot = true;
 
             Godot.Collections.Array arrays = mesh.SurfaceGetArrays(s);
             if (arrays.Count <= (int)Mesh.ArrayType.Vertex)

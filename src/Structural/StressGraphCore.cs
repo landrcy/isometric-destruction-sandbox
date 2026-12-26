@@ -426,8 +426,9 @@ public sealed class StressGraphCore
         n.MaterialId = mat.Id;
         n.IsGrounded = pos.Y == 0;
         n.EdgeIntegrity = 1.0f;
-        n.HasGlassPane = piece.HasGlassPane;
-        n.GlassIntact = piece.HasGlassPane;
+        bool hasGlass = piece.HasGlassPane || piece.Id.Equals("door_wall", StringComparison.OrdinalIgnoreCase);
+        n.HasGlassPane = hasGlass;
+        n.GlassIntact = hasGlass;
         PopulateNodeSpecFields(ref n, piece, mat, preserveHpFraction: 1.0f);
 
         _gridToNode[pos] = nodeId;
@@ -1086,12 +1087,29 @@ public sealed class StressGraphCore
             }
 
             bool isPureGlass = n.MaterialId.Equals("glass", StringComparison.OrdinalIgnoreCase);
-            bool isWindowWall = n.HasGlassPane;
+            bool isGlassBearing = n.HasGlassPane;
 
-            // Window opening center bounds (local 1.15m x 1.15m centered at y = base + 1.0m)
-            float winMinY = worldBase.Y + 0.42f;
-            float winMaxY = worldBase.Y + 1.58f;
-            float winHalfSpan = 0.58f;
+            // Glass opening bounds tailored per glazed architectural piece:
+            // curtain_wall = 85% floor-to-ceiling glazing, door_wall = upper transom, window_wall = center window
+            float winMinY, winMaxY, winHalfSpan;
+            if (n.PieceId.Equals("curtain_wall", StringComparison.OrdinalIgnoreCase))
+            {
+                winMinY = worldBase.Y + 0.26f;
+                winMaxY = worldBase.Y + 1.94f;
+                winHalfSpan = 0.94f;
+            }
+            else if (n.PieceId.Equals("door_wall", StringComparison.OrdinalIgnoreCase))
+            {
+                winMinY = worldBase.Y + 1.56f;
+                winMaxY = worldBase.Y + 1.90f;
+                winHalfSpan = 0.56f;
+            }
+            else
+            {
+                winMinY = worldBase.Y + 0.42f;
+                winMaxY = worldBase.Y + 1.58f;
+                winHalfSpan = 0.58f;
+            }
 
             for (int y = cy0; y <= cy1; y++)
             {
@@ -1107,7 +1125,7 @@ public sealed class StressGraphCore
                     {
                         byte val = isPureGlass ? (byte)2 : (byte)1;
 
-                        if (isWindowWall)
+                        if (isGlassBearing)
                         {
                             float cellCenterX = origin.X + (x + 0.5f) * cellSize;
                             bool inWindowY = cellCenterY >= winMinY && cellCenterY <= winMaxY;

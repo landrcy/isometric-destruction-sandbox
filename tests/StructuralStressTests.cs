@@ -128,6 +128,11 @@ public static class StructuralStressTests
             VerifyCantileverLimit("wood", "beam", 3);
             VerifyCantileverLimit("steel", "beam", 5);
 
+            // TrussSpan SpanBonus (+2, plus +1 neighbor brace synergy since SupportBonus=0.42 >= 0.30):
+            // wood truss_span = 2 + 2 + 1 = 5, steel truss_span = 4 + 2 + 1 = 7
+            VerifyCantileverLimit("wood", "truss_span", 5);
+            VerifyCantileverLimit("steel", "truss_span", 7);
+
             // Support Brace bonus: diagonal support_brace beneath/beside a wood wall grants +1 neighbor span & lowers stress!
             var braced = new StressGraphCore(cat);
             var bDet = new List<IslandDetachEvent>();
@@ -160,7 +165,7 @@ public static class StructuralStressTests
             Assert.NotEqual(StabilityPreviewState.WillCollapse, bracedPreview,
                 $"Wood wall adjacent to support_brace must survive span=3 (ratio={brRatio:F2})");
 
-            return $"brick=1, wood=2, concrete=2, steel=4, beam+1, brace reduced ratio {unbracedRatioW2:F2}->{bracedRatioW2:F2}";
+            return $"brick=1, wood=2, concrete=2, steel=4, beam+1, truss_span(wood=5,steel=7), brace {unbracedRatioW2:F2}->{bracedRatioW2:F2}";
         });
 
         runner.Run(Suite, "All 4 starter blueprints stamp with ZERO collapse & ZERO duplicate grid cells", () =>
@@ -370,17 +375,19 @@ public static class StructuralStressTests
             return $"tower redistributed={loadIncreasedCount} supports, {totalBreaks} breaks in {waveTicksWithBreaks} waves; bridge detached {detachedPieces}p";
         });
 
-        runner.Run(Suite, "OccupancyGrid rasterization & WindowWall glass shatter opening", () =>
+        runner.Run(Suite, "OccupancyGrid rasterization & WindowWall / CurtainWall glass shatter opening", () =>
         {
             var cat = SandboxDataCatalog.CreateDefaults();
             var graph = new StressGraphCore(cat);
 
             int solidWall = graph.PlacePiece(new GridPos(0, 0, 0), 0, "wall", "concrete", runStressCheck: true);
             int winWall = graph.PlacePiece(new GridPos(1, 0, 0), 0, "window_wall", "concrete", runStressCheck: true);
+            int curtainWall = graph.PlacePiece(new GridPos(2, 0, 0), 0, "curtain_wall", "steel", runStressCheck: true);
             Assert.Greater(solidWall, 0, "Solid wall placed");
             Assert.Greater(winWall, 0, "Window wall placed");
+            Assert.Greater(curtainWall, 0, "Curtain wall placed");
 
-            const int sx = 16, sy = 8, sz = 16;
+            const int sx = 24, sy = 8, sz = 16;
             const float cellSize = 0.5f;
             var origin = new Vector3(-4f, 0f, -4f);
             var grid = new byte[sx * sy * sz];
@@ -399,17 +406,28 @@ public static class StructuralStressTests
             Assert.Equal((byte)1, grid[CellIdx(new Vector3(0.0f, 1.0f, 0.0f))], "Solid wall occupancy == 1");
             // Empty air (0, 1.0, 2.0) -> value 0
             Assert.Equal((byte)0, grid[CellIdx(new Vector3(0.0f, 1.0f, 2.0f))], "Empty air occupancy == 0");
-            // Intact window pane center (2.0, 1.0, 0) -> value 2 (shatterable glass)
+            // Intact window pane center (2.0, 1.0, 0) -> value 2; upper corner (2.75, 1.75, 0) -> solid frame 1
             Assert.Equal((byte)2, grid[CellIdx(new Vector3(2.0f, 1.0f, 0.0f))], "Intact window pane occupancy == 2");
+            Assert.Equal((byte)1, grid[CellIdx(new Vector3(2.75f, 1.75f, 0.0f))], "Window wall upper corner frame == 1");
 
-            // Shatter window pane -> center cell opens to 0 (water drains through!) while frame bottom stays 1
-            Assert.True(graph.TryShatterWindowGlass(winWall), "TryShatterWindowGlass succeeds");
+            // Intact curtain_wall at (4.0, 0, 0) has wide floor-to-ceiling glazing (winMinY=0.26..1.94, halfSpan=0.94):
+            // both center (4.25, 1.25, 0) and wide upper pane (4.75, 1.75, 0) write 2 (glass), while spandrel sill (4.25, 0.15, 0) is 1
+            Assert.Equal((byte)2, grid[CellIdx(new Vector3(4.25f, 1.25f, 0.0f))], "Intact curtain_wall center glass == 2");
+            Assert.Equal((byte)2, grid[CellIdx(new Vector3(4.75f, 1.75f, 0.0f))], "Intact curtain_wall wide upper glass == 2");
+            Assert.Equal((byte)1, grid[CellIdx(new Vector3(4.25f, 0.15f, 0.0f))], "Intact curtain_wall lower spandrel sill == 1");
+
+            // Shatter window_wall & curtain_wall panes -> glass cells open to 0 (water drains through!) while lower sills stay 1
+            Assert.True(graph.TryShatterWindowGlass(winWall), "TryShatterWindowGlass succeeds on window_wall");
+            Assert.True(graph.TryShatterWindowGlass(curtainWall), "TryShatterWindowGlass succeeds on curtain_wall");
             Assert.True(graph.OccupancyDirty, "OccupancyDirty flagged on shatter");
             graph.GetOccupancyGrid(grid, sx, sy, sz, origin, cellSize);
             Assert.Equal((byte)0, grid[CellIdx(new Vector3(2.0f, 1.0f, 0.0f))], "Shattered window opening == 0");
             Assert.Equal((byte)1, grid[CellIdx(new Vector3(2.0f, 0.15f, 0.0f))], "Window wall lower sill remains solid (1)");
+            Assert.Equal((byte)0, grid[CellIdx(new Vector3(4.25f, 1.25f, 0.0f))], "Shattered curtain_wall center opens == 0");
+            Assert.Equal((byte)0, grid[CellIdx(new Vector3(4.75f, 1.75f, 0.0f))], "Shattered curtain_wall wide upper opens == 0");
+            Assert.Equal((byte)1, grid[CellIdx(new Vector3(4.25f, 0.15f, 0.0f))], "Curtain wall lower spandrel sill remains solid (1)");
 
-            return "solid=1, intact glass=2, shattered opening=0 verified";
+            return "solid=1, window_wall & curtain_wall glass=2, shattered openings=0 verified";
         });
 
         runner.Run(Suite, "2,000-Piece Skyscraper Benchmark: average stress-graph solve < 5.0ms", () =>

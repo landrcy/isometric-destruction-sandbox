@@ -54,6 +54,9 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
     private float _occSyncTimer;
     private bool _volumeDirty;
 
+    // Hollywood BOOM explosion VFX engine (plasma core, refractive shockwave dome, bouncing sparks, flaming cinders, blast flash lights)
+    private ExplosionBoomSystem _boomSystem = null!;
+
     // Ultra-fine 2-4cm incandescent micro-ember spark pool ONLY (zero flame/smoke/steam circles!)
     private ParticleRingPool _emberPool = null!;
     private float _emberSpawnAccum;
@@ -101,7 +104,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
 
     public override void _Ready()
     {
-        // Volumetric box, micro-embers, decals, and firelights update per render frame via u_sim_time.
+        // Volumetric box, micro-embers, decals, boom VFX, and firelights update per render frame via u_sim_time.
         // Disable physics interpolation on this entire subtree for zero Godot MultiMesh warnings.
         PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off;
 
@@ -126,6 +129,13 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         BuildFuelPuddlePool();
         BuildGroundScorchPool();
         BuildFireLightPool();
+
+        _boomSystem = new ExplosionBoomSystem
+        {
+            Name = "ExplosionBoomSystem",
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
+        };
+        AddChild(_boomSystem);
 
         ApplyQualityPreset(_effectiveQuality, services?.Governor.IsThrottling ?? false);
         ApplyElementalConfig(_atmosphere);
@@ -175,10 +185,15 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
                 _clustersDirty = true;
             }
 
-            // 2. Feed active thermal fires, puddles & burning debris into the 3D Eulerian pyro grid
+            // 2. Feed active thermal fires, puddles & burning debris as tall 3-6m volumetric flame columns
             FeedActiveFiresIntoPyroVolume(dt, simTime);
 
-            // 3. Sync structural solid obstacles into the pyro grid when structures change
+            // 3. Step Hollywood BOOM VFX (refractive shockwave dome, plasma core, bouncing sparks, flaming smoking cinders)
+            var activeCam = services?.Camera?.Camera ?? GetViewport()?.GetCamera3D();
+            if (_boomSystem.Step(dt, _pyro, activeCam))
+                _volumeDirty = true;
+
+            // 4. Sync structural solid obstacles into the pyro grid when structures change
             if (!_pyro.IsIdle)
             {
                 _occSyncTimer -= dt;
@@ -191,7 +206,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
                 }
             }
 
-            // 4. Advance the 3D Navier-Stokes volumetric solver & upload dirty RGBAHalf ImageTexture3D
+            // 5. Advance the 3D Navier-Stokes volumetric solver & upload dirty RGBAHalf ImageTexture3D
             bool stepped = _pyro.Advance(
                 dt,
                 _core.CurrentWind,
@@ -205,12 +220,12 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
                 _volumeDirty = false;
             }
 
-            // 5. Emit ultra-fine 2-4cm hot micro-embers only (zero smoke/flame circles!)
+            // 6. Emit ultra-fine 2-4cm hot micro-embers only (zero smoke/flame circles!)
             EmitMicroEmbers(dt, simTime);
         }
         else
         {
-            // During Time Rewind, smoothly dissolve active pyro plumes & rewind scorches/puddles cleanly
+            // During Time Rewind, smoothly dissolve active pyro plumes & rewind scorches/puddles/booms cleanly
             SyncWindToWorld();
             if (_pyro.ApplyRewindFade(dt))
             {
@@ -220,6 +235,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             if (_core.PrunePuddlesAfterSimTime(simTime) > 0)
                 _clustersDirty = true;
             _blastFlashes.Clear();
+            _boomSystem.ClearAll();
         }
 
         _volumeMesh.Visible = !_pyro.IsIdle;
@@ -237,20 +253,24 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         float simTime = GetSimTime();
         ApplyStepOutput(_immediateOutput, simTime);
 
-        // Inject crisp localized volumetric ignition burst into the 3D Eulerian grid
-        float volRad = Math.Clamp(radius * 0.50f, 1.0f, 3.0f);
-        float strength = Math.Clamp(heatAmount, 0.5f, 2.0f);
-        _pyro.InjectFireSource(
+        // Immediately seed a roaring 3.5-5m volumetric flame column so fire leaps upward on frame 0!
+        float colRad = Math.Clamp(radius * 0.55f, 1.55f, 3.2f);
+        float strength = Math.Clamp(heatAmount, 0.7f, 2.2f);
+        _pyro.InjectBurningColumn(
             ToSys(worldPos),
-            volRad,
-            tempRate: 2.8f * strength,
-            fuelRate: 1.5f * strength,
-            smokeRate: 1.25f * strength,
-            upwardVel: 6.8f,
-            dt: 0.06f,
+            baseRadius: colRad,
+            columnHeight: Math.Clamp(3.6f + strength * 0.9f, 3.5f, 5.5f),
+            tempPeak: 4.1f,
+            fuelRate: 2.3f,
+            smokeRate: 1.4f,
+            upwardVel: 9.2f,
+            _core.CurrentWind,
+            dt: 0.08f,
             jitterPhase: simTime
         );
-        _volumeDirty = true;
+        UploadPyroVolumeTexture();
+        _volumeDirty = false;
+        _volumeMesh.Visible = true;
 
         // Sharp tiny hot micro-ember burst
         int embers = Math.Clamp((int)(radius * 5.0f), 8, 36);
@@ -272,21 +292,26 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
 
         if (burning && _core.TryGetNodeState(nodeId, out var st))
         {
-            _pyro.InjectFireSource(
+            // Tall, licking 3D volumetric flame column soaring 3.8-4.6m directly off the burning wall/pillar!
+            _pyro.InjectBurningColumn(
                 st.LastWorldCenter,
-                radius: 1.30f,
-                tempRate: 2.9f,
-                fuelRate: 1.5f,
-                smokeRate: 1.15f,
-                upwardVel: 6.0f,
-                dt: 0.06f,
-                jitterPhase: simTime
+                baseRadius: 1.85f,
+                columnHeight: 4.2f,
+                tempPeak: 4.3f,
+                fuelRate: 2.4f,
+                smokeRate: 1.35f,
+                upwardVel: 9.0f,
+                _core.CurrentWind,
+                dt: 0.08f,
+                jitterPhase: simTime + nodeId * 0.37f
             );
-            _volumeDirty = true;
+            UploadPyroVolumeTexture();
+            _volumeDirty = false;
+            _volumeMesh.Visible = true;
 
             Vector3 center = ToGd(st.LastWorldCenter);
-            for (int i = 0; i < 6; i++)
-                SpawnMicroEmber(center + RandomInSphere(0.75f), simTime, 1.1f);
+            for (int i = 0; i < 8; i++)
+                SpawnMicroEmber(center + RandomInSphere(0.85f) + new Vector3(0f, 0.4f, 0f), simTime, 1.25f);
             _clustersDirty = true;
         }
     }
@@ -296,19 +321,23 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         float simTime = GetSimTime();
         _core.SpawnBurningFuelPuddle(ToSys(worldPos), radius, durationSec, simTime);
 
-        // Inject crisp petroleum flame tongues + heavy dark soot rising off the slick
-        float volRad = Math.Clamp(radius * 0.55f, 1.2f, 2.6f);
-        _pyro.InjectFireSource(
-            ToSys(worldPos) + new SysVec3(0f, 0.45f, 0f),
-            volRad,
-            tempRate: 3.1f,
-            fuelRate: 1.7f,
-            smokeRate: 1.65f,
-            upwardVel: 8.2f,
-            dt: 0.07f,
+        // Tall roaring petroleum flame column + dark oil smoke
+        float colRad = Math.Clamp(radius * 0.62f, 1.45f, 2.8f);
+        _pyro.InjectBurningColumn(
+            ToSys(worldPos) + new SysVec3(0f, 0.25f, 0f),
+            baseRadius: colRad,
+            columnHeight: 4.8f,
+            tempPeak: 4.4f,
+            fuelRate: 2.5f,
+            smokeRate: 1.9f,
+            upwardVel: 10.0f,
+            _core.CurrentWind,
+            dt: 0.08f,
             jitterPhase: simTime
         );
-        _volumeDirty = true;
+        UploadPyroVolumeTexture();
+        _volumeDirty = false;
+        _volumeMesh.Visible = true;
 
         int embers = Math.Clamp((int)(radius * 6.0f), 10, 32);
         for (int i = 0; i < embers; i++)
@@ -349,41 +378,46 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
     public void InjectExplosionVolume(Vector3 worldPos, float radius, float temperature, float fuel, float radialVelocity)
     {
         float simTime = GetSimTime();
-        float clampedRadius = Math.Clamp(radius, 1.4f, 4.2f);
+        float clampedRadius = Math.Clamp(radius, 1.6f, 4.8f);
 
         // Ensure obstacles are up to date right around blast shockwave
         SyncSolidObstaclesToPyro(SandboxServices.Instance?.Structural);
         _pyro.InjectExplosionVolume(
             ToSys(worldPos),
             clampedRadius,
-            Math.Clamp(temperature, 1.2f, 3.8f),
-            Math.Clamp(fuel, 0.4f, 2.2f),
-            Math.Clamp(radialVelocity, 6.0f, 26.0f)
+            Math.Clamp(temperature, 1.6f, 4.8f),
+            Math.Clamp(fuel, 0.5f, 2.6f),
+            Math.Clamp(radialVelocity, 8.0f, 30.0f)
         );
-        // Immediately upload so even same-frame / next-frame renders display the volumetric fireball!
         UploadPyroVolumeTexture();
         _volumeDirty = false;
         _volumeMesh.Visible = true;
 
-        // Add brief dramatic dynamic fireball OmniLight flash (capped cleanly by QualityPreset)
         if (_blastFlashes.Count >= 8)
             _blastFlashes.RemoveAt(0);
         _blastFlashes.Add(new ExplosionFlash
         {
-            WorldPos = worldPos + new Vector3(0f, 1.4f, 0f),
-            Intensity = Math.Clamp(temperature * 0.85f, 1.5f, 3.4f),
-            Range = Math.Clamp(clampedRadius * 3.4f, 12.0f, 22.0f),
+            WorldPos = worldPos + new Vector3(0f, 1.5f, 0f),
+            Intensity = Math.Clamp(temperature * 0.90f, 1.8f, 3.8f),
+            Range = Math.Clamp(clampedRadius * 3.6f, 14.0f, 24.0f),
             RemainingSec = 1.25f,
             TotalSec = 1.25f,
             Phase = NextRand01() * Mathf.Tau
         });
 
-        // Shower of ultra-fine 2-4cm incandescent blast sparks
         int sparkCount = Math.Clamp((int)(clampedRadius * 10.0f), 18, 56);
         for (int i = 0; i < sparkCount; i++)
             SpawnMicroEmber(worldPos + RandomInSphere(clampedRadius * 0.55f) + new Vector3(0f, 0.5f, 0f), simTime, 1.85f);
 
         _clustersDirty = true;
+    }
+
+    public void SpawnExplosionBoom(Vector3 worldPos, float radius, float impulse)
+    {
+        _boomSystem?.SpawnBoom(worldPos, radius, impulse, _pyro);
+        UploadPyroVolumeTexture();
+        _volumeDirty = false;
+        _volumeMesh.Visible = true;
     }
 
     public void SpawnDustPlume(Vector3 worldPos, float radius, float intensity, Color dustTint)
@@ -446,6 +480,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         }
 
         _emberPool.Clear();
+        _boomSystem?.ClearAll();
         _lightClusters.Clear();
         _blastFlashes.Clear();
         _steamActivityDecay = 0f;
@@ -475,6 +510,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         // Micro-ember pool cap scaled cleanly from quality tier
         int emberCap = Math.Clamp(_effectiveQuality.MaxFireSmokeParticles / 10, 200, 2500);
         _emberPool?.Resize(emberCap);
+        _boomSystem?.ApplyQualityPreset(_effectiveQuality, _governorThrottled);
 
         // Volumetric raymarch step count & Jacobi iterations per quality tier
         int raySteps = _effectiveQuality.Tier switch
@@ -600,48 +636,55 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         if (emitters.Count == 0) return;
 
         float smokeMult = Math.Clamp(_atmosphere.SmokeDensity, 0.2f, 2.0f);
+        var wind = _core.CurrentWind;
+
         for (int i = 0; i < emitters.Count; i++)
         {
             var e = emitters[i];
             if (e.IsPuddle)
             {
-                // Crisp turbulent petroleum flames rising quickly into pitch-black oil smoke
-                float rad = Math.Clamp(e.Radius * 0.45f, 1.1f, 2.2f);
-                _pyro.InjectFireSource(
-                    e.WorldPos + new SysVec3(0f, 0.45f, 0f),
-                    rad,
-                    tempRate: 2.95f * e.Intensity,
-                    fuelRate: 1.55f * e.Intensity,
-                    smokeRate: 1.55f * e.Intensity * smokeMult,
-                    upwardVel: 8.6f,
-                    dt: dt,
+                // Tall roaring petroleum flames soaring 4.5-6m into pitch-black oil smoke
+                float rad = Math.Clamp(e.Radius * 0.58f, 1.4f, 2.6f);
+                _pyro.InjectBurningColumn(
+                    e.WorldPos + new SysVec3(0f, 0.20f, 0f),
+                    baseRadius: rad,
+                    columnHeight: Math.Clamp(4.2f + e.Intensity * 1.4f, 4.0f, 6.0f),
+                    tempPeak: Math.Clamp(3.8f + e.Intensity * 0.6f, 3.6f, 4.6f),
+                    fuelRate: 2.3f * e.Intensity,
+                    smokeRate: 1.85f * e.Intensity * smokeMult,
+                    upwardVel: 9.8f,
+                    wind,
+                    dt,
                     jitterPhase: simTime + i * 1.37f
                 );
             }
             else if (e.IsDebris)
             {
                 _pyro.InjectFireSource(
-                    e.WorldPos + new SysVec3(0f, 0.25f, 0f),
-                    radius: Math.Clamp(e.Radius * 0.95f, 0.85f, 1.6f),
-                    tempRate: 2.1f * e.Intensity,
-                    fuelRate: 0.95f * e.Intensity,
-                    smokeRate: 0.85f * e.Intensity * smokeMult,
-                    upwardVel: 4.8f,
+                    e.WorldPos + new SysVec3(0f, 0.35f, 0f),
+                    radius: Math.Clamp(e.Radius * 1.15f, 1.0f, 1.8f),
+                    tempRate: 2.9f * e.Intensity,
+                    fuelRate: 1.4f * e.Intensity,
+                    smokeRate: 0.95f * e.Intensity * smokeMult,
+                    upwardVel: 6.2f,
                     dt: dt,
                     jitterPhase: simTime + i * 2.11f
                 );
             }
             else
             {
-                // Burning architectural timber piece: sleek bright base flames feeding tall dark smoke
-                _pyro.InjectFireSource(
-                    e.WorldPos + new SysVec3(0f, 0.20f, 0f),
-                    radius: 1.20f,
-                    tempRate: 2.85f * e.Intensity,
-                    fuelRate: 1.45f * e.Intensity,
-                    smokeRate: 1.10f * e.Intensity * smokeMult,
-                    upwardVel: 6.8f,
-                    dt: dt,
+                // Burning architectural timber piece: tall, licking 3.5-5.5m volumetric flames
+                // wrapping outside the piece's solid voxels and soaring up into swirling dark soot!
+                _pyro.InjectBurningColumn(
+                    e.WorldPos,
+                    baseRadius: 1.85f,
+                    columnHeight: Math.Clamp(3.6f + e.Intensity * 1.35f, 3.5f, 5.6f),
+                    tempPeak: Math.Clamp(3.5f + e.Intensity * 0.95f, 3.4f, 4.5f),
+                    fuelRate: 2.15f * e.Intensity,
+                    smokeRate: 1.35f * e.Intensity * smokeMult,
+                    upwardVel: 7.2f + e.Intensity * 3.0f,
+                    wind,
+                    dt,
                     jitterPhase: simTime + i * 0.79f
                 );
             }

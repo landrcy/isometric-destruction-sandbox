@@ -357,11 +357,11 @@ def generate_wood(out_dir: Path) -> None:
         d_nail = np.sqrt(dn_x * dn_x + dn_y * dn_y)
         nail_mask = np.maximum(nail_mask, 1.0 - smoothstep(3.5, 7.5, d_nail))
 
-    c_dark = np.array([124.0, 82.0, 47.0], dtype=np.float32) / 255.0
-    c_mid = np.array([178.0, 131.0, 84.0], dtype=np.float32) / 255.0
-    c_light = np.array([208.0, 161.0, 111.0], dtype=np.float32) / 255.0
-    c_seam = np.array([50.0, 32.0, 18.0], dtype=np.float32) / 255.0
-    c_silver = np.array([148.0, 134.0, 118.0], dtype=np.float32) / 255.0
+    c_dark = np.array([96.0, 68.0, 44.0], dtype=np.float32) / 255.0
+    c_mid = np.array([142.0, 110.0, 80.0], dtype=np.float32) / 255.0
+    c_light = np.array([170.0, 136.0, 102.0], dtype=np.float32) / 255.0
+    c_seam = np.array([40.0, 28.0, 18.0], dtype=np.float32) / 255.0
+    c_silver = np.array([128.0, 120.0, 110.0], dtype=np.float32) / 255.0
 
     t_lo = np.clip(grain * 2.0, 0.0, 1.0)[..., None]
     t_hi = np.clip((grain - 0.5) * 2.0, 0.0, 1.0)[..., None]
@@ -374,12 +374,12 @@ def generate_wood(out_dir: Path) -> None:
     long_grad = 1.0 + 0.025 * np.sin(x_idx * (TWO_PI / SIZE) + p_phase)
     tone_rgb = np.stack([p_tone * p_warm * long_grad, p_tone * long_grad, p_tone * (2.0 - p_warm) * long_grad], axis=-1)
     albedo = base_col * tone_rgb
-    # Subtle outdoor sun-silver weathering + knot resin + pore darkening
-    albedo = albedo * (1.0 - weather[..., None] * 0.10) + c_silver * (weather[..., None] * 0.07)
-    albedo *= (1.0 - knot_dark[..., None] * 0.48)
-    albedo *= (1.0 - micro_pore[..., None] * 0.14)
-    albedo = albedo * (1.0 - groove[..., None] * 0.85) + c_seam * (groove[..., None] * 0.85)
-    albedo = albedo * (1.0 - nail_mask[..., None] * 0.55) + np.array([0.16, 0.16, 0.17], dtype=np.float32) * (nail_mask[..., None] * 0.55)
+    # Authentic outdoor weathered cedar silver-grey patina + resin knots + pore darkening
+    albedo = albedo * (1.0 - weather[..., None] * 0.16) + c_silver * (weather[..., None] * 0.14)
+    albedo *= (1.0 - knot_dark[..., None] * 0.46)
+    albedo *= (1.0 - micro_pore[..., None] * 0.16)
+    albedo = albedo * (1.0 - groove[..., None] * 0.86) + c_seam * (groove[..., None] * 0.86)
+    albedo = albedo * (1.0 - nail_mask[..., None] * 0.58) + np.array([0.14, 0.14, 0.15], dtype=np.float32) * (nail_mask[..., None] * 0.58)
 
     height = np.clip(
         0.74 + (grain - 0.5) * 0.16 + (fibers - 0.5) * 0.09 - micro_pore * 0.10 - groove * 0.62 - knot_dark * 0.09 - nail_mask * 0.25,
@@ -387,11 +387,11 @@ def generate_wood(out_dir: Path) -> None:
         1.0,
     )
     rough = np.clip(
-        0.65 + (1.0 - grain) * 0.15 + micro_pore * 0.14 + weather * 0.08 + groove * 0.24 + knot_dark * 0.10,
-        0.42,
-        0.97,
+        0.72 + (1.0 - grain) * 0.14 + micro_pore * 0.12 + weather * 0.09 + groove * 0.20 + knot_dark * 0.09,
+        0.50,
+        0.98,
     )
-    save_pbr_set(out_dir, "wood", albedo, height, rough, normal_strength=5.2, ao_extra=groove * 0.62 + nail_mask * 0.35)
+    save_pbr_set(out_dir, "wood", albedo, height, rough, normal_strength=5.4, ao_extra=groove * 0.62 + nail_mask * 0.35)
 
 
 # ---------------------------------------------------------------------------
@@ -454,21 +454,22 @@ def generate_brick(out_dir: Path) -> None:
     rb = p_r[course_idx, col_idx]
 
     edge_fire = 0.84 + 0.18 * bevel_rim
-    mottle = 0.82 + clay_broad * 0.28 + (clay_grit - 0.5) * 0.14 + (micro_sand - 0.5) * 0.08
-    # Subtle mineral rain patina & clay pores
-    clay_pit = smoothstep(0.87, 0.97, micro_sand)
-    patina = 1.0 - rain_streak * 0.10
+    mottle = 0.82 + clay_broad * 0.26 + (clay_grit - 0.5) * 0.14 + (micro_sand - 0.5) * 0.08
+    # Authentic mineral rain patina, subtle white efflorescence dust & clay pores
+    clay_pit = smoothstep(0.86, 0.97, micro_sand)
+    patina = 1.0 - rain_streak * 0.14
+    efflor = smoothstep(0.74, 0.94, clay_broad * 0.6 + rain_streak * 0.4) * 0.10
 
-    br = ((168.0 + dr) * kiln * edge_fire * mottle * patina) / 255.0
-    bg = ((84.0 + dg) * kiln * edge_fire * mottle * patina) / 255.0
-    bb = ((63.0 + db) * kiln * edge_fire * mottle * patina) / 255.0
-    brick_rgb = np.stack([br, bg, bb], axis=-1) * (1.0 - clay_pit[..., None] * 0.18)
+    br = ((136.0 + dr * 0.85) * kiln * edge_fire * mottle * patina) / 255.0 + efflor
+    bg = ((73.0 + dg * 0.80) * kiln * edge_fire * mottle * patina) / 255.0 + efflor
+    bb = ((60.0 + db * 0.80) * kiln * edge_fire * mottle * patina) / 255.0 + efflor * 0.95
+    brick_rgb = np.stack([br, bg, bb], axis=-1) * (1.0 - clay_pit[..., None] * 0.20)
 
-    # Gritty recessed architectural lime-sand mortar
-    mortar_ao = 0.78 + 0.22 * smoothstep(0.0, mortar_half, d_edge)
-    crease_ao = 1.0 - 0.24 * np.exp(-((eff_edge - mortar_half) ** 2) * 0.09)
-    m_grit = (0.86 + clay_grit * 0.18 + (micro_sand - 0.5) * 0.14) * mortar_ao * crease_ao
-    mortar_base = np.array([194.0, 189.0, 179.0], dtype=np.float32) / 255.0
+    # Gritty weathered architectural lime-grey mortar
+    mortar_ao = 0.76 + 0.24 * smoothstep(0.0, mortar_half, d_edge)
+    crease_ao = 1.0 - 0.28 * np.exp(-((eff_edge - mortar_half) ** 2) * 0.09)
+    m_grit = (0.84 + clay_grit * 0.18 + (micro_sand - 0.5) * 0.14) * mortar_ao * crease_ao
+    mortar_base = np.array([170.0, 165.0, 157.0], dtype=np.float32) / 255.0
     mortar_rgb = mortar_base[None, None, :] * m_grit[..., None]
 
     albedo = np.clip(mortar_rgb + (brick_rgb - mortar_rgb) * brick_mask[..., None], 0.0, 1.0)
@@ -477,12 +478,12 @@ def generate_brick(out_dir: Path) -> None:
     h_brick = 0.72 + bevel_rim * 0.16 + hb + (clay_broad - 0.5) * 0.08 + (clay_grit - 0.5) * 0.06 - clay_pit * 0.12
     height = np.clip(h_mortar + (h_brick - h_mortar) * brick_mask, 0.0, 1.0)
 
-    r_mortar = 0.94 + (micro_sand - 0.5) * 0.06
-    r_brick = 0.82 + rb + (1.0 - clay_broad) * 0.09 + clay_pit * 0.10
-    rough = np.clip(r_mortar + (r_brick - r_mortar) * brick_mask, 0.65, 0.99)
+    r_mortar = 0.95 + (micro_sand - 0.5) * 0.05
+    r_brick = 0.87 + rb + (1.0 - clay_broad) * 0.08 + clay_pit * 0.08
+    rough = np.clip(r_mortar + (r_brick - r_mortar) * brick_mask, 0.72, 0.99)
 
-    mortar_cav = (1.0 - brick_mask) * 0.45
-    save_pbr_set(out_dir, "brick", albedo, height, rough, normal_strength=7.2, ao_extra=mortar_cav)
+    mortar_cav = (1.0 - brick_mask) * 0.48
+    save_pbr_set(out_dir, "brick", albedo, height, rough, normal_strength=7.5, ao_extra=mortar_cav)
 
 
 # ---------------------------------------------------------------------------
@@ -537,6 +538,9 @@ def generate_concrete(out_dir: Path) -> None:
                     drip_val = (1.0 - smoothstep(12.0, 190.0, ddy[drip_m])) * np.exp(-(ddx[drip_m] ** 2) / 150.0) * 0.14
                     drip_stain[drip_m] = np.maximum(drip_stain[drip_m], drip_val)
 
+    # Subtle architectural grime & water-drip weathering right under horizontal formwork panel seams
+    seam_runoff = (1.0 - smoothstep(4.0, 96.0, y_loc)) * (0.45 + rain_streak * 0.75) * 0.11
+
     # Sparse crisp micro air-voids + hairline curing crazing
     pit = smoothstep(0.925, 0.985, pit_raw)
     hairline = 1.0 - smoothstep(0.004, 0.020, np.abs(tileable_fbm(SIZE, [(16, 16, 0.6), (32, 32, 0.4)], rng) - 0.5))
@@ -544,20 +548,21 @@ def generate_concrete(out_dir: Path) -> None:
 
     lum = (
         pt
-        * (0.87 + mottle * 0.18 + (board_grain - 0.5) * 0.05 + (aggregate - 0.5) * 0.08 + (micro_grain - 0.5) * 0.06)
-        * (1.0 - rain_streak * 0.07)
-        * (1.0 - seam * 0.34)
-        * (1.0 - tie_recess * 0.48)
-        * (1.0 - drip_stain)
-        * (1.0 - pit * 0.30)
-        * (1.0 - hairline * 0.22)
+        * (0.86 + mottle * 0.18 + (board_grain - 0.5) * 0.055 + (aggregate - 0.5) * 0.08 + (micro_grain - 0.5) * 0.065)
+        * (1.0 - rain_streak * 0.09)
+        * (1.0 - seam_runoff)
+        * (1.0 - seam * 0.38)
+        * (1.0 - tie_recess * 0.50)
+        * (1.0 - drip_stain * 1.25)
+        * (1.0 - pit * 0.32)
+        * (1.0 - hairline * 0.24)
     )
-    warm = (mottle - 0.5) * (8.0 / 255.0)
-    base = np.array([162.0, 168.0, 174.0], dtype=np.float32) / 255.0
+    warm = (mottle - 0.5) * (9.0 / 255.0)
+    base = np.array([154.0, 157.0, 161.0], dtype=np.float32) / 255.0
     albedo = np.stack([
         base[0] * lum + warm,
-        base[1] * lum + warm * 0.4,
-        base[2] * lum - warm * 0.5,
+        base[1] * lum + warm * 0.45,
+        base[2] * lum - warm * 0.45,
     ], axis=-1)
 
     height = np.clip(
@@ -567,19 +572,19 @@ def generate_concrete(out_dir: Path) -> None:
         + (aggregate - 0.5) * 0.07
         + (micro_grain - 0.5) * 0.05
         + tie_rim * 0.06
-        - seam * 0.36
-        - tie_recess * 0.56
+        - seam * 0.38
+        - tie_recess * 0.58
         - pit * 0.34
         - hairline * 0.18,
         0.0,
         1.0,
     )
     rough = np.clip(
-        0.81 + (0.5 - mottle) * 0.14 + (aggregate - 0.5) * 0.10 + seam * 0.14 + tie_recess * 0.14 + pit * 0.15 + rain_streak * 0.04,
-        0.58,
+        0.84 + (0.5 - mottle) * 0.13 + (aggregate - 0.5) * 0.09 + seam * 0.12 + tie_recess * 0.12 + pit * 0.14 + rain_streak * 0.05 + seam_runoff * 0.25,
+        0.62,
         0.98,
     )
-    save_pbr_set(out_dir, "concrete", albedo, height, rough, normal_strength=6.0, ao_extra=seam * 0.35 + tie_recess * 0.55 + pit * 0.22)
+    save_pbr_set(out_dir, "concrete", albedo, height, rough, normal_strength=6.2, ao_extra=seam * 0.40 + tie_recess * 0.56 + pit * 0.22)
 
 
 # ---------------------------------------------------------------------------
@@ -630,8 +635,8 @@ def generate_steel(out_dir: Path) -> None:
     # Subtle edge oxidation / oil patina near panel seams
     seam_patina = (1.0 - smoothstep(4.0, 48.0, d_seam)) * patina_cloud
 
-    base_steel = np.array([76.0, 86.0, 98.0], dtype=np.float32) / 255.0
-    patina_rust = np.array([92.0, 68.0, 52.0], dtype=np.float32) / 255.0
+    base_steel = np.array([58.0, 65.0, 75.0], dtype=np.float32) / 255.0
+    patina_rust = np.array([82.0, 58.0, 44.0], dtype=np.float32) / 255.0
 
     lum = (
         plate_shade
@@ -912,38 +917,118 @@ def generate_rebar(out_dir: Path) -> None:
     save_pbr_set(out_dir, "rebar", albedo, height, rough, normal_strength=7.5, ao_extra=(1.0 - ribs) * 0.38)
 
 
+# ---------------------------------------------------------------------------
+# 11. ASPHALT — 2K Weathered Highway Aggregate Asphalt + Tire Wear & Road Grit
+# ---------------------------------------------------------------------------
+
+def generate_asphalt(out_dir: Path) -> None:
+    rng = np.random.default_rng(1111)
+    y_idx, x_idx = np.mgrid[0:SIZE, 0:SIZE].astype(np.float32)
+
+    # Multi-scale crushed bituminous aggregate stone grit (fine & medium highway gravel)
+    _, edge_stone, id_stone = tileable_worley(96, 96, SIZE, rng, jitter=0.92)
+    grit_fine = tileable_fbm(SIZE, [(128, 128, 0.35), (256, 256, 0.35), (512, 512, 0.30)], rng)
+    micro_sand = tileable_value_noise(1024, 1024, SIZE, rng)
+    patch_wear = tileable_fbm(SIZE, [(4, 4, 0.45), (8, 8, 0.35), (16, 16, 0.20)], rng)
+    crack_field = tileable_fbm(SIZE, [(8, 8, 0.55), (16, 16, 0.30), (32, 32, 0.15)], rng)
+
+    # Longitudinal twin highway wheel-track wear lanes running horizontally along X (road length),
+    # centered symmetrically around v = 0.0 (local Z = 0.0 centerline of 2.0m road_deck!)
+    u = x_idx / SIZE
+    v = y_idx / SIZE
+    dist_center_v = np.abs(((v + 0.5) % 1.0) - 0.5)  # 0.0 at road centerline (v=0/1), 0.5 at curbs
+    track1 = np.exp(-((dist_center_v - 0.23) / 0.11) ** 2)
+    tire_tracks = np.clip(track1, 0.0, 1.0) * (0.72 + 0.28 * patch_wear)
+
+    # Sparse sealed tar hairline cracks
+    tar_crack = (1.0 - smoothstep(0.005, 0.020, np.abs(crack_field - 0.5))) * smoothstep(0.54, 0.76, patch_wear)
+
+    # Fine exposed lighter mineral flecks embedded in dark weathered bitumen binder
+    stone_fleck = (id_stone > 0.76).astype(np.float32) * smoothstep(0.04, 0.20, edge_stone)
+    pale_quartz = smoothstep(0.86, 0.96, micro_sand)
+
+    # Subtle weathered center dashed highway lane marking running horizontally along X at Z=0
+    dash_u = (u * 2.0) % 1.0
+    stripe_geo = (1.0 - smoothstep(0.014, 0.020, dist_center_v)) * smoothstep(0.14, 0.17, dash_u) * (1.0 - smoothstep(0.64, 0.67, dash_u))
+    # Aggregate peaks poke through aged road paint naturally
+    paint_wear = stripe_geo * smoothstep(0.28, 0.72, grit_fine * 0.65 + patch_wear * 0.35) * 0.62
+
+    base_asphalt = np.array([48.0, 51.0, 56.0], dtype=np.float32) / 255.0
+    stone_col = np.array([96.0, 99.0, 104.0], dtype=np.float32) / 255.0
+    tar_col = np.array([22.0, 24.0, 27.0], dtype=np.float32) / 255.0
+    paint_col = np.array([186.0, 174.0, 128.0], dtype=np.float32) / 255.0  # Faded aged highway yellow-ivory
+
+    lum = 0.78 + patch_wear * 0.28 + (grit_fine - 0.5) * 0.24 + (micro_sand - 0.5) * 0.14
+    lum *= (1.0 - tire_tracks * 0.20)
+    albedo = base_asphalt[None, None, :] * lum[..., None]
+    albedo = albedo * (1.0 - stone_fleck[..., None] * 0.42) + stone_col[None, None, :] * (stone_fleck[..., None] * 0.42)
+    albedo += (pale_quartz * 0.08)[..., None]
+    albedo = albedo * (1.0 - tar_crack[..., None] * 0.72) + tar_col[None, None, :] * (tar_crack[..., None] * 0.72)
+    albedo = albedo * (1.0 - paint_wear[..., None]) + paint_col[None, None, :] * paint_wear[..., None]
+    albedo = np.clip(albedo, 0.0, 1.0)
+
+    height = np.clip(
+        0.52
+        + (grit_fine - 0.5) * 0.26
+        + (micro_sand - 0.5) * 0.16
+        + stone_fleck * 0.18
+        + (patch_wear - 0.5) * 0.08
+        - tire_tracks * 0.05
+        - tar_crack * 0.34,
+        0.0,
+        1.0,
+    )
+    # Matte aggregate asphalt (~0.84..0.94), smoother rubber-polished wheel tracks (~0.66), glossy tar seams (~0.36)
+    rough = np.clip(
+        0.87 + (0.5 - grit_fine) * 0.10 + (0.5 - micro_sand) * 0.08 - tire_tracks * 0.18 - tar_crack * 0.44 + paint_wear * 0.05,
+        0.34,
+        0.98,
+    )
+    save_pbr_set(out_dir, "asphalt", albedo, height, rough, normal_strength=6.8, ao_extra=tar_crack * 0.45, ao_strength=1.8, ao_floor=0.28)
+
+
 def main() -> None:
     t0 = time.perf_counter()
     project_root = Path(__file__).resolve().parent.parent
     out_dir = project_root / "assets" / "textures" / "pbr"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"Generating 2K ({SIZE}x{SIZE}) seamless PBR texture suite (40 PNGs) into {out_dir}...")
-    generate_wood(out_dir)
-    generate_brick(out_dir)
-    generate_concrete(out_dir)
-    generate_steel(out_dir)
-    generate_glass(out_dir)
-    generate_baseplate(out_dir)
-    generate_concrete_interior(out_dir)
-    generate_wood_interior(out_dir)
-    generate_brick_interior(out_dir)
-    generate_rebar(out_dir)
+    generators = {
+        "wood": generate_wood,
+        "brick": generate_brick,
+        "concrete": generate_concrete,
+        "steel": generate_steel,
+        "glass": generate_glass,
+        "baseplate": generate_baseplate,
+        "concrete_interior": generate_concrete_interior,
+        "wood_interior": generate_wood_interior,
+        "brick_interior": generate_brick_interior,
+        "rebar": generate_rebar,
+        "asphalt": generate_asphalt,
+    }
 
-    families = (
-        "wood", "brick", "concrete", "steel", "glass", "baseplate",
-        "concrete_interior", "wood_interior", "brick_interior", "rebar",
-    )
+    selected = list(generators.keys())
+    if "--only" in sys.argv:
+        idx = sys.argv.index("--only")
+        selected = [a for a in sys.argv[idx + 1 :] if a in generators]
+        if not selected:
+            raise ValueError(f"No valid material names after --only. Valid: {list(generators.keys())}")
+
+    print(f"Generating 2K ({SIZE}x{SIZE}) seamless PBR texture sets ({len(selected)} sets) into {out_dir}...")
+    for name in selected:
+        generators[name](out_dir)
+
     kinds = ("albedo", "normal", "roughness", "ao")
-    expected = [f"{f}_{k}.png" for f in families for k in kinds]
+    expected = [f"{f}_{k}.png" for f in generators.keys() for k in kinds]
     missing = [fn for fn in expected if not (out_dir / fn).exists() or (out_dir / fn).stat().st_size == 0]
     if missing:
         raise RuntimeError(f"Missing or empty 2K PBR textures: {missing}")
 
     dt = time.perf_counter() - t0
     total_mb = sum((out_dir / fn).stat().st_size for fn in expected) / (1024.0 * 1024.0)
-    print(f"OK: Generated all {len(expected)} seamless {SIZE}x{SIZE} PNGs ({total_mb:.1f} MB) in {dt:.2f}s.")
+    print(f"OK: Verified all {len(expected)} seamless {SIZE}x{SIZE} PNGs ({total_mb:.1f} MB) in {dt:.2f}s.")
 
 
 if __name__ == "__main__":
     main()
+

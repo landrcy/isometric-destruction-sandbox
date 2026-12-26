@@ -67,6 +67,7 @@ public interface IElementalFireEngine
     void ApplyWaterCooling(Vector3 worldPos, float radius, float coolingStrength);
     void SpawnSteamBurst(Vector3 worldPos, float intensity);
     void InjectExplosionVolume(Vector3 worldPos, float radius, float temperature, float fuel, float radialVelocity);
+    void SpawnExplosionBoom(Vector3 worldPos, float radius, float impulse);
     void SpawnDustPlume(Vector3 worldPos, float radius, float intensity, Color dustTint);
     void SpawnGroundScorch(Vector3 worldPos, float radius);
     void ExtinguishAll();

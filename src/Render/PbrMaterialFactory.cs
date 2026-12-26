@@ -53,6 +53,7 @@ public static class PbrMaterialFactory
     private static ShaderMaterial? _hologramFieldMaterial;
     private static ShaderMaterial? _rebarMaterial;
     private static ShaderMaterial? _frameMetalMaterial;
+    private static ShaderMaterial? _asphaltRoadMaterial;
     private static LightingPresetKind _activeMood = LightingPresetKind.DaylightPhotoStudio;
 
     /// <summary>
@@ -144,14 +145,15 @@ public static class PbrMaterialFactory
         _rebarMaterial.SetShaderParameter("u_parallax_depth", 0.018f);
         _rebarMaterial.SetShaderParameter("u_micro_detail_strength", 0.34f);
         _rebarMaterial.SetShaderParameter("u_macro_weathering", 0.25f);
+        _rebarMaterial.SetShaderParameter("u_flammable", 0.0f);
         _rebarMaterial.SetShaderParameter("u_triplanar_scale", tex.DefaultTriplanarScale);
         _rebarMaterial.SetShaderParameter("u_triplanar_sharpness", 5.0f);
         return _rebarMaterial;
     }
 
     /// <summary>
-    /// Window mullions (FrameMetal): Returns a sleek dark-anodized architectural aluminum/steel
-    /// ShaderMaterial for Window Wall frames and structural muntins.
+    /// Window mullions, door leaves, handrails, &amp; guardrails (FrameMetal): dark-anodized
+    /// architectural aluminum/steel ShaderMaterial.
     /// </summary>
     public static ShaderMaterial GetFrameMetalMaterial()
     {
@@ -159,7 +161,7 @@ public static class PbrMaterialFactory
             return _frameMetalMaterial;
 
         TextureSet tex = GetTextureSet("steel");
-        Color frameColor = Color.FromHtml("#252B33");
+        Color frameColor = Color.FromHtml("#222830");
         _frameMetalMaterial = new ShaderMaterial
         {
             Shader = LoadOpaqueArchShader()
@@ -176,13 +178,47 @@ public static class PbrMaterialFactory
         _frameMetalMaterial.SetShaderParameter("u_parallax_depth", 0.005f);
         _frameMetalMaterial.SetShaderParameter("u_micro_detail_strength", 0.12f);
         _frameMetalMaterial.SetShaderParameter("u_macro_weathering", 0.18f);
+        _frameMetalMaterial.SetShaderParameter("u_flammable", 0.0f);
         _frameMetalMaterial.SetShaderParameter("u_triplanar_scale", 0.85f);
         _frameMetalMaterial.SetShaderParameter("u_triplanar_sharpness", 6.0f);
         return _frameMetalMaterial;
     }
 
     /// <summary>
-    /// Returns the refractive &amp; Fresnel-reflective architectural glazing material for Window Wall panes.
+    /// Highway bridge roadway deck (AsphaltRoad): 2K weathered dark highway aggregate asphalt
+    /// with tire track wear, sealed micro-cracks, and fine stone grit.
+    /// </summary>
+    public static ShaderMaterial GetAsphaltRoadMaterial()
+    {
+        if (_asphaltRoadMaterial != null && GodotObject.IsInstanceValid(_asphaltRoadMaterial))
+            return _asphaltRoadMaterial;
+
+        TextureSet tex = GetTextureSet("asphalt");
+        _asphaltRoadMaterial = new ShaderMaterial
+        {
+            Shader = LoadOpaqueArchShader()
+        };
+        BindTextureSet(_asphaltRoadMaterial, tex);
+        _asphaltRoadMaterial.SetShaderParameter("u_albedo_tint", tex.ReferenceColor);
+        _asphaltRoadMaterial.SetShaderParameter("u_tex_ref_color", tex.ReferenceColor);
+        _asphaltRoadMaterial.SetShaderParameter("u_roughness_mult", 0.82f);
+        _asphaltRoadMaterial.SetShaderParameter("u_tex_ref_roughness", tex.ReferenceRoughness);
+        _asphaltRoadMaterial.SetShaderParameter("u_metallic", 0.02f);
+        _asphaltRoadMaterial.SetShaderParameter("u_transmission", 0.0f);
+        _asphaltRoadMaterial.SetShaderParameter("u_normal_strength", 1.15f);
+        _asphaltRoadMaterial.SetShaderParameter("u_ao_strength", 1.15f);
+        _asphaltRoadMaterial.SetShaderParameter("u_parallax_depth", tex.DefaultParallaxDepth);
+        _asphaltRoadMaterial.SetShaderParameter("u_micro_detail_strength", tex.DefaultMicroDetail);
+        _asphaltRoadMaterial.SetShaderParameter("u_macro_weathering", 0.52f);
+        _asphaltRoadMaterial.SetShaderParameter("u_flammable", 0.0f);
+        _asphaltRoadMaterial.SetShaderParameter("u_force_local_triplanar", 1.0f);
+        _asphaltRoadMaterial.SetShaderParameter("u_triplanar_scale", 0.50f);
+        _asphaltRoadMaterial.SetShaderParameter("u_triplanar_sharpness", 6.0f);
+        return _asphaltRoadMaterial;
+    }
+
+    /// <summary>
+    /// Returns the refractive &amp; Fresnel-reflective architectural glazing material for Window/Curtain Wall panes.
     /// </summary>
     public static ShaderMaterial GetGlassPaneMaterial() => GetMaterial("glass");
 
@@ -451,6 +487,7 @@ public static class PbrMaterialFactory
         _hologramFieldMaterial = null;
         _rebarMaterial = null;
         _frameMetalMaterial = null;
+        _asphaltRoadMaterial = null;
         _opaqueArchShader = null;
         _translucentGlassShader = null;
         _baseplateShader = null;
@@ -541,6 +578,7 @@ public static class PbrMaterialFactory
             mat.SetShaderParameter("u_parallax_depth", tex.DefaultParallaxDepth);
             mat.SetShaderParameter("u_micro_detail_strength", tex.DefaultMicroDetail);
             mat.SetShaderParameter("u_macro_weathering", weatherStr);
+            mat.SetShaderParameter("u_flammable", spec.Flammability > 0.15f ? 1.0f : 0.0f);
         }
         else
         {
@@ -584,12 +622,12 @@ public static class PbrMaterialFactory
 
     private static Color GetBaseFamilyReferenceColor(string baseFamily) => baseFamily switch
     {
-        "wood" => Color.FromHtml("#B78A5B"),
-        "brick" => Color.FromHtml("#A95541"),
-        "concrete" => Color.FromHtml("#9EA4AA"),
-        "steel" => Color.FromHtml("#48525E"),
-        "glass" => Color.FromHtml("#BFE5EE"),
-        _ => Color.FromHtml("#9EA4AA")
+        "wood" => Color.FromHtml("#8C6D50"),
+        "brick" => Color.FromHtml("#86473B"),
+        "concrete" => Color.FromHtml("#95989C"),
+        "steel" => Color.FromHtml("#343B44"),
+        "glass" => Color.FromHtml("#98C6D6"),
+        _ => Color.FromHtml("#95989C")
     };
 
     private static bool IsKnownBaseFamily(string? id)
@@ -614,20 +652,21 @@ public static class PbrMaterialFactory
             return cached;
         }
 
-        // Calibrated reference stats matching our 2048x2048 PBR suite
+        // Calibrated reference stats matching our Wave 6 2048x2048 photographic PBR suite
         (Color refColor, float refRough, float triScale, float parallax, float micro) = key switch
         {
-            "wood"              => (Color.FromHtml("#B78A5B"), 0.74f, 0.45f, 0.012f, 0.18f),
-            "brick"             => (Color.FromHtml("#A95541"), 0.87f, 0.36f, 0.018f, 0.24f),
-            "concrete"          => (Color.FromHtml("#9EA4AA"), 0.82f, 0.40f, 0.012f, 0.22f),
-            "steel"             => (Color.FromHtml("#48525E"), 0.35f, 0.48f, 0.008f, 0.12f),
-            "glass"             => (Color.FromHtml("#BFE5EE"), 0.09f, 0.50f, 0.000f, 0.00f),
-            "baseplate"         => (Color.FromHtml("#CDD3DA"), 0.66f, 0.125f, 0.000f, 0.00f),
-            "concrete_interior" => (Color.FromHtml("#999B9E"), 0.92f, 0.72f, 0.024f, 0.42f),
-            "wood_interior"     => (Color.FromHtml("#CEAA7A"), 0.90f, 0.70f, 0.020f, 0.36f),
-            "brick_interior"    => (Color.FromHtml("#AC4F3A"), 0.93f, 0.75f, 0.022f, 0.38f),
-            "rebar"             => (Color.FromHtml("#58463B"), 0.62f, 2.80f, 0.018f, 0.34f),
-            _                   => (Color.FromHtml("#9EA4AA"), 0.82f, 0.45f, 0.012f, 0.22f)
+            "wood"              => (Color.FromHtml("#8C6D50"), 0.840f, 0.45f, 0.012f, 0.18f),
+            "brick"             => (Color.FromHtml("#86473B"), 0.922f, 0.36f, 0.018f, 0.24f),
+            "concrete"          => (Color.FromHtml("#95989C"), 0.868f, 0.40f, 0.012f, 0.22f),
+            "steel"             => (Color.FromHtml("#343B44"), 0.372f, 0.48f, 0.008f, 0.12f),
+            "glass"             => (Color.FromHtml("#98C6D6"), 0.089f, 0.50f, 0.000f, 0.00f),
+            "baseplate"         => (Color.FromHtml("#CDD3DA"), 0.668f, 0.125f, 0.000f, 0.00f),
+            "asphalt"           => (Color.FromHtml("#2E3135"), 0.805f, 0.45f, 0.016f, 0.32f),
+            "concrete_interior" => (Color.FromHtml("#999B9E"), 0.929f, 0.72f, 0.024f, 0.42f),
+            "wood_interior"     => (Color.FromHtml("#CEAA7A"), 0.970f, 0.70f, 0.020f, 0.36f),
+            "brick_interior"    => (Color.FromHtml("#AC4F3A"), 0.940f, 0.75f, 0.022f, 0.38f),
+            "rebar"             => (Color.FromHtml("#58463B"), 0.499f, 2.80f, 0.018f, 0.34f),
+            _                   => (Color.FromHtml("#95989C"), 0.868f, 0.45f, 0.012f, 0.22f)
         };
 
         Texture2D albedo = LoadTextureSafe($"{TextureRoot}/{key}_albedo.png", refColor, isNormal: false);

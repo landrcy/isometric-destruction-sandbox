@@ -28,12 +28,17 @@ public partial class MinimalSandboxHud : CanvasLayer
     [
         ("wall", "Wall"),
         ("window_wall", "Window"),
+        ("curtain_wall", "Curtain"),
+        ("door_wall", "Door"),
         ("pillar", "Pillar"),
         ("floor_slab", "Floor"),
+        ("road_deck", "Road"),
         ("beam", "Beam"),
         ("sloped_roof", "Roof"),
         ("stairs", "Stairs"),
-        ("support_brace", "Brace")
+        ("support_brace", "Brace"),
+        ("truss_span", "Truss"),
+        ("rooftop_hvac", "HVAC")
     ];
 
     private Control _root = null!;
@@ -42,6 +47,7 @@ public partial class MinimalSandboxHud : CanvasLayer
     private VBoxContainer _bottomCenterAnchor = null!;
     private PanelContainer _dockPanel = null!;
     private readonly Dictionary<SandboxMode, Button> _modeButtons = new();
+    private HBoxContainer _buildMetaStrip = null!;
     private Control _buildRow = null!;
     private Control _prebuiltsRow = null!;
     private Control _propsRow = null!;
@@ -724,13 +730,48 @@ public partial class MinimalSandboxHud : CanvasLayer
             modeRow.AddChild(btn);
         }
 
-        // Right-aligned armed C4 alert badge (shown when C4 armed outside Tools tab)
+        // Right-aligned Build context controls (Materials + Rotate + Y-Slice) & armed C4 alert badge
         var spacer = new Control
         {
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(10f, 0f),
             MouseFilter = Control.MouseFilterEnum.Ignore
         };
         modeRow.AddChild(spacer);
+
+        _buildMetaStrip = new HBoxContainer();
+        _buildMetaStrip.AddThemeConstantOverride("separation", 4);
+
+        // Color-coded PBR Material Swatches (dynamic from Catalog.Materials)
+        _materialSwatchContainer = new HBoxContainer();
+        _materialSwatchContainer.AddThemeConstantOverride("separation", 3);
+        _buildMetaStrip.AddChild(_materialSwatchContainer);
+        _buildMetaStrip.AddChild(UiThemeFactory.CreateHairlineVDivider(18f));
+
+        // Rotate R button
+        _rotateButton = UiThemeFactory.CreatePillButton("R 0°", false, "Rotate piece 90° clockwise (R)", 11, 7, 4);
+        _rotateButton.Pressed += () =>
+        {
+            if (Services == null) return;
+            Services.BuildRotY = (Services.BuildRotY + 1) % 4;
+            Services.Audio?.PlayUiClick(1.1f);
+        };
+        _buildMetaStrip.AddChild(_rotateButton);
+
+        // Y-Slice Indicator (- / Y: All / +)
+        var sliceDown = UiThemeFactory.CreatePillButton("−", false, "Lower Y-Slice Cutaway (PageDown / Shift+Scroll)", 11, 6, 4);
+        sliceDown.Pressed += () => StepSliceLayer(-1);
+
+        _sliceLabelButton = UiThemeFactory.CreatePillButton("Y: All", false, "Click to toggle Y-Layer Cutaway (PageUp/PageDown)", 11, 7, 4);
+        _sliceLabelButton.Pressed += ToggleSliceMode;
+
+        var sliceUp = UiThemeFactory.CreatePillButton("+", false, "Raise Y-Slice Cutaway (PageUp / Shift+Scroll)", 11, 6, 4);
+        sliceUp.Pressed += () => StepSliceLayer(+1);
+
+        _buildMetaStrip.AddChild(sliceDown);
+        _buildMetaStrip.AddChild(_sliceLabelButton);
+        _buildMetaStrip.AddChild(sliceUp);
+        modeRow.AddChild(_buildMetaStrip);
 
         _detonateHeaderBtn = UiThemeFactory.CreatePillButton("Detonate [G]", false, "Detonate all armed C4 charges (G)", 11, 10, 4);
         UiThemeFactory.ApplyAccentButtonStyle(
@@ -761,67 +802,49 @@ public partial class MinimalSandboxHud : CanvasLayer
     private Control BuildBuildRow()
     {
         var row = new HBoxContainer();
-        row.AddThemeConstantOverride("separation", 5);
+        row.AddThemeConstantOverride("separation", 3);
 
-        // 8 Pieces
-        var pieceGroup = new HBoxContainer();
-        pieceGroup.AddThemeConstantOverride("separation", 3);
+        // All 13 Architectural Pieces in one clean compact strip (zero scroll, zero overlap)
+        var addedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (id, shortLabel) in OrderedPieces)
         {
-            string pid = id;
-            string tip = shortLabel;
-            if (Services?.Catalog.Pieces.TryGetValue(pid, out var spec) == true)
-            {
-                tip = $"{spec.DisplayName} ({spec.SizeMeters[0]:0.#}×{spec.SizeMeters[1]:0.#}×{spec.SizeMeters[2]:0.#}m)";
-                if (spec.SupportBonus > 0f) tip += $" · +{spec.SupportBonus:0.##} Support";
-                if (spec.SpanBonus > 0) tip += $" · +{spec.SpanBonus} Span";
-            }
-
-            var btn = UiThemeFactory.CreatePillButton(shortLabel, true, tip, 11, 8, 5);
-            btn.Pressed += () =>
-            {
-                if (Services == null) return;
-                Services.SelectedPieceId = pid;
-                Services.SetMode(SandboxMode.Build);
-                UpdatePieceSelectionVisuals();
-            };
-            _pieceButtons[pid] = btn;
-            pieceGroup.AddChild(btn);
+            addedIds.Add(id);
+            row.AddChild(CreatePieceDockButton(id, shortLabel));
         }
-        row.AddChild(pieceGroup);
-        row.AddChild(UiThemeFactory.CreateHairlineVDivider(22f));
 
-        // Color-coded PBR Material Swatches (dynamic from Catalog.Materials)
-        _materialSwatchContainer = new HBoxContainer();
-        _materialSwatchContainer.AddThemeConstantOverride("separation", 4);
-        row.AddChild(_materialSwatchContainer);
-        row.AddChild(UiThemeFactory.CreateHairlineVDivider(22f));
-
-        // Rotate R button
-        _rotateButton = UiThemeFactory.CreatePillButton("R 0°", false, "Rotate piece 90° clockwise (R)", 11, 8, 5);
-        _rotateButton.Pressed += () =>
+        if (Services != null)
         {
-            if (Services == null) return;
-            Services.BuildRotY = (Services.BuildRotY + 1) % 4;
-            Services.Audio?.PlayUiClick(1.1f);
-        };
-        row.AddChild(_rotateButton);
-
-        // Y-Slice Indicator (- / Y: All / +)
-        var sliceDown = UiThemeFactory.CreatePillButton("−", false, "Lower Y-Slice Cutaway (PageDown / Shift+Scroll)", 11, 6, 5);
-        sliceDown.Pressed += () => StepSliceLayer(-1);
-
-        _sliceLabelButton = UiThemeFactory.CreatePillButton("Y: All", false, "Click to toggle Y-Layer Cutaway (PageUp/PageDown)", 11, 8, 5);
-        _sliceLabelButton.Pressed += ToggleSliceMode;
-
-        var sliceUp = UiThemeFactory.CreatePillButton("+", false, "Raise Y-Slice Cutaway (PageUp / Shift+Scroll)", 11, 6, 5);
-        sliceUp.Pressed += () => StepSliceLayer(+1);
-
-        row.AddChild(sliceDown);
-        row.AddChild(_sliceLabelButton);
-        row.AddChild(sliceUp);
+            foreach (var kv in Services.Catalog.Pieces)
+            {
+                if (!addedIds.Add(kv.Key)) continue;
+                row.AddChild(CreatePieceDockButton(kv.Key, kv.Value.DisplayName));
+            }
+        }
 
         return row;
+    }
+
+    private Button CreatePieceDockButton(string pid, string shortLabel)
+    {
+        string tip = shortLabel;
+        if (Services?.Catalog.Pieces.TryGetValue(pid, out var spec) == true)
+        {
+            tip = $"{spec.DisplayName} ({spec.SizeMeters[0].ToString("0.#", CultureInfo.InvariantCulture)}×{spec.SizeMeters[1].ToString("0.#", CultureInfo.InvariantCulture)}×{spec.SizeMeters[2].ToString("0.#", CultureInfo.InvariantCulture)}m)";
+            if (spec.SupportBonus > 0f) tip += $" · +{spec.SupportBonus.ToString("0.##", CultureInfo.InvariantCulture)} Support";
+            if (spec.SpanBonus > 0) tip += $" · +{spec.SpanBonus} Span";
+            if (spec.HasGlassPane) tip += " · Glazed";
+        }
+
+        var btn = UiThemeFactory.CreatePillButton(shortLabel, true, tip, 11, 7, 4);
+        btn.Pressed += () =>
+        {
+            if (Services == null) return;
+            Services.SelectedPieceId = pid;
+            Services.SetMode(SandboxMode.Build);
+            UpdatePieceSelectionVisuals();
+        };
+        _pieceButtons[pid] = btn;
+        return btn;
     }
 
     private Control BuildPrebuiltsRow()
@@ -1289,15 +1312,15 @@ public partial class MinimalSandboxHud : CanvasLayer
                 ToggleMode = true,
                 FocusMode = Control.FocusModeEnum.None,
                 MouseDefaultCursorShape = Control.CursorShape.PointingHand,
-                CustomMinimumSize = new Vector2(26f, 26f),
+                CustomMinimumSize = new Vector2(24f, 24f),
                 TooltipText = tip,
                 Icon = UiThemeFactory.BuildSwatchTexture(swatchColor, 14),
                 IconAlignment = HorizontalAlignment.Center
             };
-            btn.AddThemeStyleboxOverride("normal", UiThemeFactory.CreateButtonStyle(UiThemeFactory.SurfaceButton, UiThemeFactory.BorderHairline, 6, 4, 4));
-            btn.AddThemeStyleboxOverride("hover", UiThemeFactory.CreateButtonStyle(UiThemeFactory.SurfaceButtonHover, UiThemeFactory.BorderHairlineStrong, 6, 4, 4));
-            btn.AddThemeStyleboxOverride("pressed", UiThemeFactory.CreateButtonStyle(UiThemeFactory.GlassLight, UiThemeFactory.GlassLight, 6, 4, 4));
-            btn.AddThemeStyleboxOverride("hover_pressed", UiThemeFactory.CreateButtonStyle(UiThemeFactory.GlassLightHover, UiThemeFactory.GlassLightHover, 6, 4, 4));
+            btn.AddThemeStyleboxOverride("normal", UiThemeFactory.CreateButtonStyle(UiThemeFactory.SurfaceButton, UiThemeFactory.BorderHairline, 6, 3, 3));
+            btn.AddThemeStyleboxOverride("hover", UiThemeFactory.CreateButtonStyle(UiThemeFactory.SurfaceButtonHover, UiThemeFactory.BorderHairlineStrong, 6, 3, 3));
+            btn.AddThemeStyleboxOverride("pressed", UiThemeFactory.CreateButtonStyle(UiThemeFactory.GlassLight, UiThemeFactory.GlassLight, 6, 3, 3));
+            btn.AddThemeStyleboxOverride("hover_pressed", UiThemeFactory.CreateButtonStyle(UiThemeFactory.GlassLightHover, UiThemeFactory.GlassLightHover, 6, 3, 3));
 
             btn.Pressed += () =>
             {
@@ -1697,6 +1720,7 @@ public partial class MinimalSandboxHud : CanvasLayer
         foreach (var kv in _modeButtons)
             kv.Value.SetPressedNoSignal(kv.Key == mode);
 
+        _buildMetaStrip.Visible = mode == SandboxMode.Build;
         _buildRow.Visible = mode == SandboxMode.Build;
         _prebuiltsRow.Visible = mode == SandboxMode.PrebuiltStamp;
         _propsRow.Visible = mode == SandboxMode.PropPlace;

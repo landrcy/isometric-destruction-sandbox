@@ -61,6 +61,16 @@
     },
     {
       "pos": [
+        2,
+        0,
+        0
+      ],
+      "rot_y": 0,
+      "piece": "door_wall",
+      "mat": "concrete"
+    },
+    {
+      "pos": [
         3,
         0,
         0
@@ -85,7 +95,7 @@
         0,
         4
       ],
-      "rot_y": 2,
+      "rot_y": 0,
       "piece": "pillar",
       "mat": "concrete"
     },
@@ -115,7 +125,7 @@
         0,
         2
       ],
-      "rot_y": 1,
+      "rot_y": 0,
       "piece": "pillar",
       "mat": "concrete"
     },
@@ -145,7 +155,7 @@
         0,
         2
       ],
-      "rot_y": 3,
+      "rot_y": 0,
       "piece": "pillar",
       "mat": "concrete"
     },
@@ -167,7 +177,7 @@
       ],
       "rot_y": 0,
       "piece": "pillar",
-      "mat": "concrete"
+      "mat": "steel"
     },
     {
       "pos": [
@@ -187,7 +197,7 @@
       ],
       "rot_y": 0,
       "piece": "pillar",
-      "mat": "concrete"
+      "mat": "steel"
     },
     {
       "pos": [
@@ -232,6 +242,16 @@
     {
       "pos": [
         1,
+        1,
+        0
+      ],
+      "rot_y": 0,
+      "piece": "window_wall",
+      "mat": "concrete"
+    },
+    {
+      "pos": [
+        2,
         1,
         0
       ],
@@ -251,31 +271,21 @@
     },
     {
       "pos": [
+        1,
+        1,
+        4
+      ],
+      "rot_y": 2,
+      "piece": "window_wall",
+      "mat": "concrete"
+    },
+    {
+      "pos": [
         2,
         1,
-        0
+        4
       ],
       "rot_y": 0,
-      "piece": "window_wall",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        1,
-        1,
-        4
-      ],
-      "rot_y": 2,
-      "piece": "window_wall",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        2,
-        1,
-        4
-      ],
-      "rot_y": 2,
       "piece": "pillar",
       "mat": "concrete"
     },
@@ -305,7 +315,7 @@
         1,
         2
       ],
-      "rot_y": 1,
+      "rot_y": 0,
       "piece": "pillar",
       "mat": "concrete"
     },
@@ -335,7 +345,7 @@
         1,
         2
       ],
-      "rot_y": 3,
+      "rot_y": 0,
       "piece": "pillar",
       "mat": "concrete"
     },
@@ -357,7 +367,7 @@
       ],
       "rot_y": 0,
       "piece": "pillar",
-      "mat": "concrete"
+      "mat": "steel"
     },
     {
       "pos": [
@@ -377,7 +387,7 @@
       ],
       "rot_y": 0,
       "piece": "pillar",
-      "mat": "concrete"
+      "mat": "steel"
     },
     {
       "pos": [
@@ -447,7 +457,7 @@
       ],
       "rot_y": 0,
       "piece": "pillar",
-      "mat": "concrete"
+      "mat": "steel"
     },
     {
       "pos": [
@@ -457,7 +467,7 @@
       ],
       "rot_y": 0,
       "piece": "pillar",
-      "mat": "concrete"
+      "mat": "steel"
     },
     {
       "pos": [
@@ -467,7 +477,7 @@
       ],
       "rot_y": 0,
       "piece": "pillar",
-      "mat": "concrete"
+      "mat": "steel"
     },
     {
       "pos": [
@@ -477,7 +487,7 @@
       ],
       "rot_y": 0,
       "piece": "pillar",
-      "mat": "concrete"
+      "mat": "steel"
     },
     {
       "pos": [
@@ -486,28 +496,8 @@
         0
       ],
       "rot_y": 0,
-      "piece": "window_wall",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        3,
-        2,
-        0
-      ],
-      "rot_y": 0,
-      "piece": "window_wall",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        2,
-        2,
-        0
-      ],
-      "rot_y": 0,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -516,8 +506,18 @@
         4
       ],
       "rot_y": 2,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        2,
+        2,
+        0
+      ],
+      "rot_y": 0,
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -526,8 +526,18 @@
         4
       ],
       "rot_y": 2,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        3,
+        2,
+        0
+      ],
+      "rot_y": 0,
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -536,8 +546,8 @@
         4
       ],
       "rot_y": 2,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -546,28 +556,8 @@
         1
       ],
       "rot_y": 1,
-      "piece": "window_wall",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        0,
-        2,
-        2
-      ],
-      "rot_y": 1,
-      "piece": "window_wall",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        0,
-        2,
-        3
-      ],
-      "rot_y": 1,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -576,8 +566,18 @@
         1
       ],
       "rot_y": 3,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        0,
+        2,
+        2
+      ],
+      "rot_y": 1,
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -586,8 +586,18 @@
         2
       ],
       "rot_y": 3,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        0,
+        2,
+        3
+      ],
+      "rot_y": 1,
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -596,8 +606,8 @@
         3
       ],
       "rot_y": 3,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -697,7 +707,7 @@
       ],
       "rot_y": 0,
       "piece": "pillar",
-      "mat": "concrete"
+      "mat": "steel"
     },
     {
       "pos": [
@@ -707,7 +717,7 @@
       ],
       "rot_y": 0,
       "piece": "pillar",
-      "mat": "concrete"
+      "mat": "steel"
     },
     {
       "pos": [
@@ -717,7 +727,7 @@
       ],
       "rot_y": 0,
       "piece": "pillar",
-      "mat": "concrete"
+      "mat": "steel"
     },
     {
       "pos": [
@@ -727,7 +737,7 @@
       ],
       "rot_y": 0,
       "piece": "pillar",
-      "mat": "concrete"
+      "mat": "steel"
     },
     {
       "pos": [
@@ -736,28 +746,8 @@
         0
       ],
       "rot_y": 0,
-      "piece": "window_wall",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        3,
-        3,
-        0
-      ],
-      "rot_y": 0,
-      "piece": "window_wall",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        2,
-        3,
-        0
-      ],
-      "rot_y": 0,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -766,8 +756,18 @@
         4
       ],
       "rot_y": 2,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        2,
+        3,
+        0
+      ],
+      "rot_y": 0,
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -776,8 +776,18 @@
         4
       ],
       "rot_y": 2,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        3,
+        3,
+        0
+      ],
+      "rot_y": 0,
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -786,8 +796,8 @@
         4
       ],
       "rot_y": 2,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -796,28 +806,8 @@
         1
       ],
       "rot_y": 1,
-      "piece": "window_wall",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        0,
-        3,
-        2
-      ],
-      "rot_y": 1,
-      "piece": "window_wall",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        0,
-        3,
-        3
-      ],
-      "rot_y": 1,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -826,8 +816,18 @@
         1
       ],
       "rot_y": 3,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        0,
+        3,
+        2
+      ],
+      "rot_y": 1,
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -836,8 +836,18 @@
         2
       ],
       "rot_y": 3,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        0,
+        3,
+        3
+      ],
+      "rot_y": 1,
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -846,8 +856,8 @@
         3
       ],
       "rot_y": 3,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -947,7 +957,7 @@
       ],
       "rot_y": 0,
       "piece": "pillar",
-      "mat": "concrete"
+      "mat": "steel"
     },
     {
       "pos": [
@@ -957,7 +967,7 @@
       ],
       "rot_y": 0,
       "piece": "pillar",
-      "mat": "concrete"
+      "mat": "steel"
     },
     {
       "pos": [
@@ -967,7 +977,7 @@
       ],
       "rot_y": 0,
       "piece": "pillar",
-      "mat": "concrete"
+      "mat": "steel"
     },
     {
       "pos": [
@@ -977,7 +987,7 @@
       ],
       "rot_y": 0,
       "piece": "pillar",
-      "mat": "concrete"
+      "mat": "steel"
     },
     {
       "pos": [
@@ -986,28 +996,8 @@
         0
       ],
       "rot_y": 0,
-      "piece": "window_wall",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        3,
-        4,
-        0
-      ],
-      "rot_y": 0,
-      "piece": "window_wall",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        2,
-        4,
-        0
-      ],
-      "rot_y": 0,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -1016,8 +1006,18 @@
         4
       ],
       "rot_y": 2,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        2,
+        4,
+        0
+      ],
+      "rot_y": 0,
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -1026,8 +1026,18 @@
         4
       ],
       "rot_y": 2,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        3,
+        4,
+        0
+      ],
+      "rot_y": 0,
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -1036,8 +1046,8 @@
         4
       ],
       "rot_y": 2,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -1046,28 +1056,8 @@
         1
       ],
       "rot_y": 1,
-      "piece": "window_wall",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        0,
-        4,
-        2
-      ],
-      "rot_y": 1,
-      "piece": "window_wall",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        0,
-        4,
-        3
-      ],
-      "rot_y": 1,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -1076,8 +1066,18 @@
         1
       ],
       "rot_y": 3,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        0,
+        4,
+        2
+      ],
+      "rot_y": 1,
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -1086,8 +1086,18 @@
         2
       ],
       "rot_y": 3,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        0,
+        4,
+        3
+      ],
+      "rot_y": 1,
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -1096,8 +1106,8 @@
         3
       ],
       "rot_y": 3,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -1196,108 +1206,8 @@
         0
       ],
       "rot_y": 0,
-      "piece": "floor_slab",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        0,
-        5,
-        1
-      ],
-      "rot_y": 0,
-      "piece": "floor_slab",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        0,
-        5,
-        2
-      ],
-      "rot_y": 0,
-      "piece": "floor_slab",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        0,
-        5,
-        3
-      ],
-      "rot_y": 0,
-      "piece": "floor_slab",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        0,
-        5,
-        4
-      ],
-      "rot_y": 0,
-      "piece": "floor_slab",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        1,
-        5,
-        0
-      ],
-      "rot_y": 0,
-      "piece": "floor_slab",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        1,
-        5,
-        4
-      ],
-      "rot_y": 0,
-      "piece": "floor_slab",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        2,
-        5,
-        0
-      ],
-      "rot_y": 0,
-      "piece": "floor_slab",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        2,
-        5,
-        4
-      ],
-      "rot_y": 0,
-      "piece": "floor_slab",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        3,
-        5,
-        0
-      ],
-      "rot_y": 0,
-      "piece": "floor_slab",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        3,
-        5,
-        4
-      ],
-      "rot_y": 0,
-      "piece": "floor_slab",
-      "mat": "concrete"
+      "piece": "pillar",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -1306,38 +1216,18 @@
         0
       ],
       "rot_y": 0,
-      "piece": "floor_slab",
-      "mat": "concrete"
+      "piece": "pillar",
+      "mat": "steel"
     },
     {
       "pos": [
-        4,
+        0,
         5,
-        1
+        4
       ],
       "rot_y": 0,
-      "piece": "floor_slab",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        4,
-        5,
-        2
-      ],
-      "rot_y": 0,
-      "piece": "floor_slab",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        4,
-        5,
-        3
-      ],
-      "rot_y": 0,
-      "piece": "floor_slab",
-      "mat": "concrete"
+      "piece": "pillar",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -1346,88 +1236,128 @@
         4
       ],
       "rot_y": 0,
-      "piece": "floor_slab",
-      "mat": "concrete"
+      "piece": "pillar",
+      "mat": "steel"
     },
     {
       "pos": [
         1,
         5,
-        1
+        0
       ],
       "rot_y": 0,
-      "piece": "pillar",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        3,
-        5,
-        1
-      ],
-      "rot_y": 0,
-      "piece": "pillar",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
         1,
         5,
-        3
-      ],
-      "rot_y": 0,
-      "piece": "pillar",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        3,
-        5,
-        3
-      ],
-      "rot_y": 0,
-      "piece": "pillar",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        2,
-        5,
-        1
-      ],
-      "rot_y": 0,
-      "piece": "window_wall",
-      "mat": "concrete"
-    },
-    {
-      "pos": [
-        2,
-        5,
-        3
+        4
       ],
       "rot_y": 2,
-      "piece": "wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
-        1,
+        2,
+        5,
+        0
+      ],
+      "rot_y": 0,
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        2,
+        5,
+        4
+      ],
+      "rot_y": 2,
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        3,
+        5,
+        0
+      ],
+      "rot_y": 0,
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        3,
+        5,
+        4
+      ],
+      "rot_y": 2,
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        0,
+        5,
+        1
+      ],
+      "rot_y": 1,
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        4,
+        5,
+        1
+      ],
+      "rot_y": 3,
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        0,
         5,
         2
       ],
       "rot_y": 1,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
-        3,
+        4,
         5,
         2
       ],
       "rot_y": 3,
-      "piece": "window_wall",
-      "mat": "concrete"
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        0,
+        5,
+        3
+      ],
+      "rot_y": 1,
+      "piece": "curtain_wall",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        4,
+        5,
+        3
+      ],
+      "rot_y": 3,
+      "piece": "curtain_wall",
+      "mat": "steel"
     },
     {
       "pos": [
@@ -1441,7 +1371,97 @@
     },
     {
       "pos": [
+        2,
+        5,
+        1
+      ],
+      "rot_y": 2,
+      "piece": "stairs",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        2,
+        5,
+        3
+      ],
+      "rot_y": 0,
+      "piece": "pillar",
+      "mat": "concrete"
+    },
+    {
+      "pos": [
         1,
+        5,
+        1
+      ],
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        3,
+        5,
+        1
+      ],
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        1,
+        5,
+        3
+      ],
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        3,
+        5,
+        3
+      ],
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        1,
+        5,
+        2
+      ],
+      "rot_y": 0,
+      "piece": "beam",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        3,
+        5,
+        2
+      ],
+      "rot_y": 0,
+      "piece": "beam",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        0,
+        6,
+        0
+      ],
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "concrete"
+    },
+    {
+      "pos": [
+        0,
         6,
         1
       ],
@@ -1451,6 +1471,56 @@
     },
     {
       "pos": [
+        0,
+        6,
+        2
+      ],
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "concrete"
+    },
+    {
+      "pos": [
+        0,
+        6,
+        3
+      ],
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "concrete"
+    },
+    {
+      "pos": [
+        0,
+        6,
+        4
+      ],
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "concrete"
+    },
+    {
+      "pos": [
+        1,
+        6,
+        0
+      ],
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "concrete"
+    },
+    {
+      "pos": [
+        1,
+        6,
+        1
+      ],
+      "rot_y": 0,
+      "piece": "rooftop_hvac",
+      "mat": "steel"
+    },
+    {
+      "pos": [
         1,
         6,
         2
@@ -1464,6 +1534,26 @@
         1,
         6,
         3
+      ],
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        1,
+        6,
+        4
+      ],
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "concrete"
+    },
+    {
+      "pos": [
+        2,
+        6,
+        0
       ],
       "rot_y": 0,
       "piece": "floor_slab",
@@ -1495,15 +1585,15 @@
         6,
         3
       ],
-      "rot_y": 0,
-      "piece": "floor_slab",
+      "rot_y": 2,
+      "piece": "rooftop_hvac",
       "mat": "steel"
     },
     {
       "pos": [
-        3,
+        2,
         6,
-        1
+        4
       ],
       "rot_y": 0,
       "piece": "floor_slab",
@@ -1513,7 +1603,17 @@
       "pos": [
         3,
         6,
-        2
+        0
+      ],
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "concrete"
+    },
+    {
+      "pos": [
+        3,
+        6,
+        1
       ],
       "rot_y": 0,
       "piece": "floor_slab",
@@ -1523,7 +1623,77 @@
       "pos": [
         3,
         6,
+        2
+      ],
+      "rot_y": 1,
+      "piece": "rooftop_hvac",
+      "mat": "concrete"
+    },
+    {
+      "pos": [
+        3,
+        6,
         3
+      ],
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "steel"
+    },
+    {
+      "pos": [
+        3,
+        6,
+        4
+      ],
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "concrete"
+    },
+    {
+      "pos": [
+        4,
+        6,
+        0
+      ],
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "concrete"
+    },
+    {
+      "pos": [
+        4,
+        6,
+        1
+      ],
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "concrete"
+    },
+    {
+      "pos": [
+        4,
+        6,
+        2
+      ],
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "concrete"
+    },
+    {
+      "pos": [
+        4,
+        6,
+        3
+      ],
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "concrete"
+    },
+    {
+      "pos": [
+        4,
+        6,
+        4
       ],
       "rot_y": 0,
       "piece": "floor_slab",

@@ -5,7 +5,7 @@
     "size_meters": [
       2,
       2,
-      0.36
+      0.28
     ],
     "grid_footprint": [
       1,
@@ -18,8 +18,8 @@
     "span_bonus": 0,
     "is_vertical_support": true,
     "is_horizontal_beam": false,
-    "bevel_width": 0.022,
-    "fracture_chunk_count": 9,
+    "bevel_width": 0.016,
+    "fracture_chunk_count": 10,
     "grain_stretch": [
       1,
       1,
@@ -37,7 +37,7 @@
     "size_meters": [
       2,
       2,
-      0.36
+      0.28
     ],
     "grid_footprint": [
       1,
@@ -50,8 +50,8 @@
     "span_bonus": 0,
     "is_vertical_support": true,
     "is_horizontal_beam": false,
-    "bevel_width": 0.022,
-    "fracture_chunk_count": 8,
+    "bevel_width": 0.016,
+    "fracture_chunk_count": 9,
     "grain_stretch": [
       1,
       1,
@@ -64,12 +64,44 @@
     ]
   },
   {
-    "id": "pillar",
-    "display_name": "Pillar",
+    "id": "curtain_wall",
+    "display_name": "Curtain Wall",
     "size_meters": [
-      0.62,
       2,
-      0.62
+      2,
+      0.22
+    ],
+    "grid_footprint": [
+      1,
+      1,
+      1
+    ],
+    "has_glass_pane": true,
+    "mass_scale": 0.62,
+    "support_bonus": 0,
+    "span_bonus": 0,
+    "is_vertical_support": true,
+    "is_horizontal_beam": false,
+    "bevel_width": 0.012,
+    "fracture_chunk_count": 8,
+    "grain_stretch": [
+      1,
+      1,
+      1
+    ],
+    "intact_mesh_path": "res://assets/meshes/intact/curtain_wall.glb",
+    "fracture_variant_paths": [
+      "res://assets/meshes/fractured/curtain_wall_frac_a.glb",
+      "res://assets/meshes/fractured/curtain_wall_frac_b.glb"
+    ]
+  },
+  {
+    "id": "door_wall",
+    "display_name": "Door / Bay Wall",
+    "size_meters": [
+      2,
+      2,
+      0.28
     ],
     "grid_footprint": [
       1,
@@ -77,16 +109,48 @@
       1
     ],
     "has_glass_pane": false,
-    "mass_scale": 0.65,
-    "support_bonus": 0.25,
+    "mass_scale": 0.8,
+    "support_bonus": 0,
     "span_bonus": 0,
     "is_vertical_support": true,
     "is_horizontal_beam": false,
-    "bevel_width": 0.02,
-    "fracture_chunk_count": 6,
+    "bevel_width": 0.016,
+    "fracture_chunk_count": 9,
+    "grain_stretch": [
+      1,
+      1,
+      1
+    ],
+    "intact_mesh_path": "res://assets/meshes/intact/door_wall.glb",
+    "fracture_variant_paths": [
+      "res://assets/meshes/fractured/door_wall_frac_a.glb",
+      "res://assets/meshes/fractured/door_wall_frac_b.glb"
+    ]
+  },
+  {
+    "id": "pillar",
+    "display_name": "Pillar",
+    "size_meters": [
+      0.38,
+      2,
+      0.38
+    ],
+    "grid_footprint": [
+      1,
+      1,
+      1
+    ],
+    "has_glass_pane": false,
+    "mass_scale": 0.62,
+    "support_bonus": 0.28,
+    "span_bonus": 0,
+    "is_vertical_support": true,
+    "is_horizontal_beam": false,
+    "bevel_width": 0.014,
+    "fracture_chunk_count": 7,
     "grain_stretch": [
       0.6,
-      2.2,
+      2.3,
       0.6
     ],
     "intact_mesh_path": "res://assets/meshes/intact/pillar.glb",
@@ -99,9 +163,9 @@
     "id": "floor_slab",
     "display_name": "Floor Slab",
     "size_meters": [
-      2.04,
-      0.36,
-      2.04
+      2.02,
+      0.26,
+      2.02
     ],
     "grid_footprint": [
       1,
@@ -109,13 +173,13 @@
       1
     ],
     "has_glass_pane": false,
-    "mass_scale": 1.15,
+    "mass_scale": 1.1,
     "support_bonus": 0,
     "span_bonus": 0,
     "is_vertical_support": false,
     "is_horizontal_beam": true,
-    "bevel_width": 0.02,
-    "fracture_chunk_count": 10,
+    "bevel_width": 0.014,
+    "fracture_chunk_count": 11,
     "grain_stretch": [
       1,
       1,
@@ -128,12 +192,12 @@
     ]
   },
   {
-    "id": "beam",
-    "display_name": "Beam / Girder",
+    "id": "road_deck",
+    "display_name": "Road Deck",
     "size_meters": [
-      2,
-      0.44,
-      0.44
+      2.02,
+      0.34,
+      2.04
     ],
     "grid_footprint": [
       1,
@@ -141,13 +205,45 @@
       1
     ],
     "has_glass_pane": false,
-    "mass_scale": 0.62,
+    "mass_scale": 1.15,
     "support_bonus": 0,
     "span_bonus": 1,
     "is_vertical_support": false,
     "is_horizontal_beam": true,
-    "bevel_width": 0.018,
-    "fracture_chunk_count": 6,
+    "bevel_width": 0.014,
+    "fracture_chunk_count": 10,
+    "grain_stretch": [
+      1,
+      1,
+      1
+    ],
+    "intact_mesh_path": "res://assets/meshes/intact/road_deck.glb",
+    "fracture_variant_paths": [
+      "res://assets/meshes/fractured/road_deck_frac_a.glb",
+      "res://assets/meshes/fractured/road_deck_frac_b.glb"
+    ]
+  },
+  {
+    "id": "beam",
+    "display_name": "Beam / Girder",
+    "size_meters": [
+      2,
+      0.34,
+      0.32
+    ],
+    "grid_footprint": [
+      1,
+      1,
+      1
+    ],
+    "has_glass_pane": false,
+    "mass_scale": 0.58,
+    "support_bonus": 0,
+    "span_bonus": 1,
+    "is_vertical_support": false,
+    "is_horizontal_beam": true,
+    "bevel_width": 0.012,
+    "fracture_chunk_count": 7,
     "grain_stretch": [
       2.4,
       0.6,
@@ -164,8 +260,8 @@
     "display_name": "Sloped Roof",
     "size_meters": [
       2.04,
-      2.04,
-      2.04
+      1.35,
+      2.16
     ],
     "grid_footprint": [
       1,
@@ -173,13 +269,13 @@
       1
     ],
     "has_glass_pane": false,
-    "mass_scale": 0.85,
+    "mass_scale": 0.72,
     "support_bonus": 0,
     "span_bonus": 0,
     "is_vertical_support": false,
     "is_horizontal_beam": true,
-    "bevel_width": 0.022,
-    "fracture_chunk_count": 8,
+    "bevel_width": 0.014,
+    "fracture_chunk_count": 9,
     "grain_stretch": [
       1,
       1,
@@ -205,13 +301,13 @@
       1
     ],
     "has_glass_pane": false,
-    "mass_scale": 0.95,
+    "mass_scale": 0.9,
     "support_bonus": 0,
     "span_bonus": 0,
     "is_vertical_support": true,
     "is_horizontal_beam": true,
-    "bevel_width": 0.016,
-    "fracture_chunk_count": 8,
+    "bevel_width": 0.012,
+    "fracture_chunk_count": 9,
     "grain_stretch": [
       1,
       1,
@@ -229,7 +325,7 @@
     "size_meters": [
       2,
       2,
-      0.36
+      0.28
     ],
     "grid_footprint": [
       1,
@@ -237,13 +333,13 @@
       1
     ],
     "has_glass_pane": false,
-    "mass_scale": 0.55,
-    "support_bonus": 0.35,
+    "mass_scale": 0.52,
+    "support_bonus": 0.38,
     "span_bonus": 1,
     "is_vertical_support": true,
     "is_horizontal_beam": true,
-    "bevel_width": 0.018,
-    "fracture_chunk_count": 6,
+    "bevel_width": 0.012,
+    "fracture_chunk_count": 7,
     "grain_stretch": [
       1,
       1,
@@ -253,6 +349,70 @@
     "fracture_variant_paths": [
       "res://assets/meshes/fractured/support_brace_frac_a.glb",
       "res://assets/meshes/fractured/support_brace_frac_b.glb"
+    ]
+  },
+  {
+    "id": "truss_span",
+    "display_name": "Lattice Truss",
+    "size_meters": [
+      2,
+      2,
+      0.34
+    ],
+    "grid_footprint": [
+      1,
+      1,
+      1
+    ],
+    "has_glass_pane": false,
+    "mass_scale": 0.55,
+    "support_bonus": 0.42,
+    "span_bonus": 2,
+    "is_vertical_support": true,
+    "is_horizontal_beam": true,
+    "bevel_width": 0.01,
+    "fracture_chunk_count": 8,
+    "grain_stretch": [
+      1,
+      1,
+      1
+    ],
+    "intact_mesh_path": "res://assets/meshes/intact/truss_span.glb",
+    "fracture_variant_paths": [
+      "res://assets/meshes/fractured/truss_span_frac_a.glb",
+      "res://assets/meshes/fractured/truss_span_frac_b.glb"
+    ]
+  },
+  {
+    "id": "rooftop_hvac",
+    "display_name": "Rooftop HVAC",
+    "size_meters": [
+      1.85,
+      1.35,
+      1.85
+    ],
+    "grid_footprint": [
+      1,
+      1,
+      1
+    ],
+    "has_glass_pane": false,
+    "mass_scale": 0.48,
+    "support_bonus": 0,
+    "span_bonus": 0,
+    "is_vertical_support": false,
+    "is_horizontal_beam": false,
+    "bevel_width": 0.012,
+    "fracture_chunk_count": 7,
+    "grain_stretch": [
+      1,
+      1,
+      1
+    ],
+    "intact_mesh_path": "res://assets/meshes/intact/rooftop_hvac.glb",
+    "fracture_variant_paths": [
+      "res://assets/meshes/fractured/rooftop_hvac_frac_a.glb",
+      "res://assets/meshes/fractured/rooftop_hvac_frac_b.glb"
     ]
   }
 ]

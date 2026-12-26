@@ -34,6 +34,8 @@ uniform float u_ao_strength : hint_range(0.0, 2.0) = 0.85;
 uniform float u_parallax_depth : hint_range(0.0, 0.04) = 0.014;
 uniform float u_micro_detail_strength : hint_range(0.0, 1.0) = 0.22;
 uniform float u_macro_weathering : hint_range(0.0, 1.0) = 0.55;
+uniform float u_flammable : hint_range(0.0, 1.0) = 0.0;
+uniform float u_force_local_triplanar : hint_range(0.0, 1.0) = 0.0;
 uniform float u_triplanar_scale : hint_range(0.05, 6.0) = 0.5;
 uniform float u_triplanar_sharpness : hint_range(1.0, 16.0) = 6.0;
 
@@ -156,7 +158,7 @@ void fragment() {
 		SPECULAR = 0.22;
 		EMISSION = stress_col * (stress_blend * 0.16);
 	} else {
-		float use_local = step(0.5, u_local_triplanar);
+		float use_local = max(step(0.5, u_local_triplanar), step(0.5, u_force_local_triplanar));
 		vec3 tri_pos = mix(v_world_pos, v_local_pos, use_local);
 		vec3 tri_nrm = normalize(mix(v_world_normal, v_local_normal, use_local));
 
@@ -279,41 +281,58 @@ void fragment() {
 			CLEARCOAT_ROUGHNESS = 0.04;
 		}
 
-		// Soot accumulation near fires
-		float soot = clamp(u_soot, 0.0, 1.0);
+		// Realistic rising smoke soot streaks (vertically stretched dark carbon soot on masonry/concrete/steel)
+		float char_in = clamp(u_char, 0.0, 1.0);
+		float is_flammable = step(0.25, u_flammable);
+		// Non-flammable materials (concrete/brick/steel/asphalt) NEVER get ember cracks — only soot!
+		float soot = clamp(u_soot + (1.0 - is_flammable) * char_in * 0.65, 0.0, 1.0);
 		if (soot > 0.005) {
-			float soot_noise = fbm3(tri_pos * 1.45 + vec3(0.0, -0.35, 0.0));
-			float soot_mask = clamp(soot * (0.55 + soot_noise * 0.85), 0.0, 1.0);
-			albedo = mix(albedo, vec3(0.022, 0.020, 0.019), soot_mask * 0.92);
-			roughness = mix(roughness, 0.95, soot_mask * 0.85);
-			metallic *= (1.0 - soot_mask * 0.85);
+			vec3 plume_p = vec3(tri_pos.x * 1.15, tri_pos.y * 0.32, tri_pos.z * 1.15);
+			float soot_plume = fbm3(plume_p + vec3(0.0, -0.45, 0.0));
+			float soot_fine = fbm3(tri_pos * 2.8);
+			float soot_mask = clamp(soot * (0.48 + soot_plume * 0.72 + (soot_fine - 0.5) * 0.25), 0.0, 1.0);
+			albedo = mix(albedo, vec3(0.024, 0.023, 0.022), soot_mask * 0.94);
+			roughness = mix(roughness, 0.96, soot_mask * 0.90);
+			specular = mix(specular, 0.16, soot_mask * 0.75);
+			metallic *= (1.0 - soot_mask * 0.88);
 		}
 
-		// Burning wood charring + incandescent orange ember cracks at active burn edge
-		float char_amt = clamp(u_char, 0.0, 1.0);
-		if (char_amt > 0.005) {
-			float macro_burn = fbm3(tri_pos * 1.85);
-			float crack_field = fbm3(tri_pos * 7.8 + vec3(4.2, 1.9, 8.7));
-			float cracks = 1.0 - smoothstep(0.03, 0.16, abs(crack_field - 0.5));
+		// Realistic matte jet-black charred timber (NO orange lava polka-dot blotches!)
+		// Wood carbonizes smoothly into deep matte charcoal with dark cracked micro-relief and
+		// ultra-thin hairline deep-crevice ember veins (< 4% surface area, strictly on active burn front).
+		if (is_flammable > 0.5 && char_in > 0.005) {
+			// Continuous heat-scorch sweep with subtle vertical wood-grain feathering (not circular leopard spots)
+			float grain_var = (fbm3(vec3(tri_pos.x * 2.2, tri_pos.y * 0.65, tri_pos.z * 2.2)) - 0.5) * 0.28;
+			float height_bias = fract(v_world_pos.y * 0.5) * 0.24; // Char rises naturally from bottom of each piece
+			float char_front = char_in * 1.32 - height_bias + grain_var;
+			float char_mask = smoothstep(0.08, 0.42, char_front);
+			float scorch_halo = smoothstep(-0.08, 0.22, char_front) * (1.0 - char_mask);
 
-			float burn_threshold = char_amt * 1.35 - 0.15;
-			float char_mask = smoothstep(burn_threshold - 0.22, burn_threshold + 0.05, 1.0 - macro_burn);
-			char_mask = clamp(max(char_mask, char_amt * 0.72), 0.0, 1.0);
+			// Dark alligator-charcoal micro-cracks (deep dark relief, NOT glowing blotches)
+			float c1 = fbm3(tri_pos * 9.5 + vec3(3.1, 1.7, 6.4));
+			float c2 = fbm3(tri_pos * 19.0 + vec3(8.3, 4.9, 2.1));
+			float hairline_vein = (1.0 - smoothstep(0.004, 0.020, abs(c1 - 0.5)))
+				* (1.0 - smoothstep(0.010, 0.055, abs(c2 - 0.5)));
+			float dark_fissure = 1.0 - smoothstep(0.01, 0.075, abs(c1 - 0.5));
 
-			vec3 charcoal_col = vec3(0.014, 0.012, 0.011) * (0.75 + 0.5 * (1.0 - cracks));
-			albedo = mix(albedo, charcoal_col, char_mask * 0.96);
-			roughness = mix(roughness, 0.94, char_mask);
+			// Subtle dark espresso heat-scorch transition right ahead of carbonization
+			albedo = mix(albedo, albedo * vec3(0.28, 0.20, 0.14), scorch_halo * 0.85);
+
+			// True matte jet-black carbonized charcoal with fine dark fissure relief
+			vec3 charcoal_col = vec3(0.024, 0.022, 0.021) * (1.0 - dark_fissure * 0.45);
+			albedo = mix(albedo, charcoal_col, char_mask * 0.98);
+			roughness = mix(roughness, 0.96, char_mask);
+			specular = mix(specular, 0.14, char_mask);
 			metallic *= (1.0 - char_mask);
 
-			float burn_edge_band = exp(-pow((1.0 - macro_burn - burn_threshold) * 4.2, 2.0));
-			float active_burn = smoothstep(0.03, 0.18, char_amt) * (1.0 - smoothstep(0.88, 1.0, char_amt) * 0.45);
-			float ember_flicker = 0.78 + 0.22 * sin(u_sim_time * 9.5 + tri_pos.x * 5.0 + tri_pos.y * 7.0 + tri_pos.z * 4.0);
-			float dry_factor = 1.0 - smoothstep(0.05, 0.45, wet);
+			// Ultra-thin hairline ember veins strictly along the narrow active burn frontier (<4% area)
+			float narrow_front = exp(-pow((char_front - 0.34) * 9.5, 2.0));
+			float active_window = smoothstep(0.08, 0.22, char_in) * (1.0 - smoothstep(0.76, 0.94, char_in));
+			float subtle_flicker = 0.82 + 0.18 * sin(u_sim_time * 7.5 + tri_pos.x * 4.0 + tri_pos.y * 5.0);
+			float dry_factor = 1.0 - smoothstep(0.04, 0.30, wet);
 
-			float ember_core = cracks * (burn_edge_band * 1.25 + char_mask * 0.48) * active_burn * ember_flicker * dry_factor;
-			float ember_rim = burn_edge_band * active_burn * 0.40 * ember_flicker * dry_factor;
-
-			emission += vec3(5.2, 1.35, 0.12) * ember_core + vec3(2.2, 0.34, 0.03) * ember_rim;
+			float hairline_glow = pow(clamp(hairline_vein, 0.0, 1.0), 1.6) * narrow_front * active_window * subtle_flicker * dry_factor;
+			emission += vec3(1.55, 0.28, 0.025) * hairline_glow;
 		}
 
 		// Water wetness: realistic darkened porous albedo + glossy wet sheen (roughness -> 0.14)

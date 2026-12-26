@@ -1002,19 +1002,60 @@ public partial class LiveBuildController : Node3D, IBuildController
 
     private static List<MeshPart>? TryExtractPartsFromScene(string resourcePath)
     {
-        if (string.IsNullOrWhiteSpace(resourcePath) || !ResourceLoader.Exists(resourcePath))
+        if (string.IsNullOrWhiteSpace(resourcePath))
             return null;
 
         try
         {
-            Resource? res = ResourceLoader.Load(resourcePath);
-            if (res is Mesh directMesh)
-                return [new MeshPart(directMesh, Transform3D.Identity)];
+            if (ResourceLoader.Exists(resourcePath))
+            {
+                Resource? res = ResourceLoader.Load(resourcePath);
+                if (res is Mesh directMesh)
+                    return [new MeshPart(directMesh, Transform3D.Identity)];
 
-            if (res is not PackedScene packed)
+                if (res is PackedScene packed)
+                {
+                    Node? root = packed.Instantiate();
+                    if (root != null)
+                    {
+                        var parts = new List<MeshPart>();
+                        CollectMeshParts(root, Transform3D.Identity, parts);
+                        root.Free();
+                        if (parts.Count > 0)
+                            return parts;
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            GD.PushWarning($"[LiveBuildController] PackedScene load failed for '{resourcePath}', trying runtime GLTF: {ex.Message}");
+        }
+
+        // Runtime GLB fallback when newly exported Blender .glb assets have not been imported yet.
+        return TryLoadGlbRuntime(resourcePath);
+    }
+
+    private static List<MeshPart>? TryLoadGlbRuntime(string resourcePath)
+    {
+        if (!resourcePath.EndsWith(".glb", StringComparison.OrdinalIgnoreCase) &&
+            !resourcePath.EndsWith(".gltf", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        string absPath = ProjectSettings.GlobalizePath(resourcePath);
+        if (!File.Exists(absPath))
+            return null;
+
+        try
+        {
+            using var doc = new GltfDocument();
+            using var state = new GltfState();
+            if (doc.AppendFromFile(absPath, state) != Error.Ok)
                 return null;
 
-            Node? root = packed.Instantiate();
+            Node? root = doc.GenerateScene(state);
             if (root == null)
                 return null;
 
@@ -1025,7 +1066,7 @@ public partial class LiveBuildController : Node3D, IBuildController
         }
         catch (Exception ex)
         {
-            GD.PushWarning($"[LiveBuildController] Fallback mesh used for '{resourcePath}': {ex.Message}");
+            GD.PushWarning($"[LiveBuildController] Runtime GLTF fallback failed for '{resourcePath}': {ex.Message}");
             return null;
         }
     }
@@ -1069,6 +1110,11 @@ public partial class LiveBuildController : Node3D, IBuildController
         float half = GridSizeMeters * 0.5f;
         DrawGroundRect(worldBase.X - half, worldBase.X + half, worldBase.Z - half, worldBase.Z + half, GroundGuideY, subtleColor);
         DrawCornerBrackets(worldBase.X, worldBase.Z, half * 0.92f, 0.32f, GroundGuideY + 0.005f, lineColor);
+        if (!pieceId.Equals("pillar", StringComparison.OrdinalIgnoreCase) &&
+            !pieceId.Equals("floor_slab", StringComparison.OrdinalIgnoreCase))
+        {
+            DrawOrientationChevron(worldBase.X, worldBase.Z, half * 0.88f, rotY, GroundGuideY + 0.008f, lineColor);
+        }
 
         // Crisp vertical elevation drop-line + ground footprint ring for elevated ghost pieces (Y > 0).
         if (cell.Y > 0 && worldBase.Y > 0.05f)
@@ -1080,6 +1126,15 @@ public partial class LiveBuildController : Node3D, IBuildController
 
         _guideMesh.SurfaceEnd();
         _guideMeshInstance.Visible = true;
+    }
+
+    private void DrawOrientationChevron(float cx, float cz, float offset, int rotY, float y, Color color)
+    {
+        Vector3 tip = new Vector3(cx, y, cz) + RotateVectorXZ(new Vector3(0f, 0f, offset + 0.22f), rotY);
+        Vector3 leftWing = new Vector3(cx, y, cz) + RotateVectorXZ(new Vector3(-0.22f, 0f, offset - 0.04f), rotY);
+        Vector3 rightWing = new Vector3(cx, y, cz) + RotateVectorXZ(new Vector3(0.22f, 0f, offset - 0.04f), rotY);
+        AddLine(leftWing, tip, color);
+        AddLine(rightWing, tip, color);
     }
 
     private void UpdateBlueprintGuides(
@@ -1278,56 +1333,146 @@ public partial class LiveBuildController : Node3D, IBuildController
     {
         float sx = spec.SizeMeters.Length > 0 ? spec.SizeMeters[0] : 2.0f;
         float sy = spec.SizeMeters.Length > 1 ? spec.SizeMeters[1] : 2.0f;
-        float sz = spec.SizeMeters.Length > 2 ? spec.SizeMeters[2] : 0.35f;
+        float sz = spec.SizeMeters.Length > 2 ? spec.SizeMeters[2] : 0.28f;
 
         var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Triangles);
 
         switch (spec.Id.ToLowerInvariant())
         {
+            case "wall":
+                AppendBox(st, new Vector3(0f, 0.08f, 0f), new Vector3(sx, 0.16f, sz + 0.04f));
+                AppendBox(st, new Vector3(0f, sy * 0.5f, 0f), new Vector3(sx, sy, sz));
+                AppendBox(st, new Vector3(0f, sy - 0.05f, 0f), new Vector3(sx, 0.10f, sz + 0.03f));
+                break;
+
             case "window_wall":
-                // Four frame segments leaving a crisp central window opening.
-                AppendBox(st, new Vector3(0f, 0.30f, 0f), new Vector3(sx, 0.60f, sz));
-                AppendBox(st, new Vector3(0f, sy - 0.22f, 0f), new Vector3(sx, 0.44f, sz));
-                AppendBox(st, new Vector3(-sx * 0.36f, sy * 0.52f, 0f), new Vector3(sx * 0.28f, sy - 1.04f, sz));
-                AppendBox(st, new Vector3(sx * 0.36f, sy * 0.52f, 0f), new Vector3(sx * 0.28f, sy - 1.04f, sz));
-                AppendBox(st, new Vector3(0f, sy * 0.52f, 0f), new Vector3(sx * 0.46f, sy - 1.04f, 0.05f));
+                // Slender architectural wall with slim mullions, projecting sill/lintel, and recessed glass.
+                AppendBox(st, new Vector3(0f, 0.34f, 0f), new Vector3(sx, 0.68f, sz));
+                AppendBox(st, new Vector3(0f, sy - 0.20f, 0f), new Vector3(sx, 0.40f, sz));
+                AppendBox(st, new Vector3(-sx * 0.38f, sy * 0.57f, 0f), new Vector3(sx * 0.24f, sy - 1.08f, sz));
+                AppendBox(st, new Vector3(sx * 0.38f, sy * 0.57f, 0f), new Vector3(sx * 0.24f, sy - 1.08f, sz));
+                AppendBox(st, new Vector3(0f, 0.69f, 0f), new Vector3(sx * 0.60f, 0.06f, sz + 0.08f));
+                AppendBox(st, new Vector3(0f, sy - 0.39f, 0f), new Vector3(sx * 0.60f, 0.06f, sz + 0.08f));
+                AppendBox(st, new Vector3(0f, sy * 0.57f, 0f), new Vector3(0.045f, sy - 1.08f, 0.07f));
+                AppendBox(st, new Vector3(0f, sy * 0.57f, 0f), new Vector3(sx * 0.52f, 0.045f, 0.07f));
+                AppendBox(st, new Vector3(0f, sy * 0.57f, 0f), new Vector3(sx * 0.52f, sy - 1.08f, 0.03f));
+                break;
+
+            case "curtain_wall":
+                // Manhattan floor-to-ceiling skyscraper glazing: slim spandrel + razor-thin aluminum mullions + glass.
+                AppendBox(st, new Vector3(0f, 0.13f, 0f), new Vector3(sx, 0.26f, sz));
+                AppendBox(st, new Vector3(0f, sy - 0.04f, 0f), new Vector3(sx, 0.08f, sz * 0.72f));
+                AppendBox(st, new Vector3(-sx * 0.485f, sy * 0.5f, 0f), new Vector3(0.055f, sy, sz * 0.78f));
+                AppendBox(st, new Vector3(sx * 0.485f, sy * 0.5f, 0f), new Vector3(0.055f, sy, sz * 0.78f));
+                AppendBox(st, new Vector3(0f, sy * 0.5f, 0f), new Vector3(0.045f, sy, sz * 0.72f));
+                AppendBox(st, new Vector3(0f, sy * 0.58f, 0f), new Vector3(sx, 0.045f, sz * 0.70f));
+                AppendBox(st, new Vector3(0f, sy * 0.56f, 0f), new Vector3(sx - 0.06f, sy - 0.30f, 0.03f));
+                break;
+
+            case "door_wall":
+                // Recessed architectural doorway with awning lintel, glazed transom, threshold step, and door leaf.
+                AppendBox(st, new Vector3(-sx * 0.37f, sy * 0.5f, 0f), new Vector3(sx * 0.26f, sy, sz));
+                AppendBox(st, new Vector3(sx * 0.37f, sy * 0.5f, 0f), new Vector3(sx * 0.26f, sy, sz));
+                AppendBox(st, new Vector3(0f, sy - 0.14f, 0f), new Vector3(sx, 0.28f, sz));
+                AppendBox(st, new Vector3(0f, sy - 0.34f, sz * 0.65f), new Vector3(sx * 0.66f, 0.07f, sz * 1.45f));
+                AppendBox(st, new Vector3(0f, 0.03f, sz * 0.22f), new Vector3(sx * 0.56f, 0.06f, sz * 1.30f));
+                AppendBox(st, new Vector3(0f, 0.76f, -sz * 0.14f), new Vector3(sx * 0.46f, 1.40f, 0.07f));
+                AppendBox(st, new Vector3(0f, 1.60f, -sz * 0.06f), new Vector3(sx * 0.46f, 0.24f, 0.03f));
                 break;
 
             case "pillar":
-                AppendBox(st, new Vector3(0f, 0.12f, 0f), new Vector3(sx * 1.25f, 0.24f, sz * 1.25f));
+                AppendBox(st, new Vector3(0f, 0.09f, 0f), new Vector3(sx * 1.28f, 0.18f, sz * 1.28f));
                 AppendBox(st, new Vector3(0f, sy * 0.5f, 0f), new Vector3(sx, sy, sz));
-                AppendBox(st, new Vector3(0f, sy - 0.12f, 0f), new Vector3(sx * 1.25f, 0.24f, sz * 1.25f));
+                AppendBox(st, new Vector3(0f, sy - 0.08f, 0f), new Vector3(sx * 1.28f, 0.16f, sz * 1.28f));
+                break;
+
+            case "floor_slab":
+                AppendBox(st, new Vector3(0f, sy * 0.5f, 0f), new Vector3(sx, sy, sz));
+                AppendBox(st, new Vector3(0f, sy - 0.04f, 0f), new Vector3(sx + 0.04f, 0.08f, sz + 0.04f));
+                break;
+
+            case "road_deck":
+                // Asphalt highway deck with concrete sidewalk curbs and steel crash guardrails on +/-Z edges.
+                AppendBox(st, new Vector3(0f, 0.12f, 0f), new Vector3(sx, 0.24f, sz));
+                AppendBox(st, new Vector3(0f, 0.29f, -sz * 0.43f), new Vector3(sx, 0.12f, 0.26f));
+                AppendBox(st, new Vector3(0f, 0.29f, sz * 0.43f), new Vector3(sx, 0.12f, 0.26f));
+                // Guardrail rails & posts along both highway edges
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    float railZ = side * (sz * 0.47f);
+                    AppendBox(st, new Vector3(0f, 0.78f, railZ), new Vector3(sx, 0.07f, 0.06f));
+                    AppendBox(st, new Vector3(0f, 0.56f, railZ), new Vector3(sx, 0.10f, 0.05f));
+                    AppendBox(st, new Vector3(-sx * 0.40f, 0.56f, railZ), new Vector3(0.06f, 0.50f, 0.06f));
+                    AppendBox(st, new Vector3(0f, 0.56f, railZ), new Vector3(0.06f, 0.50f, 0.06f));
+                    AppendBox(st, new Vector3(sx * 0.40f, 0.56f, railZ), new Vector3(0.06f, 0.50f, 0.06f));
+                }
                 break;
 
             case "beam":
-                // Architectural I-beam silhouette with bottom-center origin.
-                AppendBox(st, new Vector3(0f, 0.05f, 0f), new Vector3(sx, 0.10f, sz));
-                AppendBox(st, new Vector3(0f, sy * 0.5f, 0f), new Vector3(sx, sy - 0.18f, sz * 0.32f));
-                AppendBox(st, new Vector3(0f, sy - 0.05f, 0f), new Vector3(sx, 0.10f, sz));
+                // Slender bolted steel I-beam girder with web stiffeners & end plates.
+                AppendBox(st, new Vector3(0f, 0.04f, 0f), new Vector3(sx, 0.08f, sz));
+                AppendBox(st, new Vector3(0f, sy * 0.5f, 0f), new Vector3(sx, sy - 0.14f, sz * 0.26f));
+                AppendBox(st, new Vector3(0f, sy - 0.04f, 0f), new Vector3(sx, 0.08f, sz));
+                AppendBox(st, new Vector3(-sx * 0.485f, sy * 0.5f, 0f), new Vector3(0.03f, sy, sz * 0.96f));
+                AppendBox(st, new Vector3(sx * 0.485f, sy * 0.5f, 0f), new Vector3(0.03f, sy, sz * 0.96f));
                 break;
 
             case "sloped_roof":
-                AppendWedge(st, sx, sy, sz);
+                // Thin-profile overhanging pitched architectural roof shell (~32° pitch, zero blocky wedge).
+                AppendPitchedRoofShell(st, sx, sy, sz, thickness: 0.16f);
                 break;
 
             case "stairs":
-                const int steps = 6;
+                // 8-step open-stringer architectural staircase with side stringers and slim handrails.
+                const int steps = 8;
                 float stepH = sy / steps;
                 float stepD = sz / steps;
                 for (int i = 0; i < steps; i++)
                 {
-                    float h = (i + 1) * stepH;
+                    float yTop = (i + 1) * stepH;
                     float zCenter = -sz * 0.5f + (i + 0.5f) * stepD;
-                    AppendBox(st, new Vector3(0f, h * 0.5f, zCenter), new Vector3(sx, h, stepD));
+                    AppendBox(st, new Vector3(0f, yTop - 0.045f, zCenter), new Vector3(sx - 0.16f, 0.09f, stepD + 0.04f));
+                }
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    float xEdge = side * (sx * 0.46f);
+                    AppendStrut(st, new Vector3(xEdge, 0.08f, -sz * 0.46f), new Vector3(xEdge, sy - 0.08f, sz * 0.46f), 0.12f, 0.08f);
+                    AppendStrut(st, new Vector3(xEdge, 0.92f, -sz * 0.46f), new Vector3(xEdge, sy + 0.82f, sz * 0.46f), 0.045f, 0.045f);
+                    AppendBox(st, new Vector3(xEdge, 0.48f, -sz * 0.46f), new Vector3(0.04f, 0.90f, 0.04f));
+                    AppendBox(st, new Vector3(xEdge, sy + 0.36f, sz * 0.46f), new Vector3(0.04f, 0.90f, 0.04f));
                 }
                 break;
 
             case "support_brace":
-                AppendBox(st, new Vector3(0f, sy - 0.14f, 0f), new Vector3(sx, 0.28f, sz));
-                AppendBox(st, new Vector3(-sx * 0.36f, sy * 0.5f, 0f), new Vector3(0.28f, sy, sz));
-                AppendBox(st, new Vector3(sx * 0.36f, sy * 0.5f, 0f), new Vector3(0.28f, sy, sz));
-                AppendBox(st, new Vector3(0f, sy * 0.5f, 0f), new Vector3(sx * 0.72f, 0.24f, sz * 0.75f));
+                // Slender flanged diagonal structural brace with gusseted chords.
+                AppendBox(st, new Vector3(0f, sy - 0.10f, 0f), new Vector3(sx, 0.20f, sz));
+                AppendBox(st, new Vector3(-sx * 0.44f, sy * 0.5f, 0f), new Vector3(0.18f, sy, sz * 0.92f));
+                AppendStrut(st, new Vector3(-sx * 0.42f, 0.16f, 0f), new Vector3(sx * 0.44f, sy - 0.14f, 0f), 0.16f, sz * 0.78f);
+                break;
+
+            case "truss_span":
+                // Multi-member steel Warren lattice bridge truss with chords, end posts, and X-laced web struts.
+                AppendBox(st, new Vector3(0f, 0.10f, 0f), new Vector3(sx, 0.20f, sz));
+                AppendBox(st, new Vector3(0f, sy - 0.10f, 0f), new Vector3(sx, 0.20f, sz));
+                AppendBox(st, new Vector3(-sx * 0.46f, sy * 0.5f, 0f), new Vector3(0.16f, sy, sz * 0.92f));
+                AppendBox(st, new Vector3(sx * 0.46f, sy * 0.5f, 0f), new Vector3(0.16f, sy, sz * 0.92f));
+                AppendStrut(st, new Vector3(-sx * 0.44f, 0.16f, 0f), new Vector3(0f, sy - 0.16f, 0f), 0.11f, sz * 0.64f);
+                AppendStrut(st, new Vector3(0f, sy - 0.16f, 0f), new Vector3(sx * 0.44f, 0.16f, 0f), 0.11f, sz * 0.64f);
+                AppendStrut(st, new Vector3(-sx * 0.44f, sy - 0.16f, 0f), new Vector3(0f, 0.16f, 0f), 0.09f, sz * 0.56f);
+                AppendStrut(st, new Vector3(0f, 0.16f, 0f), new Vector3(sx * 0.44f, sy - 0.16f, 0f), 0.09f, sz * 0.56f);
+                break;
+
+            case "rooftop_hvac":
+                // Twin chiller cabinets, circular top fan cowls, galvanized duct elbow, vent stack, and antenna mast.
+                AppendBox(st, new Vector3(0f, 0.05f, 0f), new Vector3(sx * 0.96f, 0.10f, sz * 0.96f));
+                AppendBox(st, new Vector3(-0.34f, 0.50f, -0.18f), new Vector3(0.86f, 0.80f, 1.10f));
+                AppendBox(st, new Vector3(0.46f, 0.42f, 0.24f), new Vector3(0.64f, 0.64f, 0.82f));
+                AppendBox(st, new Vector3(-0.34f, 0.96f, -0.40f), new Vector3(0.46f, 0.14f, 0.46f));
+                AppendBox(st, new Vector3(-0.34f, 0.96f, 0.08f), new Vector3(0.46f, 0.14f, 0.46f));
+                AppendBox(st, new Vector3(0.14f, 0.62f, -0.52f), new Vector3(0.56f, 0.24f, 0.24f));
+                AppendBox(st, new Vector3(0.56f, 0.68f, -0.52f), new Vector3(0.14f, 0.92f, 0.14f));
+                AppendBox(st, new Vector3(0.70f, sy * 0.72f, 0.66f), new Vector3(0.04f, sy * 1.15f, 0.04f));
                 break;
 
             default:
@@ -1385,28 +1530,72 @@ public partial class LiveBuildController : Node3D, IBuildController
         AppendQuad(st, p000, p100, p101, p001);
     }
 
-    private static void AppendWedge(SurfaceTool st, float sx, float sy, float sz)
+    private static void AppendPitchedRoofShell(SurfaceTool st, float sx, float sy, float sz, float thickness)
     {
         float hx = sx * 0.5f;
-        float hz = sz * 0.5f;
+        float zFront = sz * 0.5f;
+        float zRear = -MathF.Min(1.0f, sz * 0.465f);
+        float yTopRear = MathF.Max(thickness + 0.25f, sy);
+        float yBotRear = yTopRear - thickness;
 
-        Vector3 b0 = new(-hx, 0f, -hz);
-        Vector3 b1 = new(hx, 0f, -hz);
-        Vector3 b2 = new(hx, 0f, hz);
-        Vector3 b3 = new(-hx, 0f, hz);
-        Vector3 t0 = new(-hx, sy, -hz);
-        Vector3 t1 = new(hx, sy, -hz);
+        // 8 vertices of the thin sloped roof slab rising from front eave (+Z, Y=0) to rear ridge (-Z, Y=sy).
+        Vector3 fB0 = new(-hx, 0f, zFront);
+        Vector3 fB1 = new(hx, 0f, zFront);
+        Vector3 fT0 = new(-hx, thickness, zFront);
+        Vector3 fT1 = new(hx, thickness, zFront);
 
-        // Bottom
+        Vector3 rB0 = new(-hx, yBotRear, zRear);
+        Vector3 rB1 = new(hx, yBotRear, zRear);
+        Vector3 rT0 = new(-hx, yTopRear, zRear);
+        Vector3 rT1 = new(hx, yTopRear, zRear);
+
+        // Upper sloped roof surface
+        AppendQuad(st, fT0, fT1, rT1, rT0);
+        // Lower soffit surface
+        AppendQuad(st, rB0, rB1, fB1, fB0);
+        // Front eave fascia (+Z)
+        AppendQuad(st, fB0, fB1, fT1, fT0);
+        // Rear ridge face (-Z)
+        AppendQuad(st, rB1, rB0, rT0, rT1);
+        // Left gable edge (-X)
+        AppendQuad(st, rB0, fB0, fT0, rT0);
+        // Right gable edge (+X)
+        AppendQuad(st, fB1, rB1, rT1, fT1);
+
+        // Crisp ridge cap along top rear seam
+        AppendBox(st, new Vector3(0f, yTopRear + 0.025f, zRear + 0.04f), new Vector3(sx, 0.06f, 0.14f));
+    }
+
+    private static void AppendStrut(SurfaceTool st, Vector3 start, Vector3 end, float width, float depth)
+    {
+        Vector3 dir = end - start;
+        float len = dir.Length();
+        if (len < 1e-4f) return;
+
+        Vector3 fwd = dir / len;
+        Vector3 refUp = MathF.Abs(fwd.Y) > 0.92f ? Vector3.Right : Vector3.Up;
+        Vector3 side = fwd.Cross(refUp).Normalized();
+        Vector3 up = side.Cross(fwd).Normalized();
+
+        Vector3 hw = up * (width * 0.5f);
+        Vector3 hd = side * (depth * 0.5f);
+
+        Vector3 a0 = start - hw - hd;
+        Vector3 a1 = start + hw - hd;
+        Vector3 a2 = start + hw + hd;
+        Vector3 a3 = start - hw + hd;
+
+        Vector3 b0 = end - hw - hd;
+        Vector3 b1 = end + hw - hd;
+        Vector3 b2 = end + hw + hd;
+        Vector3 b3 = end - hw + hd;
+
+        AppendQuad(st, a0, a1, b1, b0);
+        AppendQuad(st, a1, a2, b2, b1);
+        AppendQuad(st, a2, a3, b3, b2);
+        AppendQuad(st, a3, a0, b0, b3);
+        AppendQuad(st, a3, a2, a1, a0);
         AppendQuad(st, b0, b1, b2, b3);
-        // Back vertical wall (-Z)
-        AppendQuad(st, b1, b0, t0, t1);
-        // Sloped roof face
-        AppendQuad(st, b3, b2, t1, t0);
-        // Left triangle (-X)
-        AppendTri(st, b0, b3, t0);
-        // Right triangle (+X)
-        AppendTri(st, b2, b1, t1);
     }
 
     private static void AppendCylinder(SurfaceTool st, float radius, float height, int segments)

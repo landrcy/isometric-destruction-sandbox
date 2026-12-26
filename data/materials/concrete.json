@@ -14,10 +14,10 @@
   "char_rate": 0,
   "soot_susceptibility": 0.68,
   "fracture_style": "Slab",
-  "albedo_hex": "#9EA4AA",
-  "roughness": 0.84,
-  "metallic": 0.03,
+  "albedo_hex": "#95989C",
+  "roughness": 0.86,
+  "metallic": 0.02,
   "transmission": 0,
-  "normal_strength": 0.72,
+  "normal_strength": 0.82,
   "audio_bank_id": "concrete"
 }

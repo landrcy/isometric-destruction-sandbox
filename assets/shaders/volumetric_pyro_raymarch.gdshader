@@ -24,7 +24,7 @@ uniform vec3 u_dust_tint = vec3(0.76, 0.71, 0.64);
 uniform float u_smoke_density : hint_range(0.0, 3.0) = 1.25;
 uniform float u_steam_density : hint_range(0.0, 3.0) = 1.30;
 uniform float u_turbulence : hint_range(0.0, 3.0) = 1.25;
-uniform float u_fire_intensity : hint_range(0.5, 8.0) = 3.8;
+uniform float u_fire_intensity : hint_range(0.5, 8.0) = 4.6;
 uniform int u_step_count : hint_range(32, 112) = 72;
 
 // --- Fast 3D Procedural Value FBM & Domain-Warped Billowing Curl Noise ---
@@ -68,24 +68,23 @@ float fbm_billow(vec3 p) {
     return b0 * 0.50 + b1 * 0.32 + n2 * 0.18;
 }
 
-// Saturated AgX-resistant Blackbody radiation curve strictly above ignition threshold (1.35):
-// Deep crimson -> electric blazing flame orange -> hot gold -> blinding incandescent white-yellow core
-// Low blue/green midtone ratios completely prevent pastel-peach AgX washout!
+// Saturated AgX-resistant Blackbody radiation curve strictly above ignition threshold:
+// Deep crimson -> electric blazing flame orange -> hot gold -> blinding HDR white-yellow core
 vec3 blackbody_fire_saturated(float fire_t) {
     float t = clamp(fire_t, 0.0, 1.0);
-    vec3 c_crimson = vec3(1.25, 0.030, 0.002); // deep glowing red-crimson edge
-    vec3 c_orange  = vec3(5.80, 0.680, 0.014); // vivid electric flame orange
-    vec3 c_gold    = vec3(12.2, 3.850, 0.180); // incandescent golden-amber
-    vec3 c_core    = vec3(20.5, 13.80, 5.200); // blinding white-yellow hot core
+    vec3 c_crimson = vec3(1.45, 0.035, 0.002); // deep glowing red-crimson tip
+    vec3 c_orange  = vec3(6.60, 0.820, 0.015); // vivid electric flame orange
+    vec3 c_gold    = vec3(14.5, 4.900, 0.240); // incandescent golden-amber
+    vec3 c_core    = vec3(26.0, 18.50, 7.600); // blinding white-yellow plasma fireball core
 
-    if (t < 0.28) {
-        return mix(vec3(0.0), c_crimson, smoothstep(0.0, 0.28, t));
-    } else if (t < 0.62) {
-        return mix(c_crimson, c_orange, (t - 0.28) / 0.34);
-    } else if (t < 0.88) {
-        return mix(c_orange, c_gold, (t - 0.62) / 0.26);
+    if (t < 0.26) {
+        return mix(vec3(0.0), c_crimson, smoothstep(0.0, 0.26, t));
+    } else if (t < 0.58) {
+        return mix(c_crimson, c_orange, (t - 0.26) / 0.32);
+    } else if (t < 0.84) {
+        return mix(c_orange, c_gold, (t - 0.58) / 0.26);
     }
-    return mix(c_gold, c_core, (t - 0.88) / 0.12);
+    return mix(c_gold, c_core, (t - 0.84) / 0.16);
 }
 
 // Henyey-Greenstein anisotropic scattering phase function
@@ -210,9 +209,9 @@ void fragment() {
 
         float slice_mask = 1.0 - smoothstep(u_slice_y + 0.25, u_slice_y + 1.15, pos.y);
 
-        // STRICT FLAME TEMPERATURE GATE (> 1.05 emits saturated blazing fire; cooler zones stay pure pitch-black soot!)
-        float local_temp = max(0.0, vox.r * (0.48 + 1.38 * flame_curl) - (1.0 - flame_curl) * (0.62 * turb)) * slice_mask;
-        float fire_t = clamp((local_temp - 1.05) / 2.20, 0.0, 1.0);
+        // STRICT FLAME TEMPERATURE GATE (> 0.94 emits saturated blazing fire; cooler zones stay pure pitch-black soot!)
+        float local_temp = max(0.0, vox.r * (0.50 + 1.38 * flame_curl) - (1.0 - flame_curl) * (0.58 * turb)) * slice_mask;
+        float fire_t = clamp((local_temp - 0.94) / 2.45, 0.0, 1.0);
 
         // DARK CHARCOAL SOOT SMOKE: strong turbulent edge erosion carves hollow folds & torn wispy tails!
         float macro_s = clamp(vox.g * u_smoke_density, 0.0, 2.1);

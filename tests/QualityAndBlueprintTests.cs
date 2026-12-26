@@ -304,9 +304,19 @@ public static class QualityAndBlueprintTests
         {
             var cat = SandboxDataCatalog.CreateDefaults();
             Assert.Equal(5, cat.Materials.Count, "5 core materials");
-            Assert.Equal(8, cat.Pieces.Count, "8 architectural pieces");
+            Assert.Equal(13, cat.Pieces.Count, "13 architectural pieces");
             Assert.Equal(3, cat.Props.Count, "3 interactive props");
             Assert.Equal(4, cat.QualityPresets.Count, "4 quality presets");
+
+            // Verify all 13 canonical architectural pieces exist
+            string[] expectedPieces =
+            [
+                "wall", "window_wall", "curtain_wall", "door_wall",
+                "pillar", "floor_slab", "road_deck", "beam",
+                "sloped_roof", "stairs", "support_brace", "truss_span", "rooftop_hvac"
+            ];
+            foreach (string pid in expectedPieces)
+                Assert.True(cat.Pieces.ContainsKey(pid), $"Missing architectural piece '{pid}'");
 
             // Material cantilever rules check
             Assert.Equal(1, cat.GetMaterial("brick").MaxCantileverSpan, "Brick cantilever");
@@ -315,22 +325,27 @@ public static class QualityAndBlueprintTests
             Assert.Equal(4, cat.GetMaterial("steel").MaxCantileverSpan, "Steel cantilever");
             Assert.Equal(1, cat.GetMaterial("glass").MaxCantileverSpan, "Glass cantilever");
 
-            // Piece bonuses
+            // Piece bonuses & glazing flags
             Assert.Equal(1, cat.GetPiece("beam").SpanBonus, "Beam SpanBonus");
+            Assert.Equal(1, cat.GetPiece("road_deck").SpanBonus, "RoadDeck SpanBonus");
             Assert.Equal(1, cat.GetPiece("support_brace").SpanBonus, "SupportBrace SpanBonus");
+            Assert.Equal(2, cat.GetPiece("truss_span").SpanBonus, "TrussSpan SpanBonus");
             Assert.Greater(cat.GetPiece("pillar").SupportBonus, 0f, "Pillar SupportBonus");
             Assert.Greater(cat.GetPiece("support_brace").SupportBonus, 0f, "SupportBrace SupportBonus");
+            Assert.Greater(cat.GetPiece("truss_span").SupportBonus, 0f, "TrussSpan SupportBonus");
+            Assert.True(cat.GetPiece("window_wall").HasGlassPane, "WindowWall HasGlassPane");
+            Assert.True(cat.GetPiece("curtain_wall").HasGlassPane, "CurtainWall HasGlassPane");
 
             // Load data/ directory overrides if generated
             string dataDir = Path.Combine(repoRoot, "data");
             Assert.True(Directory.Exists(dataDir), $"Expected data/ directory at {dataDir}");
             cat.LoadOverridesFromDirectory(dataDir);
             Assert.Equal(5, cat.Materials.Count, "5 materials after loading data/");
-            Assert.Equal(8, cat.Pieces.Count, "8 pieces after loading data/");
+            Assert.Equal(13, cat.Pieces.Count, "13 pieces after loading data/");
             Assert.Equal(3, cat.Props.Count, "3 props after loading data/");
             Assert.Equal(4, cat.QualityPresets.Count, "4 quality presets after loading data/");
 
-            return "5 materials, 8 pieces, 3 props, 4 tiers loaded & verified";
+            return "5 materials, 13 pieces, 3 props, 4 tiers loaded & verified";
         });
     }
 }

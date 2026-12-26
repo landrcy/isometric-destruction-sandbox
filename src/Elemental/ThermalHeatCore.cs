@@ -468,6 +468,7 @@ public sealed class ThermalHeatCore
             state.Heat = MathF.Max(state.Heat, MathF.Max(1.0f, info.Material.IgnitionHeat + 0.35f));
             BurningNodeCount++;
             immediateOutput?.NewlyIgnitedNodes.Add(nodeId);
+            _cachedEmitters.Add(new FireEmitterSample(info.WorldCenter, 1.05f, 1.15f, IsPuddle: false, IsDebris: false));
         }
 
         _activeNodeIds.Add(nodeId);
@@ -517,6 +518,7 @@ public sealed class ThermalHeatCore
                 BurningNodeCount++;
                 ignitedCount++;
                 immediateOutput?.NewlyIgnitedNodes.Add(info.NodeId);
+                _cachedEmitters.Add(new FireEmitterSample(info.WorldCenter, 1.05f, 1.15f, IsPuddle: false, IsDebris: false));
             }
 
             _activeNodeIds.Add(info.NodeId);
@@ -566,6 +568,7 @@ public sealed class ThermalHeatCore
             Seed = seed,
             SpawnSimTime = spawnSimTime
         });
+        _cachedEmitters.Add(new FireEmitterSample(worldPos, 1.45f, clampedRadius, IsPuddle: true, IsDebris: false));
 
         return id;
     }

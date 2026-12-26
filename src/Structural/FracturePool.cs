@@ -193,13 +193,14 @@ public partial class FracturePool : Node3D
     }
 
     /// <summary>
-    /// Spawns sparkling Voronoi glass shards from a shattered Window Wall pane.
+    /// Spawns sparkling triangular glass daggers from a shattered window_wall, curtain_wall, or door_wall transom pane.
     /// </summary>
     public void SpawnGlassPaneFracture(
         MaterialSpec glassMat,
         Transform3D pieceWorldXform,
         Vector3 impactImpulse,
-        List<int>? outSpawnedBodyIds = null)
+        List<int>? outSpawnedBodyIds = null,
+        Aabb? glassBounds = null)
     {
         var chunks = _meshFactory.GetGlassPaneFractureTemplates(_variantCounter++);
         if (chunks.Length == 0) return;
@@ -217,7 +218,8 @@ public partial class FracturePool : Node3D
             charAmount: 0f,
             sootAmount: 0f,
             wetness: 0f,
-            outSpawnedBodyIds
+            outSpawnedBodyIds,
+            glassBounds
         );
     }
 
@@ -234,18 +236,35 @@ public partial class FracturePool : Node3D
         float charAmount,
         float sootAmount,
         float wetness,
-        List<int>? outSpawnedBodyIds)
+        List<int>? outSpawnedBodyIds,
+        Aabb? glassBounds = null)
     {
         // Under heavy governor throttling, spawn slightly fewer tiny chunks per shatter to preserve 30+ FPS
         int step = _governorThrottled && chunks.Length > 6 ? 2 : 1;
         int spawnCount = (chunks.Length + step - 1) / step;
         EnforceActiveBudget(spawnCount);
 
-        Vector3 pieceCenterWorld = pieceWorldXform * new Vector3(0f, 1.0f, 0f);
+        Vector3 pieceCenterLocal = glassBounds.HasValue ? glassBounds.Value.GetCenter() : new Vector3(0f, 1.0f, 0f);
+        Vector3 pieceCenterWorld = pieceWorldXform * pieceCenterLocal;
         ITimeRewindEngine? rewind = SandboxServices.Instance?.TimeRewind;
         bool rewinding = rewind is { IsRewinding: true };
         Color dustTint = StructuralMeshFactory.GetMaterialDustTint(mat);
         float dustScale = StructuralMeshFactory.GetMaterialDustIntensityScale(mat);
+
+        // If glassBounds differs from the default 1.16x1.16m window_wall pane (e.g. giant curtain_wall or
+        // upper door_wall transom), remap shard local offsets smoothly to fill the exact glazing footprint!
+        Vector3 glassOffsetDelta = Vector3.Zero;
+        Vector3 glassSpanScale = Vector3.One;
+        if (isGlassPane && glassBounds.HasValue)
+        {
+            var gb = glassBounds.Value;
+            glassOffsetDelta = gb.GetCenter() - new Vector3(0f, 1.0f, 0f);
+            glassSpanScale = new Vector3(
+                Mathf.Clamp(gb.Size.X / 1.16f, 0.35f, 1.75f),
+                Mathf.Clamp(gb.Size.Y / 1.16f, 0.22f, 1.55f),
+                1.0f
+            );
+        }
 
         for (int i = 0; i < chunks.Length; i += step)
         {
@@ -253,7 +272,15 @@ public partial class FracturePool : Node3D
             ShardSlot slot = AcquireShardSlot();
             if (slot == null) break;
 
-            Vector3 worldPos = pieceWorldXform * tmpl.LocalOffset;
+            Vector3 localPos = tmpl.LocalOffset;
+            if (isGlassPane && glassBounds.HasValue)
+            {
+                Vector3 rel = localPos - new Vector3(0f, 1.0f, 0f);
+                localPos = new Vector3(rel.X * glassSpanScale.X, rel.Y * glassSpanScale.Y, rel.Z)
+                    + new Vector3(0f, 1.0f, 0f) + glassOffsetDelta;
+            }
+
+            Vector3 worldPos = pieceWorldXform * localPos;
             Basis worldBasis = pieceWorldXform.Basis.Orthonormalized();
 
             slot.State = ShardState.Active;

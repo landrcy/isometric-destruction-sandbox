@@ -172,8 +172,9 @@ public partial class CompoundIslandBody : RigidBody3D
             AddChild(meshInst);
             StructuralMeshFactory.ApplyInstanceThermalStress(meshInst, p.CharAmount, p.SootAmount, p.Wetness, 0f, localTriplanar: true);
 
+            bool pieceHasGlass = (spec.HasGlassPane || tmpl.GlassPaneMesh != null) && tmpl.GlassPaneMesh != null;
             MeshInstance3D? glassInst = null;
-            if (spec.HasGlassPane && p.GlassIntact && tmpl.GlassPaneMesh != null)
+            if (pieceHasGlass && p.GlassIntact)
             {
                 glassInst = new MeshInstance3D
                 {
@@ -213,8 +214,8 @@ public partial class CompoundIslandBody : RigidBody3D
                 CharAmount = p.CharAmount,
                 SootAmount = p.SootAmount,
                 Wetness = p.Wetness,
-                HasGlassPane = spec.HasGlassPane,
-                GlassIntact = spec.HasGlassPane && p.GlassIntact,
+                HasGlassPane = pieceHasGlass,
+                GlassIntact = pieceHasGlass && p.GlassIntact,
                 MainSurfaceRoles = tmpl.MainSurfaceRoles,
                 MainMesh = meshInst,
                 GlassMesh = glassInst,
@@ -542,10 +543,13 @@ public partial class CompoundIslandBody : RigidBody3D
             if (piece.HasGlassPane && piece.GlassIntact)
             {
                 piece.GlassIntact = false;
+                var intactTmpl = _meshFactory.GetIntactTemplate(spec);
                 _fracturePool.SpawnGlassPaneFracture(
                     _catalog.GetMaterial("glass"),
                     pieceWorldXform,
-                    item.ImpactImpulse * 1.35f
+                    item.ImpactImpulse * 1.35f,
+                    outSpawnedBodyIds: null,
+                    glassBounds: intactTmpl.GlassAabb
                 );
             }
 
@@ -671,10 +675,13 @@ public partial class CompoundIslandBody : RigidBody3D
                     {
                         p.GlassMesh.Visible = false;
                     }
+                    var intactTmpl = _meshFactory.GetIntactTemplate(_catalog.GetPiece(p.PieceId));
                     _fracturePool.SpawnGlassPaneFracture(
                         _catalog.GetMaterial("glass"),
                         bodyXform * p.LocalPieceTransform,
-                        velocity.Normalized() * Mathf.Clamp(strength * 0.25f, 3f, 12f)
+                        velocity.Normalized() * Mathf.Clamp(strength * 0.25f, 3f, 12f),
+                        outSpawnedBodyIds: null,
+                        glassBounds: intactTmpl.GlassAabb
                     );
                     SandboxServices.Instance?.Audio?.PlayImpact(new ImpactAudioEvent(
                         "glass",

@@ -385,10 +385,10 @@ public sealed class PyroVolumeCore
                     float targetTemp = tempRate * wn;
                     float addSmoke = smokeRate * wn * dtScale;
 
-                    _fuel[idx] = MathF.Min(1.85f, _fuel[idx] + addFuel);
-                    _temp[idx] = MathF.Min(3.60f, MathF.Max(_temp[idx], targetTemp * 0.85f) + targetTemp * dtScale * 1.45f);
-                    _smoke[idx] = MathF.Min(1.55f, _smoke[idx] + addSmoke);
-                    _vy[idx] = MathF.Min(28.0f, _vy[idx] + upwardVel * wn * dtScale * 4.5f);
+                    _fuel[idx] = MathF.Min(2.40f, _fuel[idx] + addFuel);
+                    _temp[idx] = MathF.Min(4.50f, MathF.Max(_temp[idx], targetTemp * 0.90f) + targetTemp * dtScale * 1.65f);
+                    _smoke[idx] = MathF.Min(1.60f, _smoke[idx] + addSmoke);
+                    _vy[idx] = MathF.Min(30.0f, _vy[idx] + upwardVel * wn * dtScale * 5.0f);
                     touched = true;
                 }
             }
@@ -402,10 +402,106 @@ public sealed class PyroVolumeCore
     }
 
     /// <summary>
-    /// Injects a crisp 3D spherical explosion fireball (clamped <= 4.2m core), strong upward buoyant
-    /// vortex velocity, and dark carbonaceous soot shell straight into the Eulerian pyro grid.
-    /// Stacked blasts are strictly capped (Temp <= 3.8, Fuel <= 2.2, Smoke <= 1.65) so domino
-    /// detonations never inflate into an opaque orange pillow.
+    /// Injects a tall, tapered, dancing 3D flame column soaring <paramref name="columnHeight"/> meters
+    /// (typically 3.5-5.5m) upward off a burning structural wall, pillar, cottage, or fuel puddle.
+    /// Explicitly expands around the piece's exterior surface so flames NEVER get starved by the
+    /// piece's own solid occupancy voxels, feeding vigorous upward licking tongues into dark smoke.
+    /// </summary>
+    public void InjectBurningColumn(
+        Vector3 worldPos,
+        float baseRadius,
+        float columnHeight,
+        float tempPeak,
+        float fuelRate,
+        float smokeRate,
+        float upwardVel,
+        Vector3 windVec,
+        float dt,
+        float jitterPhase)
+    {
+        float rBase = Math.Clamp(baseRadius, 1.35f, 4.2f);
+        float height = Math.Clamp(columnHeight, 2.2f, 6.5f);
+        float windLeanX = Math.Clamp(windVec.X * 0.14f, -1.6f, 1.6f);
+        float windLeanZ = Math.Clamp(windVec.Z * 0.14f, -1.6f, 1.6f);
+
+        float maxHorizReach = rBase + MathF.Max(MathF.Abs(windLeanX), MathF.Abs(windLeanZ)) + 0.6f;
+        int minX = Math.Clamp((int)MathF.Floor((worldPos.X - maxHorizReach - WorldMin.X) * InvCellX), 1, Nx - 2);
+        int maxX = Math.Clamp((int)MathF.Ceiling((worldPos.X + maxHorizReach - WorldMin.X) * InvCellX), 1, Nx - 2);
+        int minY = Math.Clamp((int)MathF.Floor((worldPos.Y - 0.5f - WorldMin.Y) * InvCellY), 0, Ny - 2);
+        int maxY = Math.Clamp((int)MathF.Ceiling((worldPos.Y + height - WorldMin.Y) * InvCellY), 0, Ny - 2);
+        int minZ = Math.Clamp((int)MathF.Floor((worldPos.Z - maxHorizReach - WorldMin.Z) * InvCellZ), 1, Nz - 2);
+        int maxZ = Math.Clamp((int)MathF.Ceiling((worldPos.Z + maxHorizReach - WorldMin.Z) * InvCellZ), 1, Nz - 2);
+        if (minX > maxX || minY > maxY || minZ > maxZ) return;
+
+        float dtScale = Math.Clamp(dt, 0.008f, 0.12f);
+        float clampedTemp = Math.Clamp(tempPeak, 2.2f, 4.6f);
+        bool touched = false;
+
+        for (int z = minZ; z <= maxZ; z++)
+        {
+            float wz = WorldMin.Z + (z + 0.5f) * CellSizeZ;
+            int zOff = z * SliceSize;
+            for (int y = minY; y <= maxY; y++)
+            {
+                float wy = WorldMin.Y + (y + 0.5f) * CellSizeY;
+                float hNorm = Math.Clamp((wy - (worldPos.Y - 0.35f)) / height, 0f, 1f);
+
+                // Taper flame column upward + organic sway + downwind lean
+                float swayX = MathF.Sin(hNorm * 5.2f - jitterPhase * 8.4f) * 0.42f * hNorm + windLeanX * hNorm;
+                float swayZ = MathF.Cos(hNorm * 4.7f - jitterPhase * 7.6f) * 0.42f * hNorm + windLeanZ * hNorm;
+                float localRadius = rBase * (1.0f - 0.48f * hNorm);
+                float invLocalR = 1.0f / MathF.Max(0.45f, localRadius);
+                float cx = worldPos.X + swayX;
+                float cz = worldPos.Z + swayZ;
+
+                // Intense hot flame body over lower 78% tapering smoothly into curling soot crown at top
+                float fireProfile = hNorm < 0.78f
+                    ? (1.0f - 0.24f * (hNorm / 0.78f))
+                    : MathF.Max(0f, 1.0f - (hNorm - 0.78f) / 0.22f);
+                float smokeProfile = 0.22f + 1.05f * hNorm;
+
+                int rowOff = zOff + y * Nx;
+                for (int x = minX; x <= maxX; x++)
+                {
+                    int idx = rowOff + x;
+                    if (_solid[idx] != 0) continue;
+
+                    float wx = WorldMin.X + (x + 0.5f) * CellSizeX;
+                    float dx = wx - cx;
+                    float dz = wz - cz;
+                    float hDist = MathF.Sqrt(dx * dx + dz * dz);
+                    if (hDist >= localRadius) continue;
+
+                    // Fuller radial core so burning wall exterior air cells stay superheated above fire threshold
+                    float radialW = MathF.Sqrt(Math.Clamp(1.0f - hDist * invLocalR, 0f, 1f));
+                    float tongue = 0.80f + 0.30f * MathF.Sin(x * 2.4f - y * 1.6f + z * 2.1f - jitterPhase * 9.5f);
+                    float w = radialW * tongue;
+
+                    float localT = clampedTemp * fireProfile * w;
+                    if (localT > 0.25f)
+                    {
+                        _temp[idx] = MathF.Min(4.60f, MathF.Max(_temp[idx], localT));
+                        _fuel[idx] = MathF.Min(2.50f, MathF.Max(_fuel[idx], fuelRate * 0.45f * fireProfile * radialW) + fuelRate * fireProfile * w * dtScale);
+                    }
+
+                    _smoke[idx] = MathF.Min(1.65f, _smoke[idx] + smokeRate * smokeProfile * w * dtScale);
+                    _vy[idx] = MathF.Min(30.0f, MathF.Max(_vy[idx], upwardVel * (0.60f + 0.40f * radialW)));
+                    touched = true;
+                }
+            }
+        }
+
+        if (touched)
+        {
+            _activeBox.Encapsulate(minX, maxX, minY, maxY, minZ, maxZ);
+            _hasInjectedSinceLastStep = true;
+        }
+    }
+
+    /// <summary>
+    /// Injects a Hollywood 3D mushroom explosion fireball (blinding HDR core up to T=4.8,
+    /// rising fiery vertical stem, swirling dark carbonaceous soot shell, and strong buoyant
+    /// vortex ring) directly into the Eulerian pyro grid.
     /// </summary>
     public void InjectExplosionVolume(
         Vector3 worldPos,
@@ -414,16 +510,112 @@ public sealed class PyroVolumeCore
         float fuel,
         float radialVelocity)
     {
-        float r = Math.Clamp(radius, 1.4f, 4.2f);
-        float outerR = r * 1.24f;
-        ComputeVoxelBounds(worldPos, outerR, out int minX, out int maxX, out int minY, out int maxY, out int minZ, out int maxZ);
+        float r = Math.Clamp(radius, 1.6f, 4.8f);
+        float outerR = r * 1.28f;
+        Vector3 headCenter = new(worldPos.X, MathF.Max(1.4f, worldPos.Y + r * 0.42f), worldPos.Z);
+        ComputeVoxelBounds(headCenter, outerR + 1.2f, out int minX, out int maxX, out int minY, out int maxY, out int minZ, out int maxZ);
+        minY = 0; // Include ground-hugging stem root down to the slab
         if (minX > maxX || minY > maxY || minZ > maxZ) return;
 
         float invOuter = 1.0f / outerR;
-        float invCore = 1.0f / (r * 0.78f);
-        float clampedTemp = Math.Clamp(temperature, 1.2f, 3.8f);
-        float clampedFuel = Math.Clamp(fuel, 0.4f, 2.2f);
-        float clampedVel = Math.Clamp(radialVelocity, 6.0f, 26.0f);
+        float invCore = 1.0f / (r * 0.82f);
+        float clampedTemp = Math.Clamp(temperature, 1.6f, 4.8f);
+        float clampedFuel = Math.Clamp(fuel, 0.5f, 2.6f);
+        float clampedVel = Math.Clamp(radialVelocity, 8.0f, 30.0f);
+        float stemRadius = r * 0.56f;
+        float stemTopY = headCenter.Y + r * 0.25f;
+        bool touched = false;
+
+        for (int z = minZ; z <= maxZ; z++)
+        {
+            float wz = WorldMin.Z + (z + 0.5f) * CellSizeZ;
+            float dz = wz - headCenter.Z;
+            int zOff = z * SliceSize;
+            for (int y = minY; y <= maxY; y++)
+            {
+                float wy = WorldMin.Y + (y + 0.5f) * CellSizeY;
+                float dy = wy - headCenter.Y;
+                int rowOff = zOff + y * Nx;
+                for (int x = minX; x <= maxX; x++)
+                {
+                    int idx = rowOff + x;
+                    if (_solid[idx] != 0) continue;
+
+                    float wx = WorldMin.X + (x + 0.5f) * CellSizeX;
+                    float dx = wx - headCenter.X;
+                    float horizDist = MathF.Sqrt(dx * dx + dz * dz);
+                    float dist = MathF.Sqrt(horizDist * horizDist + dy * dy);
+
+                    // Check if voxel sits inside rising mushroom fireball head OR fiery vertical stem
+                    bool inHead = dist < outerR;
+                    bool inStem = wy <= stemTopY && horizDist < stemRadius;
+                    if (!inHead && !inStem) continue;
+
+                    float lump = 0.74f
+                               + 0.18f * MathF.Sin(dx * 1.75f + dy * 2.1f) * MathF.Cos(dz * 1.85f)
+                               + 0.14f * MathF.Sin((dx - dz) * 2.9f + dy * 2.4f);
+                    float effDist = dist / MathF.Max(0.50f, lump);
+
+                    float outerW = inHead ? Math.Clamp(1.0f - effDist * invOuter, 0f, 1f) : 0f;
+                    float coreW = inHead ? Math.Clamp(1.0f - effDist * invCore, 0f, 1f) : 0f;
+                    float stemW = inStem ? Math.Clamp(1.0f - horizDist / stemRadius, 0f, 1f) * 0.85f : 0f;
+                    float combinedCore = MathF.Max(coreW, stemW);
+
+                    if (combinedCore > 0f)
+                    {
+                        float cw = combinedCore * combinedCore;
+                        float localT = clampedTemp * (0.55f + 0.65f * cw);
+                        float localF = clampedFuel * cw * 0.90f;
+                        _temp[idx] = MathF.Min(4.80f, MathF.Max(_temp[idx], localT) + localT * 0.18f);
+                        _fuel[idx] = MathF.Min(2.60f, MathF.Max(_fuel[idx], localF) + localF * 0.14f);
+                    }
+
+                    // Thick pitch-black soot wrapping the outer fireball shell
+                    float shellW = MathF.Max(outerW * (0.35f + 0.65f * (1.0f - coreW * 0.72f)), stemW * 0.45f);
+                    float localSmoke = 1.40f * shellW;
+                    _smoke[idx] = MathF.Min(1.70f, MathF.Max(_smoke[idx], localSmoke) + localSmoke * 0.20f);
+
+                    // Upward buoyant mushroom cap + vortex swirl
+                    float invDist = dist > 0.05f ? 1.0f / dist : 0f;
+                    float invH = horizDist > 0.05f ? 1.0f / horizDist : 0f;
+                    float velMag = clampedVel * MathF.Max(outerW, stemW);
+                    float swirl = 5.2f * MathF.Max(outerW, stemW);
+
+                    _vx[idx] = Math.Clamp(_vx[idx] + dx * invDist * velMag * 0.52f - dz * invH * swirl, -30f, 30f);
+                    _vy[idx] = Math.Clamp(_vy[idx] + (0.78f + 0.55f * combinedCore) * velMag, -16f, 34f);
+                    _vz[idx] = Math.Clamp(_vz[idx] + dz * invDist * velMag * 0.52f + dx * invH * swirl, -30f, 30f);
+                    touched = true;
+                }
+            }
+        }
+
+        if (touched)
+        {
+            _activeBox.Encapsulate(minX, maxX, minY, maxY, minZ, maxZ);
+            _hasInjectedSinceLastStep = true;
+        }
+    }
+
+    /// <summary>
+    /// Injects a dramatic low ground-hugging radial concussive shock-dust collar along Y = 0.2..2.0m
+    /// rushing outward beneath an explosion's rising mushroom stem.
+    /// </summary>
+    public void InjectShockDustCollar(Vector3 worldPos, float blastRadius, float intensity = 1.65f)
+    {
+        float innerR = Math.Clamp(blastRadius * 0.35f, 1.0f, 3.2f);
+        float outerR = Math.Clamp(blastRadius * 1.45f, 3.5f, 9.5f);
+        float collarHeight = 2.2f;
+
+        int minX = Math.Clamp((int)MathF.Floor((worldPos.X - outerR - WorldMin.X) * InvCellX), 1, Nx - 2);
+        int maxX = Math.Clamp((int)MathF.Ceiling((worldPos.X + outerR - WorldMin.X) * InvCellX), 1, Nx - 2);
+        int minY = 0;
+        int maxY = Math.Clamp((int)MathF.Ceiling((collarHeight - WorldMin.Y) * InvCellY), 1, Ny - 2);
+        int minZ = Math.Clamp((int)MathF.Floor((worldPos.Z - outerR - WorldMin.Z) * InvCellZ), 1, Nz - 2);
+        int maxZ = Math.Clamp((int)MathF.Ceiling((worldPos.Z + outerR - WorldMin.Z) * InvCellZ), 1, Nz - 2);
+        if (minX > maxX || minZ > maxZ) return;
+
+        float ringCenter = (innerR + outerR) * 0.5f;
+        float ringHalfW = MathF.Max(0.8f, (outerR - innerR) * 0.5f);
         bool touched = false;
 
         for (int z = minZ; z <= maxZ; z++)
@@ -432,7 +624,8 @@ public sealed class PyroVolumeCore
             int zOff = z * SliceSize;
             for (int y = minY; y <= maxY; y++)
             {
-                float dy = (WorldMin.Y + (y + 0.5f) * CellSizeY) - worldPos.Y;
+                float wy = WorldMin.Y + (y + 0.5f) * CellSizeY;
+                float yW = Math.Clamp(1.0f - wy / collarHeight, 0f, 1f);
                 int rowOff = zOff + y * Nx;
                 for (int x = minX; x <= maxX; x++)
                 {
@@ -440,44 +633,66 @@ public sealed class PyroVolumeCore
                     if (_solid[idx] != 0) continue;
 
                     float dx = (WorldMin.X + (x + 0.5f) * CellSizeX) - worldPos.X;
-                    float dist = MathF.Sqrt(dx * dx + dy * dy + dz * dz);
-                    if (dist >= outerR) continue;
+                    float hDist = MathF.Sqrt(dx * dx + dz * dz);
+                    if (hDist < innerR * 0.5f || hDist > outerR) continue;
 
-                    // Strong irregular lumpy detonation tongues so blast never looks like a smooth sphere
-                    float lump = 0.76f
-                               + 0.18f * MathF.Sin(dx * 1.75f + dy * 2.1f) * MathF.Cos(dz * 1.85f)
-                               + 0.14f * MathF.Sin((dx - dz) * 2.9f + dy * 2.4f);
-                    float effDist = dist / MathF.Max(0.50f, lump);
+                    float ringW = Math.Clamp(1.0f - MathF.Abs(hDist - ringCenter) / ringHalfW, 0f, 1f);
+                    float w = ringW * (0.45f + 0.55f * yW);
+                    if (w <= 0.02f) continue;
 
-                    float outerW = Math.Clamp(1.0f - effDist * invOuter, 0f, 1f);
-                    float coreW = Math.Clamp(1.0f - effDist * invCore, 0f, 1f);
+                    float localDust = intensity * 1.15f * w;
+                    _dust[idx] = MathF.Min(1.75f, MathF.Max(_dust[idx], localDust) + localDust * 0.25f);
 
-                    if (coreW > 0f)
-                    {
-                        float cw = coreW * coreW;
-                        float localT = clampedTemp * (0.48f + 0.62f * cw);
-                        float localF = clampedFuel * cw * 0.85f;
-                        // Soft-max cap prevents 8-11 chained barrels from saturating the whole dome!
-                        _temp[idx] = MathF.Min(3.80f, MathF.Max(_temp[idx], localT) + localT * 0.16f);
-                        _fuel[idx] = MathF.Min(2.20f, MathF.Max(_fuel[idx], localF) + localF * 0.14f);
-                    }
+                    float invH = hDist > 0.05f ? 1.0f / hDist : 0f;
+                    float rush = 18.0f * w;
+                    _vx[idx] = Math.Clamp(_vx[idx] + dx * invH * rush, -30f, 30f);
+                    _vy[idx] = Math.Clamp(_vy[idx] + 3.2f * w, -16f, 22f);
+                    _vz[idx] = Math.Clamp(_vz[idx] + dz * invH * rush, -30f, 30f);
+                    touched = true;
+                }
+            }
+        }
 
-                    // Thick dark charcoal soot concentrated on the outer billowing shell
-                    float shellW = outerW * (0.35f + 0.65f * (1.0f - coreW * 0.72f));
-                    float localSmoke = 1.35f * shellW;
-                    _smoke[idx] = MathF.Min(1.65f, MathF.Max(_smoke[idx], localSmoke) + localSmoke * 0.20f);
+        if (touched)
+        {
+            _activeBox.Encapsulate(minX, maxX, minY, maxY, minZ, maxZ);
+            _hasInjectedSinceLastStep = true;
+        }
+    }
 
-                    // Compact radial expansion + strong upward buoyant vortex swirl
-                    float invDist = dist > 0.05f ? 1.0f / dist : 0f;
-                    float horizDist = MathF.Sqrt(dx * dx + dz * dz);
-                    float invH = horizDist > 0.05f ? 1.0f / horizDist : 0f;
-                    float velMag = clampedVel * outerW;
+    /// <summary>
+    /// Ultra-fast 2x2x2 voxel smoke &amp; ember trail injector called along arcing flaming cinder paths.
+    /// </summary>
+    public void InjectCinderTrail(Vector3 worldPos, float heat, float smokeAmount)
+    {
+        int cx = (int)MathF.Floor((worldPos.X - WorldMin.X) * InvCellX);
+        int cy = (int)MathF.Floor((worldPos.Y - WorldMin.Y) * InvCellY);
+        int cz = (int)MathF.Floor((worldPos.Z - WorldMin.Z) * InvCellZ);
+        if (cx < 1 || cx >= Nx - 1 || cy < 0 || cy >= Ny - 1 || cz < 1 || cz >= Nz - 1)
+            return;
 
-                    // Tangential swirl term seeds crisp mushroom-stem vortices immediately
-                    float swirl = 4.2f * outerW;
-                    _vx[idx] = Math.Clamp(_vx[idx] + dx * invDist * velMag * 0.55f - dz * invH * swirl, -28f, 28f);
-                    _vy[idx] = Math.Clamp(_vy[idx] + (0.68f + 0.45f * coreW) * velMag, -16f, 32f);
-                    _vz[idx] = Math.Clamp(_vz[idx] + dz * invDist * velMag * 0.55f + dx * invH * swirl, -28f, 28f);
+        int minX = Math.Max(1, cx);
+        int maxX = Math.Min(Nx - 2, cx + 1);
+        int minY = Math.Max(0, cy);
+        int maxY = Math.Min(Ny - 2, cy + 1);
+        int minZ = Math.Max(1, cz);
+        int maxZ = Math.Min(Nz - 2, cz + 1);
+        bool touched = false;
+
+        for (int z = minZ; z <= maxZ; z++)
+        {
+            int zOff = z * SliceSize;
+            for (int y = minY; y <= maxY; y++)
+            {
+                int rowOff = zOff + y * Nx;
+                for (int x = minX; x <= maxX; x++)
+                {
+                    int idx = rowOff + x;
+                    if (_solid[idx] != 0) continue;
+                    _smoke[idx] = MathF.Min(1.45f, _smoke[idx] + smokeAmount);
+                    if (heat > 0.1f)
+                        _temp[idx] = MathF.Min(3.40f, MathF.Max(_temp[idx], heat));
+                    _vy[idx] = MathF.Min(20.0f, _vy[idx] + 1.4f);
                     touched = true;
                 }
             }
@@ -1082,7 +1297,7 @@ public sealed class PyroVolumeCore
                     {
                         float burned = fuel * burnFraction;
                         fuel -= burned;
-                        temp = MathF.Min(3.80f, temp + burned * 1.95f);
+                        temp = MathF.Min(4.80f, temp + burned * 2.25f);
                         smoke = MathF.Min(1.70f, smoke + burned * smokeGenScale);
                     }
 

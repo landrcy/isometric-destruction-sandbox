@@ -14,10 +14,10 @@
   "char_rate": 0,
   "soot_susceptibility": 0.3,
   "fracture_style": "GlassShatter",
-  "albedo_hex": "#BFE5EE",
-  "roughness": 0.08,
-  "metallic": 0.05,
-  "transmission": 0.76,
+  "albedo_hex": "#98C6D6",
+  "roughness": 0.06,
+  "metallic": 0.08,
+  "transmission": 0.78,
   "normal_strength": 0.1,
   "audio_bank_id": "glass"
 }

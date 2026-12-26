@@ -756,7 +756,8 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         MeshInstance3D? glassMesh = null;
         StaticBody3D? glassBody = null;
 
-        if (n.HasGlassPane && n.GlassIntact && tmpl.GlassPaneMesh != null)
+        bool pieceHasGlass = (n.HasGlassPane || tmpl.GlassPaneMesh != null) && tmpl.GlassPaneMesh != null;
+        if (pieceHasGlass && n.GlassIntact)
         {
             glassMesh = new MeshInstance3D
             {
@@ -809,8 +810,8 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             CharAmount = n.CharAmount,
             SootAmount = n.SootAmount,
             Wetness = n.Wetness,
-            HasGlassPane = n.HasGlassPane,
-            GlassIntact = n.GlassIntact,
+            HasGlassPane = pieceHasGlass,
+            GlassIntact = pieceHasGlass && n.GlassIntact,
             MainSurfaceRoles = tmpl.MainSurfaceRoles
         };
     }
@@ -852,7 +853,8 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         }
 
         var glassMat = _catalog.GetMaterial("glass");
-        FracturePool.SpawnGlassPaneFracture(glassMat, worldXform, impactImpulse);
+        var tmpl = _meshFactory.GetIntactTemplate(_catalog.GetPiece(vis.PieceId));
+        FracturePool.SpawnGlassPaneFracture(glassMat, worldXform, impactImpulse, outSpawnedBodyIds: null, glassBounds: tmpl.GlassAabb);
 
         Vector3 centerWorld = StructuralMeshFactory.ToGodot(vis.Pos.ToWorldCenter(Core.GridSizeMeters));
         SandboxServices.Instance?.ElementalFire?.SpawnDustPlume(
@@ -901,6 +903,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
     {
         var pieceSpec = _catalog.GetPiece(evt.PieceId);
         var matSpec = _catalog.GetMaterial(evt.MaterialId);
+        var intactTmpl = _meshFactory.GetIntactTemplate(pieceSpec);
 
         Vector3 baseWorld = StructuralMeshFactory.ToGodot(evt.GridPos.ToWorldBase(Core.GridSizeMeters));
         Basis rotBasis = Basis.FromEuler(new Vector3(0f, StructuralMeshFactory.RotYToRadians(evt.RotY), 0f));
@@ -921,13 +924,14 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             _spawnedShardIdsScratch
         );
 
-        if (pieceSpec.HasGlassPane && glassIntact)
+        if ((pieceSpec.HasGlassPane || intactTmpl.GlassPaneMesh != null) && glassIntact)
         {
             FracturePool.SpawnGlassPaneFracture(
                 _catalog.GetMaterial("glass"),
                 pieceXform,
                 breakImp * 1.2f,
-                _spawnedShardIdsScratch
+                _spawnedShardIdsScratch,
+                intactTmpl.GlassAabb
             );
         }
 
@@ -970,6 +974,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
                 int nid = evt.NodeIds[k];
                 var vis = DestroyStaticPieceVisual(nid);
                 var pieceSpec = _catalog.GetPiece(evt.PieceIds[k]);
+                var tmpl = _meshFactory.GetIntactTemplate(pieceSpec);
 
                 initArr[k] = new IslandPieceInit
                 {
@@ -980,7 +985,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
                     CharAmount = vis?.CharAmount ?? 0f,
                     SootAmount = vis?.SootAmount ?? 0f,
                     Wetness = vis?.Wetness ?? 0f,
-                    GlassIntact = vis != null ? vis.GlassIntact : pieceSpec.HasGlassPane
+                    GlassIntact = vis != null ? vis.GlassIntact : (pieceSpec.HasGlassPane || tmpl.GlassPaneMesh != null)
                 };
             }
 

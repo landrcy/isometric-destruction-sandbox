@@ -21,8 +21,10 @@ public partial class CustomizerDrawerF1 : CanvasLayer
 
     private static readonly string[] OrderedPieceIds =
     [
-        "wall", "window_wall", "pillar", "floor_slab",
-        "beam", "sloped_roof", "stairs", "support_brace"
+        "wall", "window_wall", "curtain_wall", "door_wall",
+        "pillar", "floor_slab", "road_deck", "beam",
+        "sloped_roof", "stairs", "support_brace", "truss_span",
+        "rooftop_hvac"
     ];
 
     private static readonly int[] BaseplateSizes = [32, 64, 96];
@@ -297,17 +299,24 @@ public partial class CustomizerDrawerF1 : CanvasLayer
         var page = new VBoxContainer();
         page.AddThemeConstantOverride("separation", 8);
 
-        var selectCard = UiThemeFactory.CreateSectionCard(out var selBody, "Fracture & Piece Forge");
-        var grid = new GridContainer { Columns = 2 };
-        grid.AddThemeConstantOverride("h_separation", 5);
-        grid.AddThemeConstantOverride("v_separation", 5);
+        var selectCard = UiThemeFactory.CreateSectionCard(out var selBody, "Fracture & Piece Forge (13 Pieces)");
+        var grid = new GridContainer { Columns = 3 };
+        grid.AddThemeConstantOverride("h_separation", 4);
+        grid.AddThemeConstantOverride("v_separation", 4);
 
-        foreach (var pieceId in OrderedPieceIds)
+        var addedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        IEnumerable<string> pieceSequence = OrderedPieceIds;
+        if (Services != null)
+            pieceSequence = OrderedPieceIds.Concat(Services.Catalog.Pieces.Keys);
+
+        foreach (var pieceId in pieceSequence)
         {
+            if (!addedIds.Add(pieceId)) continue;
             string id = pieceId;
             string label = Services?.Catalog.Pieces.TryGetValue(id, out var p) == true ? p.DisplayName : id;
-            var btn = UiThemeFactory.CreatePillButton(label, true, $"Edit {label} structural & fracture parameters", 11, 8, 5);
+            var btn = UiThemeFactory.CreatePillButton(label, true, $"Edit {label} structural & fracture parameters", 10, 6, 4);
             btn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            btn.ClipText = true;
             btn.Pressed += () => SelectPiece(id);
             _pieceButtons[id] = btn;
             grid.AddChild(btn);
@@ -1001,10 +1010,11 @@ public partial class CustomizerDrawerF1 : CanvasLayer
         {
             string tags = spec.IsVerticalSupport && spec.IsHorizontalBeam ? "Support + Span"
                 : spec.IsVerticalSupport ? "Vertical Support"
-                : "Horizontal Span";
+                : spec.IsHorizontalBeam ? "Horizontal Span"
+                : "Rooftop / Accessory";
             if (spec.HasGlassPane) tags += " · Glass Pane";
             _pieceSpecMetaLabel.Text =
-                $"{spec.SizeMeters[0]:0.00}×{spec.SizeMeters[1]:0.00}×{spec.SizeMeters[2]:0.00} m  ·  {tags}";
+                $"{spec.SizeMeters[0].ToString("0.00", CultureInfo.InvariantCulture)}×{spec.SizeMeters[1].ToString("0.00", CultureInfo.InvariantCulture)}×{spec.SizeMeters[2].ToString("0.00", CultureInfo.InvariantCulture)} m  ·  {tags}";
         }
 
         foreach (var s in _pieceSliders) s.Refresh();

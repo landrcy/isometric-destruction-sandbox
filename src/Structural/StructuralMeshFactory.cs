@@ -34,7 +34,8 @@ public enum SurfaceSlotRole : byte
     FractureInterior = 1,
     Rebar = 2,
     FrameMetal = 3,
-    GlassPane = 4
+    GlassPane = 4,
+    AsphaltRoad = 5
 }
 
 public sealed class IntactPieceTemplate
@@ -49,6 +50,7 @@ public sealed class IntactPieceTemplate
     public Transform3D GlassTransform { get; init; } = Transform3D.Identity;
     public Shape3D? GlassCollisionShape { get; init; }
     public Transform3D GlassShapeTransform { get; init; } = Transform3D.Identity;
+    public Aabb? GlassAabb { get; init; }
 }
 
 public sealed class FractureChunkTemplate
@@ -63,8 +65,8 @@ public sealed class FractureChunkTemplate
 
 /// <summary>
 /// Loads and caches multi-surface intact and sharp triangular Voronoi-fractured .glb meshes
-/// (preserving OuterFacade / FractureInterior / Rebar / FrameMetal / GlassPane slots)
-/// with graceful architectural and jagged triangular rebar procedural fallbacks.
+/// (preserving OuterFacade / FractureInterior / Rebar / FrameMetal / GlassPane / AsphaltRoad slots)
+/// with graceful architectural and jagged triangular rebar procedural fallbacks for all 13 pieces.
 /// </summary>
 public sealed class StructuralMeshFactory
 {
@@ -156,6 +158,7 @@ public sealed class StructuralMeshFactory
                 SurfaceSlotRole.FractureInterior => PbrMaterialFactory.GetInteriorFractureMaterial(spec),
                 SurfaceSlotRole.Rebar => PbrMaterialFactory.GetRebarMaterial(),
                 SurfaceSlotRole.FrameMetal => PbrMaterialFactory.GetFrameMetalMaterial(),
+                SurfaceSlotRole.AsphaltRoad => PbrMaterialFactory.GetAsphaltRoadMaterial(),
                 _ => PbrMaterialFactory.GetMaterial(spec)
             };
         }
@@ -222,6 +225,14 @@ public sealed class StructuralMeshFactory
                     AlbedoColor = new Color(0.14f, 0.16f, 0.19f, 1.0f),
                     Roughness = 0.34f,
                     Metallic = 0.85f
+                };
+
+            case SurfaceSlotRole.AsphaltRoad:
+                return new StandardMaterial3D
+                {
+                    AlbedoColor = new Color(0.16f, 0.17f, 0.19f, 1.0f),
+                    Roughness = 0.88f,
+                    Metallic = 0.02f
                 };
 
             case SurfaceSlotRole.FractureInterior:
@@ -354,6 +365,9 @@ public sealed class StructuralMeshFactory
 
         if (m.Contains("Rebar", StringComparison.OrdinalIgnoreCase) || n.Contains("Rebar", StringComparison.OrdinalIgnoreCase))
             return SurfaceSlotRole.Rebar;
+        if (m.Contains("AsphaltRoad", StringComparison.OrdinalIgnoreCase) || m.Contains("Asphalt", StringComparison.OrdinalIgnoreCase)
+            || n.Contains("AsphaltRoad", StringComparison.OrdinalIgnoreCase))
+            return SurfaceSlotRole.AsphaltRoad;
         if (m.Contains("FrameMetal", StringComparison.OrdinalIgnoreCase) || m.Contains("Mullion", StringComparison.OrdinalIgnoreCase)
             || n.Contains("FrameMetal", StringComparison.OrdinalIgnoreCase) || n.Contains("Mullion", StringComparison.OrdinalIgnoreCase))
             return SurfaceSlotRole.FrameMetal;
@@ -386,17 +400,42 @@ public sealed class StructuralMeshFactory
         public readonly List<Vector2> Uvs = new(96);
     }
 
+    private static Node? TryInstantiateGlbRoot(string resPath)
+    {
+        if (string.IsNullOrWhiteSpace(resPath))
+            return null;
+
+        if (ResourceLoader.Exists(resPath))
+        {
+            var packed = ResourceLoader.Load<PackedScene>(resPath);
+            if (packed != null)
+            {
+                return packed.Instantiate();
+            }
+        }
+
+        // Runtime fallback for freshly forged Blender .glb files not yet processed by editor .import
+        string absPath = ProjectSettings.GlobalizePath(resPath);
+        if (!System.IO.File.Exists(absPath))
+            return null;
+
+        var doc = new GltfDocument();
+        var state = new GltfState();
+        if (doc.AppendFromFile(absPath, state) != Error.Ok)
+            return null;
+
+        return doc.GenerateScene(state);
+    }
+
     private static IntactPieceTemplate? TryLoadIntactGlb(PieceSpec piece)
     {
-        if (string.IsNullOrWhiteSpace(piece.IntactMeshPath) || !ResourceLoader.Exists(piece.IntactMeshPath))
+        if (string.IsNullOrWhiteSpace(piece.IntactMeshPath))
             return null;
 
         try
         {
-            var packed = ResourceLoader.Load<PackedScene>(piece.IntactMeshPath);
-            if (packed == null) return null;
-
-            Node root = packed.Instantiate();
+            Node? root = TryInstantiateGlbRoot(piece.IntactMeshPath);
+            if (root == null) return null;
             try
             {
                 var found = new List<(Mesh Mesh, Transform3D Xform, string NodeName)>();
@@ -433,13 +472,14 @@ public sealed class StructuralMeshFactory
 
                 if (roleBuckets.Count == 0) return null;
 
-                // Commit multi-surface intact mesh in deterministic role order: OuterFacade (0), FrameMetal (1), ...
+                // Commit multi-surface intact mesh in deterministic role order
                 var combinedMain = new ArrayMesh();
                 var roleList = new List<SurfaceSlotRole>(roleBuckets.Count);
                 SurfaceSlotRole[] orderedRoles =
                 [
                     SurfaceSlotRole.OuterFacade,
                     SurfaceSlotRole.FrameMetal,
+                    SurfaceSlotRole.AsphaltRoad,
                     SurfaceSlotRole.FractureInterior,
                     SurfaceSlotRole.Rebar
                 ];
@@ -459,6 +499,7 @@ public sealed class StructuralMeshFactory
                 Transform3D glassXform = Transform3D.Identity;
                 Shape3D? glassShape = null;
                 Transform3D glassShapeXform = Transform3D.Identity;
+                Aabb? glassAabb = null;
 
                 if (glassBucket.Verts.Count > 0)
                 {
@@ -466,6 +507,7 @@ public sealed class StructuralMeshFactory
                     CommitBucketSurface(gm, glassBucket, Vector3.Zero);
                     glassMesh = gm;
                     var gaabb = gm.GetAabb();
+                    glassAabb = gaabb;
                     glassShape = new BoxShape3D
                     {
                         Size = new Vector3(
@@ -477,9 +519,13 @@ public sealed class StructuralMeshFactory
                 }
                 else if (piece.HasGlassPane)
                 {
-                    glassMesh = BuildBeveledBoxMesh(new Vector3(1.16f, 1.16f, 0.05f), 0.004f, new Vector3(0f, 1.0f, 0f));
-                    glassShape = new BoxShape3D { Size = new Vector3(1.16f, 1.16f, 0.08f) };
-                    glassShapeXform = new Transform3D(Basis.Identity, new Vector3(0f, 1.0f, 0f));
+                    bool isCurtain = piece.Id.Equals("curtain_wall", StringComparison.OrdinalIgnoreCase);
+                    Vector3 gSize = isCurtain ? new Vector3(1.90f, 1.66f, 0.04f) : new Vector3(1.16f, 1.16f, 0.05f);
+                    Vector3 gCenter = isCurtain ? new Vector3(0f, 1.13f, 0f) : new Vector3(0f, 1.0f, 0f);
+                    glassMesh = BuildBeveledBoxMesh(gSize, 0.004f, gCenter);
+                    glassAabb = glassMesh.GetAabb();
+                    glassShape = new BoxShape3D { Size = new Vector3(gSize.X, gSize.Y, 0.08f) };
+                    glassShapeXform = new Transform3D(Basis.Identity, gCenter);
                 }
 
                 return new IntactPieceTemplate
@@ -492,7 +538,8 @@ public sealed class StructuralMeshFactory
                     GlassPaneMesh = glassMesh,
                     GlassTransform = glassXform,
                     GlassCollisionShape = glassShape,
-                    GlassShapeTransform = glassShapeXform
+                    GlassShapeTransform = glassShapeXform,
+                    GlassAabb = glassAabb
                 };
             }
             finally
@@ -509,15 +556,13 @@ public sealed class StructuralMeshFactory
 
     private static FractureChunkTemplate[]? TryLoadFractureGlb(string resPath, bool includeRebar)
     {
-        if (string.IsNullOrWhiteSpace(resPath) || !ResourceLoader.Exists(resPath))
+        if (string.IsNullOrWhiteSpace(resPath))
             return null;
 
         try
         {
-            var packed = ResourceLoader.Load<PackedScene>(resPath);
-            if (packed == null) return null;
-
-            Node root = packed.Instantiate();
+            Node? root = TryInstantiateGlbRoot(resPath);
+            if (root == null) return null;
             try
             {
                 // Collect each fractured chunk node (grouping any child rebar/submesh under its parent chunk)
@@ -578,7 +623,7 @@ public sealed class StructuralMeshFactory
                     float radius = Mathf.Max(0.08f, span.Length() * 0.5f);
                     totalVol += vol;
 
-                    // Build recentered multi-surface visual ArrayMesh (OuterFacade=0, FractureInterior=1, Rebar=2)
+                    // Build recentered multi-surface visual ArrayMesh (OuterFacade=0, FractureInterior=1, Rebar=2, ...)
                     var visualMesh = new ArrayMesh();
                     var roles = new List<SurfaceSlotRole>(roleBuckets.Count);
                     SurfaceSlotRole[] orderedRoles =
@@ -587,6 +632,7 @@ public sealed class StructuralMeshFactory
                         SurfaceSlotRole.FractureInterior,
                         SurfaceSlotRole.Rebar,
                         SurfaceSlotRole.FrameMetal,
+                        SurfaceSlotRole.AsphaltRoad,
                         SurfaceSlotRole.GlassPane
                     ];
 
@@ -752,7 +798,7 @@ public sealed class StructuralMeshFactory
 
     private static Shape3D BuildBestCollisionShape(PieceSpec piece, Mesh mainMesh, out Transform3D shapeXform)
     {
-        if (piece.Id is "sloped_roof" or "stairs")
+        if (piece.Id is "sloped_roof" or "stairs" or "rooftop_hvac")
         {
             try
             {
@@ -776,15 +822,15 @@ public sealed class StructuralMeshFactory
     }
 
     // -------------------------------------------------------------------------
-    // Procedural Architectural Fallbacks (Multi-Surface + Bottom-Center Origin)
+    // Procedural Architectural Fallbacks for All 13 Wave 6 Pieces
     // -------------------------------------------------------------------------
 
     private static IntactPieceTemplate BuildProceduralIntactTemplate(PieceSpec piece)
     {
         float sx = piece.SizeMeters.Length > 0 ? piece.SizeMeters[0] : 2.0f;
         float sy = piece.SizeMeters.Length > 1 ? piece.SizeMeters[1] : 2.0f;
-        float sz = piece.SizeMeters.Length > 2 ? piece.SizeMeters[2] : 0.35f;
-        float bevel = Mathf.Clamp(piece.BevelWidth, 0.008f, 0.04f);
+        float sz = piece.SizeMeters.Length > 2 ? piece.SizeMeters[2] : 0.28f;
+        float bevel = Mathf.Clamp(piece.BevelWidth, 0.008f, 0.03f);
 
         Mesh mainMesh;
         SurfaceSlotRole[] mainRoles = [SurfaceSlotRole.OuterFacade];
@@ -793,6 +839,7 @@ public sealed class StructuralMeshFactory
         Mesh? glassMesh = null;
         Shape3D? glassShape = null;
         Transform3D glassShapeXform = Transform3D.Identity;
+        Aabb? glassAabb = null;
 
         switch (piece.Id)
         {
@@ -800,40 +847,203 @@ public sealed class StructuralMeshFactory
             {
                 var arrMesh = new ArrayMesh();
 
-                // Surface 0: OuterFacade wall frame + extruded stone sill & lintel
                 var stOuter = new SurfaceTool();
                 stOuter.Begin(Mesh.PrimitiveType.Triangles);
-                AppendBeveledBox(stOuter, new Vector3(sx, 0.42f, sz), bevel, new Vector3(0f, 0.21f, 0f));
-                AppendBeveledBox(stOuter, new Vector3(sx, 0.42f, sz), bevel, new Vector3(0f, sy - 0.21f, 0f));
-                float sideW = (sx - 1.16f) * 0.5f;
-                AppendBeveledBox(stOuter, new Vector3(sideW, 1.16f, sz), bevel, new Vector3(-(1.16f + sideW) * 0.5f, 1.0f, 0f));
-                AppendBeveledBox(stOuter, new Vector3(sideW, 1.16f, sz), bevel, new Vector3((1.16f + sideW) * 0.5f, 1.0f, 0f));
-                // Extruded stone sill & lintel ledges
-                AppendBeveledBox(stOuter, new Vector3(1.30f, 0.08f, sz + 0.08f), 0.01f, new Vector3(0f, 0.42f, 0f));
-                AppendBeveledBox(stOuter, new Vector3(1.30f, 0.08f, sz + 0.08f), 0.01f, new Vector3(0f, sy - 0.42f, 0f));
+                AppendBeveledBox(stOuter, new Vector3(sx, 0.44f, sz), bevel, new Vector3(0f, 0.22f, 0f));
+                AppendBeveledBox(stOuter, new Vector3(sx, 0.36f, sz), bevel, new Vector3(0f, sy - 0.18f, 0f));
+                float sideW = (sx - 1.24f) * 0.5f;
+                AppendBeveledBox(stOuter, new Vector3(sideW, 1.20f, sz), bevel, new Vector3(-(1.24f + sideW) * 0.5f, 1.04f, 0f));
+                AppendBeveledBox(stOuter, new Vector3(sideW, 1.20f, sz), bevel, new Vector3((1.24f + sideW) * 0.5f, 1.04f, 0f));
+                AppendBeveledBox(stOuter, new Vector3(1.36f, 0.06f, sz + 0.07f), 0.008f, new Vector3(0f, 0.44f, 0f));
+                AppendBeveledBox(stOuter, new Vector3(1.36f, 0.06f, sz + 0.06f), 0.008f, new Vector3(0f, sy - 0.36f, 0f));
                 stOuter.Commit(arrMesh);
 
-                // Surface 1: FrameMetal dark anodized aluminum window frame + 2x2 mullions
+                // Slim 0.04m anodized mullions
                 var stMetal = new SurfaceTool();
                 stMetal.Begin(Mesh.PrimitiveType.Triangles);
-                AppendBeveledBox(stMetal, new Vector3(1.18f, 0.055f, 0.14f), 0.006f, new Vector3(0f, 0.45f, 0f));
-                AppendBeveledBox(stMetal, new Vector3(1.18f, 0.055f, 0.14f), 0.006f, new Vector3(0f, 1.55f, 0f));
-                AppendBeveledBox(stMetal, new Vector3(0.055f, 1.16f, 0.14f), 0.006f, new Vector3(-0.56f, 1.0f, 0f));
-                AppendBeveledBox(stMetal, new Vector3(0.055f, 1.16f, 0.14f), 0.006f, new Vector3(0.56f, 1.0f, 0f));
-                // 2x2 interior mullions
-                AppendBeveledBox(stMetal, new Vector3(0.036f, 1.12f, 0.09f), 0.004f, new Vector3(0f, 1.0f, 0f));
-                AppendBeveledBox(stMetal, new Vector3(1.12f, 0.036f, 0.09f), 0.004f, new Vector3(0f, 1.0f, 0f));
+                AppendBeveledBox(stMetal, new Vector3(1.24f, 0.042f, 0.11f), 0.005f, new Vector3(0f, 0.46f, 0f));
+                AppendBeveledBox(stMetal, new Vector3(1.24f, 0.042f, 0.11f), 0.005f, new Vector3(0f, 1.62f, 0f));
+                AppendBeveledBox(stMetal, new Vector3(0.042f, 1.20f, 0.11f), 0.005f, new Vector3(-0.60f, 1.04f, 0f));
+                AppendBeveledBox(stMetal, new Vector3(0.042f, 1.20f, 0.11f), 0.005f, new Vector3(0.60f, 1.04f, 0f));
+                AppendBeveledBox(stMetal, new Vector3(0.032f, 1.16f, 0.07f), 0.004f, new Vector3(0f, 1.04f, 0f));
+                AppendBeveledBox(stMetal, new Vector3(1.20f, 0.032f, 0.07f), 0.004f, new Vector3(0f, 1.08f, 0f));
                 stMetal.Commit(arrMesh);
 
                 mainMesh = arrMesh;
                 mainRoles = [SurfaceSlotRole.OuterFacade, SurfaceSlotRole.FrameMetal];
-
                 mainShape = new BoxShape3D { Size = new Vector3(sx, sy, sz) };
                 shapeXform = new Transform3D(Basis.Identity, new Vector3(0f, sy * 0.5f, 0f));
 
-                glassMesh = BuildBeveledBoxMesh(new Vector3(1.14f, 1.14f, 0.04f), 0.003f, new Vector3(0f, 1.0f, 0f));
-                glassShape = new BoxShape3D { Size = new Vector3(1.14f, 1.14f, 0.09f) };
-                glassShapeXform = new Transform3D(Basis.Identity, new Vector3(0f, 1.0f, 0f));
+                glassMesh = BuildBeveledBoxMesh(new Vector3(1.20f, 1.16f, 0.035f), 0.003f, new Vector3(0f, 1.04f, 0f));
+                glassAabb = glassMesh.GetAabb();
+                glassShape = new BoxShape3D { Size = new Vector3(1.20f, 1.16f, 0.08f) };
+                glassShapeXform = new Transform3D(Basis.Identity, new Vector3(0f, 1.04f, 0f));
+                break;
+            }
+
+            case "curtain_wall":
+            {
+                var arrMesh = new ArrayMesh();
+
+                // Surface 0: 0.26m floor-edge spandrel band
+                var stOuter = new SurfaceTool();
+                stOuter.Begin(Mesh.PrimitiveType.Triangles);
+                AppendBeveledBox(stOuter, new Vector3(sx, 0.26f, sz), 0.01f, new Vector3(0f, 0.13f, 0f));
+                stOuter.Commit(arrMesh);
+
+                // Surface 1: razor-slim 0.045m dark-anodized vertical & transom mullions
+                var stMetal = new SurfaceTool();
+                stMetal.Begin(Mesh.PrimitiveType.Triangles);
+                AppendBeveledBox(stMetal, new Vector3(sx, 0.045f, sz * 0.85f), 0.005f, new Vector3(0f, 0.28f, 0f));
+                AppendBeveledBox(stMetal, new Vector3(sx, 0.045f, sz * 0.85f), 0.005f, new Vector3(0f, sy - 0.022f, 0f));
+                AppendBeveledBox(stMetal, new Vector3(sx, 0.038f, sz * 0.65f), 0.004f, new Vector3(0f, 1.24f, 0f));
+                AppendBeveledBox(stMetal, new Vector3(0.045f, sy - 0.26f, sz * 0.85f), 0.005f, new Vector3(-sx * 0.5f + 0.022f, 1.13f, 0f));
+                AppendBeveledBox(stMetal, new Vector3(0.045f, sy - 0.26f, sz * 0.85f), 0.005f, new Vector3(sx * 0.5f - 0.022f, 1.13f, 0f));
+                AppendBeveledBox(stMetal, new Vector3(0.040f, sy - 0.26f, sz * 0.72f), 0.004f, new Vector3(0f, 1.13f, 0f));
+                stMetal.Commit(arrMesh);
+
+                mainMesh = arrMesh;
+                mainRoles = [SurfaceSlotRole.OuterFacade, SurfaceSlotRole.FrameMetal];
+                mainShape = new BoxShape3D { Size = new Vector3(sx, sy, sz) };
+                shapeXform = new Transform3D(Basis.Identity, new Vector3(0f, sy * 0.5f, 0f));
+
+                glassMesh = BuildBeveledBoxMesh(new Vector3(sx - 0.08f, sy - 0.32f, 0.035f), 0.003f, new Vector3(0f, 1.13f, 0f));
+                glassAabb = glassMesh.GetAabb();
+                glassShape = new BoxShape3D { Size = new Vector3(sx - 0.08f, sy - 0.32f, 0.08f) };
+                glassShapeXform = new Transform3D(Basis.Identity, new Vector3(0f, 1.13f, 0f));
+                break;
+            }
+
+            case "door_wall":
+            {
+                var arrMesh = new ArrayMesh();
+
+                // Surface 0: masonry/concrete jambs + header + projecting awning lintel
+                var stOuter = new SurfaceTool();
+                stOuter.Begin(Mesh.PrimitiveType.Triangles);
+                float doorW = 1.12f;
+                float sideW = (sx - doorW) * 0.5f;
+                AppendBeveledBox(stOuter, new Vector3(sideW, sy, sz), bevel, new Vector3(-(doorW + sideW) * 0.5f, sy * 0.5f, 0f));
+                AppendBeveledBox(stOuter, new Vector3(sideW, sy, sz), bevel, new Vector3((doorW + sideW) * 0.5f, sy * 0.5f, 0f));
+                AppendBeveledBox(stOuter, new Vector3(doorW, 0.14f, sz), bevel, new Vector3(0f, sy - 0.07f, 0f));
+                // Projecting awning canopy above doorway
+                AppendBeveledBox(stOuter, new Vector3(doorW + 0.32f, 0.07f, sz + 0.34f), 0.008f, new Vector3(0f, 1.56f, 0.14f));
+                stOuter.Commit(arrMesh);
+
+                // Surface 1: recessed metal frame + paneled door leaf
+                var stMetal = new SurfaceTool();
+                stMetal.Begin(Mesh.PrimitiveType.Triangles);
+                AppendBeveledBox(stMetal, new Vector3(doorW, 1.50f, 0.08f), 0.008f, new Vector3(0f, 0.77f, -0.02f));
+                AppendBeveledBox(stMetal, new Vector3(doorW + 0.04f, 0.05f, 0.14f), 0.005f, new Vector3(0f, 1.54f, 0f));
+                AppendBeveledBox(stMetal, new Vector3(doorW + 0.04f, 0.05f, 0.14f), 0.005f, new Vector3(0f, 1.88f, 0f));
+                stMetal.Commit(arrMesh);
+
+                mainMesh = arrMesh;
+                mainRoles = [SurfaceSlotRole.OuterFacade, SurfaceSlotRole.FrameMetal];
+                mainShape = new BoxShape3D { Size = new Vector3(sx, sy, sz) };
+                shapeXform = new Transform3D(Basis.Identity, new Vector3(0f, sy * 0.5f, 0f));
+
+                // Separate shatterable glazed upper transom
+                glassMesh = BuildBeveledBoxMesh(new Vector3(doorW - 0.08f, 0.28f, 0.035f), 0.003f, new Vector3(0f, 1.71f, 0f));
+                glassAabb = glassMesh.GetAabb();
+                glassShape = new BoxShape3D { Size = new Vector3(doorW - 0.08f, 0.28f, 0.08f) };
+                glassShapeXform = new Transform3D(Basis.Identity, new Vector3(0f, 1.71f, 0f));
+                break;
+            }
+
+            case "road_deck":
+            {
+                var arrMesh = new ArrayMesh();
+
+                // Surface 0: structural concrete slab + raised sidewalk curbs
+                var stOuter = new SurfaceTool();
+                stOuter.Begin(Mesh.PrimitiveType.Triangles);
+                AppendBeveledBox(stOuter, new Vector3(sx, 0.24f, sz), bevel, new Vector3(0f, 0.12f, 0f));
+                AppendBeveledBox(stOuter, new Vector3(sx, 0.14f, 0.22f), 0.01f, new Vector3(0f, 0.28f, -sz * 0.5f + 0.11f));
+                AppendBeveledBox(stOuter, new Vector3(sx, 0.14f, 0.22f), 0.01f, new Vector3(0f, 0.28f, sz * 0.5f - 0.11f));
+                stOuter.Commit(arrMesh);
+
+                // Surface 1: sleek tubular galvanized steel crash-guardrails along curbs
+                var stMetal = new SurfaceTool();
+                stMetal.Begin(Mesh.PrimitiveType.Triangles);
+                float railZ = sz * 0.5f - 0.07f;
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    float zPos = side * railZ;
+                    AppendBeveledBox(stMetal, new Vector3(sx, 0.06f, 0.05f), 0.005f, new Vector3(0f, 0.68f, zPos));
+                    AppendBeveledBox(stMetal, new Vector3(sx, 0.045f, 0.04f), 0.004f, new Vector3(0f, 0.48f, zPos));
+                    AppendBeveledBox(stMetal, new Vector3(0.05f, 0.42f, 0.05f), 0.004f, new Vector3(-0.72f, 0.52f, zPos));
+                    AppendBeveledBox(stMetal, new Vector3(0.05f, 0.42f, 0.05f), 0.004f, new Vector3(0.72f, 0.52f, zPos));
+                }
+                stMetal.Commit(arrMesh);
+
+                // Surface 2: weathered dark asphalt roadway top surface
+                var stAsphalt = new SurfaceTool();
+                stAsphalt.Begin(Mesh.PrimitiveType.Triangles);
+                AppendBeveledBox(stAsphalt, new Vector3(sx, 0.06f, sz - 0.42f), 0.006f, new Vector3(0f, 0.25f, 0f));
+                stAsphalt.Commit(arrMesh);
+
+                mainMesh = arrMesh;
+                mainRoles = [SurfaceSlotRole.OuterFacade, SurfaceSlotRole.FrameMetal, SurfaceSlotRole.AsphaltRoad];
+                mainShape = new BoxShape3D { Size = new Vector3(sx, sy, sz) };
+                shapeXform = new Transform3D(Basis.Identity, new Vector3(0f, sy * 0.5f, 0f));
+                break;
+            }
+
+            case "truss_span":
+            {
+                var st = new SurfaceTool();
+                st.Begin(Mesh.PrimitiveType.Triangles);
+                float chord = 0.14f;
+                // Top and bottom box chords
+                AppendBeveledBox(st, new Vector3(sx, chord, sz), 0.008f, new Vector3(0f, chord * 0.5f, 0f));
+                AppendBeveledBox(st, new Vector3(sx, chord, sz), 0.008f, new Vector3(0f, sy - chord * 0.5f, 0f));
+                // End & center vertical posts
+                AppendBeveledBox(st, new Vector3(0.11f, sy, sz * 0.85f), 0.006f, new Vector3(-sx * 0.5f + 0.055f, sy * 0.5f, 0f));
+                AppendBeveledBox(st, new Vector3(0.11f, sy, sz * 0.85f), 0.006f, new Vector3(sx * 0.5f - 0.055f, sy * 0.5f, 0f));
+                AppendBeveledBox(st, new Vector3(0.09f, sy, sz * 0.72f), 0.005f, new Vector3(0f, sy * 0.5f, 0f));
+                // Slender X-laced Warren lattice diagonal web members
+                AppendRotatedBox(
+                    st,
+                    new Vector3(2.45f, 0.10f, sz * 0.58f),
+                    new Transform3D(Basis.FromEuler(new Vector3(0f, 0f, Mathf.Pi * 0.25f)), new Vector3(0f, sy * 0.5f, 0f))
+                );
+                AppendRotatedBox(
+                    st,
+                    new Vector3(2.45f, 0.10f, sz * 0.58f),
+                    new Transform3D(Basis.FromEuler(new Vector3(0f, 0f, -Mathf.Pi * 0.25f)), new Vector3(0f, sy * 0.5f, 0f))
+                );
+                mainMesh = st.Commit();
+                mainShape = new BoxShape3D { Size = new Vector3(sx, sy, sz) };
+                shapeXform = new Transform3D(Basis.Identity, new Vector3(0f, sy * 0.5f, 0f));
+                break;
+            }
+
+            case "rooftop_hvac":
+            {
+                var arrMesh = new ArrayMesh();
+
+                // Surface 0: twin louvered HVAC chiller cabinets on equipment curb
+                var stOuter = new SurfaceTool();
+                stOuter.Begin(Mesh.PrimitiveType.Triangles);
+                AppendBeveledBox(stOuter, new Vector3(1.70f, 0.14f, 1.65f), 0.01f, new Vector3(0f, 0.07f, 0f));
+                AppendBeveledBox(stOuter, new Vector3(0.74f, 0.82f, 1.38f), 0.014f, new Vector3(-0.42f, 0.55f, 0f));
+                AppendBeveledBox(stOuter, new Vector3(0.74f, 0.72f, 1.15f), 0.014f, new Vector3(0.42f, 0.50f, -0.08f));
+                stOuter.Commit(arrMesh);
+
+                // Surface 1: exhaust fan shrouds, duct elbow, vent stack, and slim radio mast
+                var stMetal = new SurfaceTool();
+                stMetal.Begin(Mesh.PrimitiveType.Triangles);
+                AppendBeveledBox(stMetal, new Vector3(0.52f, 0.16f, 0.52f), 0.01f, new Vector3(-0.42f, 1.02f, -0.30f));
+                AppendBeveledBox(stMetal, new Vector3(0.52f, 0.16f, 0.52f), 0.01f, new Vector3(-0.42f, 1.02f, 0.30f));
+                AppendBeveledBox(stMetal, new Vector3(0.28f, 0.24f, 0.75f), 0.008f, new Vector3(0.42f, 0.96f, 0.20f));
+                AppendBeveledBox(stMetal, new Vector3(0.05f, 1.30f, 0.05f), 0.004f, new Vector3(0.68f, 0.72f, -0.58f));
+                stMetal.Commit(arrMesh);
+
+                mainMesh = arrMesh;
+                mainRoles = [SurfaceSlotRole.OuterFacade, SurfaceSlotRole.FrameMetal];
+                mainShape = mainMesh.CreateConvexShape(clean: true, simplify: true);
+                shapeXform = Transform3D.Identity;
                 break;
             }
 
@@ -841,9 +1051,9 @@ public sealed class StructuralMeshFactory
             {
                 var st = new SurfaceTool();
                 st.Begin(Mesh.PrimitiveType.Triangles);
-                AppendBeveledBox(st, new Vector3(sx * 1.18f, 0.18f, sz * 1.18f), bevel, new Vector3(0f, 0.09f, 0f));
-                AppendBeveledBox(st, new Vector3(sx, sy - 0.36f, sz), bevel, new Vector3(0f, sy * 0.5f, 0f));
-                AppendBeveledBox(st, new Vector3(sx * 1.18f, 0.18f, sz * 1.18f), bevel, new Vector3(0f, sy - 0.09f, 0f));
+                AppendBeveledBox(st, new Vector3(sx * 1.24f, 0.14f, sz * 1.24f), bevel, new Vector3(0f, 0.07f, 0f));
+                AppendBeveledBox(st, new Vector3(sx, sy - 0.28f, sz), bevel, new Vector3(0f, sy * 0.5f, 0f));
+                AppendBeveledBox(st, new Vector3(sx * 1.24f, 0.14f, sz * 1.24f), bevel, new Vector3(0f, sy - 0.07f, 0f));
                 mainMesh = st.Commit();
 
                 mainShape = new BoxShape3D { Size = new Vector3(sx, sy, sz) };
@@ -858,7 +1068,7 @@ public sealed class StructuralMeshFactory
                 float flangeH = sy * 0.22f;
                 float webH = sy - 2f * flangeH;
                 AppendBeveledBox(st, new Vector3(sx, flangeH, sz), bevel * 0.6f, new Vector3(0f, flangeH * 0.5f, 0f));
-                AppendBeveledBox(st, new Vector3(sx, webH, sz * 0.34f), bevel * 0.4f, new Vector3(0f, sy * 0.5f, 0f));
+                AppendBeveledBox(st, new Vector3(sx, webH, sz * 0.30f), bevel * 0.4f, new Vector3(0f, sy * 0.5f, 0f));
                 AppendBeveledBox(st, new Vector3(sx, flangeH, sz), bevel * 0.6f, new Vector3(0f, sy - flangeH * 0.5f, 0f));
                 mainMesh = st.Commit();
 
@@ -869,7 +1079,19 @@ public sealed class StructuralMeshFactory
 
             case "sloped_roof":
             {
-                mainMesh = BuildWedgeMesh(new Vector3(sx, sy, sz));
+                // Thin-profile (~0.18m) pitched architectural roof shell (~32 deg) — NO solid pyramid wedge!
+                var st = new SurfaceTool();
+                st.Begin(Mesh.PrimitiveType.Triangles);
+                float pitchRad = Mathf.Atan2(1.28f, 2.08f);
+                float slopeLen = Mathf.Sqrt(1.28f * 1.28f + 2.08f * 2.08f);
+                AppendRotatedBox(
+                    st,
+                    new Vector3(sx, 0.18f, slopeLen),
+                    new Transform3D(Basis.FromEuler(new Vector3(pitchRad, 0f, 0f)), new Vector3(0f, 0.64f, 0.04f))
+                );
+                // Ridge cap along peak (-Z)
+                AppendBeveledBox(st, new Vector3(sx, 0.10f, 0.16f), 0.008f, new Vector3(0f, 1.30f, -0.98f));
+                mainMesh = st.Commit();
                 mainShape = mainMesh.CreateConvexShape(clean: true, simplify: true);
                 shapeXform = Transform3D.Identity;
                 break;
@@ -878,17 +1100,37 @@ public sealed class StructuralMeshFactory
             case "stairs":
             {
                 const int steps = 8;
-                var st = new SurfaceTool();
-                st.Begin(Mesh.PrimitiveType.Triangles);
+                var arrMesh = new ArrayMesh();
+                var stOuter = new SurfaceTool();
+                stOuter.Begin(Mesh.PrimitiveType.Triangles);
                 float stepD = sz / steps;
                 float stepH = sy / steps;
                 for (int i = 0; i < steps; i++)
                 {
                     float h = (i + 1) * stepH;
                     float zCenter = -sz * 0.5f + (i + 0.5f) * stepD;
-                    AppendBeveledBox(st, new Vector3(sx, h, stepD), bevel * 0.5f, new Vector3(0f, h * 0.5f, zCenter));
+                    AppendBeveledBox(stOuter, new Vector3(sx, h, stepD), bevel * 0.5f, new Vector3(0f, h * 0.5f, zCenter));
                 }
-                mainMesh = st.Commit();
+                stOuter.Commit(arrMesh);
+
+                // Slim FrameMetal side handrails
+                var stMetal = new SurfaceTool();
+                stMetal.Begin(Mesh.PrimitiveType.Triangles);
+                float stairPitch = Mathf.Atan2(sy, sz);
+                float railLen = Mathf.Sqrt(sy * sy + sz * sz);
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    float rx = side * (sx * 0.5f - 0.05f);
+                    AppendRotatedBox(
+                        stMetal,
+                        new Vector3(0.045f, 0.045f, railLen),
+                        new Transform3D(Basis.FromEuler(new Vector3(-stairPitch, 0f, 0f)), new Vector3(rx, sy * 0.5f + 0.78f, 0f))
+                    );
+                }
+                stMetal.Commit(arrMesh);
+
+                mainMesh = arrMesh;
+                mainRoles = [SurfaceSlotRole.OuterFacade, SurfaceSlotRole.FrameMetal];
                 mainShape = mainMesh.CreateConvexShape(clean: true, simplify: true);
                 shapeXform = Transform3D.Identity;
                 break;
@@ -898,11 +1140,11 @@ public sealed class StructuralMeshFactory
             {
                 var st = new SurfaceTool();
                 st.Begin(Mesh.PrimitiveType.Triangles);
-                AppendBeveledBox(st, new Vector3(sx, 0.24f, sz), bevel * 0.7f, new Vector3(0f, sy - 0.12f, 0f));
-                AppendBeveledBox(st, new Vector3(0.24f, sy, sz), bevel * 0.7f, new Vector3(-sx * 0.5f + 0.12f, sy * 0.5f, 0f));
+                AppendBeveledBox(st, new Vector3(sx, 0.20f, sz), bevel * 0.7f, new Vector3(0f, sy - 0.10f, 0f));
+                AppendBeveledBox(st, new Vector3(0.20f, sy, sz), bevel * 0.7f, new Vector3(-sx * 0.5f + 0.10f, sy * 0.5f, 0f));
                 AppendRotatedBox(
                     st,
-                    new Vector3(sx * 1.18f, 0.22f, sz * 0.85f),
+                    new Vector3(sx * 1.18f, 0.18f, sz * 0.85f),
                     new Transform3D(Basis.FromEuler(new Vector3(0f, 0f, Mathf.Pi * 0.25f)), new Vector3(0f, sy * 0.5f, 0f))
                 );
                 mainMesh = st.Commit();
@@ -930,7 +1172,8 @@ public sealed class StructuralMeshFactory
             GlassPaneMesh = glassMesh,
             GlassTransform = Transform3D.Identity,
             GlassCollisionShape = glassShape,
-            GlassShapeTransform = glassShapeXform
+            GlassShapeTransform = glassShapeXform,
+            GlassAabb = glassAabb
         };
     }
 
@@ -942,7 +1185,7 @@ public sealed class StructuralMeshFactory
     {
         float sx = piece.SizeMeters.Length > 0 ? piece.SizeMeters[0] : 2.0f;
         float sy = piece.SizeMeters.Length > 1 ? piece.SizeMeters[1] : 2.0f;
-        float sz = piece.SizeMeters.Length > 2 ? piece.SizeMeters[2] : 0.35f;
+        float sz = piece.SizeMeters.Length > 2 ? piece.SizeMeters[2] : 0.28f;
 
         var rng = new Random(seed * 48611 ^ piece.Id.GetHashCode() ^ (int)mat.FractureStyle * 919);
 
@@ -955,7 +1198,7 @@ public sealed class StructuralMeshFactory
         float[] cutsY = BuildJitteredCuts(0f, sy, ny, rng);
         float[] cutsZ = BuildJitteredCuts(-sz * 0.5f, sz * 0.5f, nz, rng);
 
-        bool pieceHasRebar = includeRebar && piece.Id is "wall" or "floor_slab" or "pillar" or "window_wall";
+        bool pieceHasRebar = includeRebar && piece.Id is "wall" or "window_wall" or "door_wall" or "pillar" or "floor_slab" or "road_deck";
         var chunks = new List<FractureChunkTemplate>(nx * ny * nz * 2);
         var rawCells = new List<(Vector3 Center, Vector3 Size, float Vol, bool UpperHalf)>(nx * ny * nz * 2);
         float totalVol = 0f;

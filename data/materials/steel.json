@@ -14,10 +14,10 @@
   "char_rate": 0,
   "soot_susceptibility": 0.4,
   "fracture_style": "MetalBend",
-  "albedo_hex": "#48525E",
-  "roughness": 0.34,
+  "albedo_hex": "#343B44",
+  "roughness": 0.36,
   "metallic": 0.86,
   "transmission": 0,
-  "normal_strength": 0.4,
+  "normal_strength": 0.45,
   "audio_bank_id": "steel"
 }
