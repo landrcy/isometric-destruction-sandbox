@@ -182,7 +182,11 @@ void fragment() {
 
     // Sample accumulated optical thickness, velocity foam, and flow speed
     vec3 thick_rgb = texture(u_fluid_thick_tex, SCREEN_UV).rgb;
-    float thickness = max(thick_rgb.r, 0.05);
+    float thickness = max(thick_rgb.r, 0.0);
+    if (thickness < 0.10) {
+        // Hard-cull tiny isolated low-thickness airborne spray dots so zero stray circles appear
+        discard;
+    }
     float accum_foam = clamp(thick_rgb.g / max(thickness * 1.15, 0.20), 0.0, 1.2);
     float accum_speed = clamp(thick_rgb.b / max(thickness, 0.18), 0.0, 1.0);
 
@@ -190,9 +194,9 @@ void fragment() {
     vec2 wind_flow = u_wind_vec.xz * 0.06 * u_sim_time;
     vec2 rip_uv1 = world_pos.xz * 1.65 + vec2(u_sim_time * 0.85, -u_sim_time * 0.68) + wind_flow;
     vec2 rip_uv2 = world_pos.xz * 4.10 + vec2(-u_sim_time * 1.35, u_sim_time * 1.12);
-    float rx = (fbm2(rip_uv1) - 0.5) * 0.20 + (value_noise(rip_uv2) - 0.5) * 0.09;
-    float rz = (fbm2(rip_uv1 + vec2(17.1, 11.4)) - 0.5) * 0.20 + (value_noise(rip_uv2 + vec2(9.3, 21.7)) - 0.5) * 0.09;
-    float rip_amp = 0.65 + 0.55 * accum_speed;
+    float rx = (fbm2(rip_uv1) - 0.5) * 0.24 + (value_noise(rip_uv2) - 0.5) * 0.11;
+    float rz = (fbm2(rip_uv1 + vec2(17.1, 11.4)) - 0.5) * 0.24 + (value_noise(rip_uv2 + vec2(9.3, 21.7)) - 0.5) * 0.11;
+    float rip_amp = 0.72 + 0.58 * accum_speed;
     normal_world = normalize(normal_world + vec3(rx, 0.0, rz) * rip_amp);
     normal_view = normalize(mat3(VIEW_MATRIX) * normal_world);
     if (normal_view.z < 0.0) {
@@ -248,7 +252,7 @@ void fragment() {
         vec3 bg_col = texture(screen_tex, refract_uv).rgb;
 
         // Sunlit underwater caustics dancing across shallow submerged concrete & bridge piers
-        float caust_strength = (u_enable_caustics > 0.5) ? 0.65 : 0.24;
+        float caust_strength = (u_enable_caustics > 0.5) ? 0.65 : 0.26;
         float caust = caustic_pattern(world_pos.xz + normal_world.xz * 0.45, u_sim_time);
         float shallow_mask = exp(-optical_depth * 0.42) * clamp(submerged_depth * 1.4 + 0.18, 0.0, 1.0);
         bg_col += u_sun_color * vec3(0.32, 0.54, 0.64) * caust * shallow_mask * u_sun_energy * caust_strength;
@@ -273,15 +277,16 @@ void fragment() {
     // Razor-sharp dual-lobe directional sun specular highlight (unmistakable glossy liquid sparkle!)
     vec3 half_w = normalize(sun_dir_w + world_view);
     float ndoth = clamp(dot(normal_world, half_w), 0.0, 1.0);
-    float spec_core = pow(ndoth, 145.0) * 3.40;
-    float spec_glaze = pow(ndoth, 24.0) * 0.42;
+    float spec_core = pow(ndoth, 135.0) * 3.60;
+    float spec_glaze = pow(ndoth, 22.0) * 0.45;
     liquid_col += u_sun_color * (spec_core + spec_glaze) * u_sun_energy * u_evap_alpha;
 
-    // Delicate lacy white cascade foam on waterfalls, splashing crests & thin shoreline meniscus
+    // Delicate lacy white cascade foam ONLY on cohesive thick torrents/splashes (strictly suppressed on thin strays)
     float foam_mask = 0.0;
-    if (u_enable_foam > 0.5) {
+    float foam_thick_gate = smoothstep(0.18, 0.40, thickness);
+    if (u_enable_foam > 0.5 && foam_thick_gate > 0.01) {
         float laplacian = clamp(((z_l + z_r + z_u + z_d) * 0.25 - fluid_z) * 5.8, 0.0, 1.0);
-        float shore_ring = exp(-submerged_depth * 8.5) * smoothstep(0.06, 0.24, thickness) * 0.56;
+        float shore_ring = exp(-submerged_depth * 8.5) * smoothstep(0.14, 0.34, thickness) * 0.54;
         float lace_n1 = fbm2(world_pos.xz * 3.4 + vec2(u_sim_time * 0.9, -u_sim_time * 0.7));
         float lace_n2 = value_noise(world_pos.xz * 8.8 - vec2(u_sim_time * 1.5, u_sim_time * 1.1));
         float lace = clamp(lace_n1 * 0.65 + lace_n2 * 0.35, 0.0, 1.0);
@@ -289,7 +294,7 @@ void fragment() {
         float high_energy = smoothstep(0.46, 0.92, max(center_tex.b, accum_foam) * u_foam_intensity);
         float speed_spray = smoothstep(0.38, 0.88, accum_speed) * 0.62;
         float raw_foam = max(high_energy * 0.78 + speed_spray * 0.46 + laplacian * 0.58, shore_ring);
-        foam_mask = clamp(smoothstep(0.42, 0.84, raw_foam * (0.54 + 0.86 * lace)), 0.0, 0.84);
+        foam_mask = clamp(smoothstep(0.42, 0.84, raw_foam * (0.54 + 0.86 * lace)) * foam_thick_gate, 0.0, 0.84);
     }
 
     vec3 lit_foam = u_foam_color * clamp(u_ambient_color * (u_ambient_energy * 1.25) + u_sun_color * (0.50 + 0.52 * ndotl) * min(u_sun_energy, 1.35), vec3(0.50), vec3(1.38));
@@ -299,10 +304,11 @@ void fragment() {
     float evap_mist = 1.0 - smoothstep(0.0, 0.88, u_evap_alpha);
     final_col = mix(final_col, mix(u_sky_horizon, vec3(0.92, 0.96, 1.0), 0.5), evap_mist * 0.72);
 
-    // Rich continuous liquid opacity with soft shoreline feather (zero hard pixel seams)
+    // Strict thickness gating (smoothstep(0.11, 0.28, thickness)) erases isolated stray dots completely
+    // while keeping cohesive turquoise-cerulean liquid pools, bridge torrents & spillovers razor-crisp!
     float edge_soft = smoothstep(0.0, 0.14, scene_z - fluid_z + 0.12);
-    float thick_alpha = smoothstep(0.015, 0.11, thickness);
-    float final_alpha = clamp(max(thick_alpha * 0.96, foam_mask * 0.95) * edge_soft * smoothstep(0.0, 0.95, u_evap_alpha), 0.0, 0.98);
+    float thick_alpha = smoothstep(0.11, 0.28, thickness);
+    float final_alpha = clamp(thick_alpha * mix(0.95, 0.98, foam_mask) * edge_soft * smoothstep(0.0, 0.95, u_evap_alpha), 0.0, 0.98);
 
     ALBEDO = final_col;
     ALPHA = final_alpha;

@@ -115,6 +115,7 @@ public partial class SandboxBootstrapper : Node3D
         Shot06SsfrWaterFloodSteam,
         Shot07HologramEdgeDigitize,
         Shot08RewindAndCustomizer,
+        Shot09CloseupArchitectureSeams,
         AuditQualityTiers,
         Done
     }
@@ -516,7 +517,7 @@ public partial class SandboxBootstrapper : Node3D
             case VerifyPhase.Shot04PreIgniteCottage:
                 if (_phaseFrames == Math.Max(2, preIgniteFrames / 2))
                 {
-                    services.ElementalFire?.IgniteAt(new Vector3(-10.0f, 1.5f, 12.0f), 4.6f, 2.2f);
+                    services.ElementalFire?.IgniteAt(new Vector3(-10.0f, 1.5f, 11.2f), 4.6f, 2.2f);
                 }
                 if (_phaseFrames >= preIgniteFrames || _phaseElapsedSec >= 0.85f)
                 {
@@ -568,7 +569,7 @@ public partial class SandboxBootstrapper : Node3D
                     int bridgeMainFlood = cpuHeadless ? 380 : (softwareVulkan ? 1400 : 4200);
                     int bridgeSideFlood = cpuHeadless ? 220 : (softwareVulkan ? 850 : 2400);
 
-                    services.FluidWater?.EmitFloodBurst(new Vector3(-10.0f, 6.2f, 12.0f), cottageFlood, 2.4f);
+                    services.FluidWater?.EmitFloodBurst(new Vector3(-10.0f, 6.2f, 11.0f), cottageFlood, 2.4f);
                     services.FluidWater?.EmitFloodBurst(new Vector3(8.0f, 6.2f, -16.0f), bridgeMainFlood, 2.2f);
                     services.FluidWater?.EmitFloodBurst(new Vector3(11.2f, 5.8f, -16.0f), bridgeSideFlood, 2.0f);
 
@@ -583,8 +584,8 @@ public partial class SandboxBootstrapper : Node3D
                 {
                     int hoseBatch = IsHeadlessDummy() ? 35 : (softwareVulkan ? 95 : 250);
                     // High-pressure Fire Hose arc onto the burning Timber House for billowing wispy white volumetric steam
-                    Vector3 hoseOrigin = new Vector3(-3.0f, 4.8f, 17.0f);
-                    Vector3 hoseDir = (new Vector3(-10.0f, 1.8f, 12.0f) - hoseOrigin).Normalized();
+                    Vector3 hoseOrigin = new Vector3(-3.0f, 4.8f, 16.5f);
+                    Vector3 hoseDir = (new Vector3(-10.0f, 1.8f, 11.0f) - hoseOrigin).Normalized();
                     services.FluidWater?.EmitHoseStream(hoseOrigin, hoseDir * 24.0f, hoseBatch);
                 }
                 if (_phaseFrames == Math.Max(3, waterFrames / 3))
@@ -656,18 +657,32 @@ public partial class SandboxBootstrapper : Node3D
                     _rewindRestoredDelta = currentStatic - _preRewindStaticPieces;
                     CaptureShot("08_rewind_and_customizer.png", services);
 
-                    // Release rewind cleanly, close drawer, restore F9 snapshot, and log 4-tier quality telemetry
+                    // Release rewind cleanly, close drawer, restore F9 snapshot, and frame Shot 09 architectural seams close-up!
                     services.TimeRewind?.SetRewindHeld(false);
                     if (services.CustomizerOpen)
                         services.ToggleCustomizer();
                     services.QuickLoadSnapshot();
+                    services.ApplyLightingPreset(LightingPresetKind.DaylightPhotoStudio);
+                    // Zoom tight onto the Office Tower & Timber House corners proving ZERO wall/pillar gaps,
+                    // crisp charcoal-slate roof shingles, and weathered concrete skyscraper roof deck!
+                    services.Camera?.FocusOn(new Vector3(-12.5f, 4.5f, 1.5f), 22.0f);
 
-                    _verifyPhase = VerifyPhase.AuditQualityTiers;
+                    _verifyPhase = VerifyPhase.Shot09CloseupArchitectureSeams;
                     _phaseFrames = 0;
                     _phaseElapsedSec = 0f;
                 }
                 break;
             }
+
+            case VerifyPhase.Shot09CloseupArchitectureSeams:
+                if (_phaseFrames == moodFrames)
+                {
+                    CaptureShot("09_closeup_architecture_seams.png", services);
+                    _verifyPhase = VerifyPhase.AuditQualityTiers;
+                    _phaseFrames = 0;
+                    _phaseElapsedSec = 0f;
+                }
+                break;
 
             case VerifyPhase.AuditQualityTiers:
                 if (_phaseFrames == 1)
@@ -815,10 +830,10 @@ public partial class SandboxBootstrapper : Node3D
 
     private static void PreIgniteTimberHouseAndBridge(SandboxServices services)
     {
-        // 1. Pre-ignite the Timber House porch & 2nd-story timber walls so matte-black charring & tall 3-6m 3D volumetric
-        //    flames are already roaring skyward when Shot 04 captures the Warehouse Hollywood BOOM!
-        services.ElementalFire?.IgniteAt(new Vector3(-9.8f, 1.4f, 12.2f), 4.8f, 2.4f);
-        services.ElementalFire?.IgniteAt(new Vector3(-10.4f, 3.0f, 11.4f), 3.8f, 2.2f);
+        // 1. Pre-ignite the Timber House porch & 2nd-story timber walls so matte-black charring & realistic fiery
+        //    orange-amber 3D flames + dark rising smoke plume are already burning when Shot 04 hits!
+        services.ElementalFire?.IgniteAt(new Vector3(-9.8f, 1.4f, 11.4f), 4.6f, 2.2f);
+        services.ElementalFire?.IgniteAt(new Vector3(-10.4f, 2.8f, 10.8f), 3.6f, 2.0f);
 
         // 2. Clean structural demolition cut on the Truss Bridge left pier (FireSplashRadius = 0 so falling Warren trusses & dust
         //    stay crisp and never hide the asphalt highway deck before Shot 06 SSFR water cascade!)

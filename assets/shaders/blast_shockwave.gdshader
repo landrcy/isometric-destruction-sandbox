@@ -8,14 +8,13 @@ uniform sampler2D screen_texture : hint_screen_texture, repeat_disable, filter_l
 uniform sampler2D depth_texture : hint_depth_texture, repeat_disable, filter_nearest;
 
 // Per-shockwave instance parameters (single shared ShaderMaterial across pooled domes)
-instance uniform float u_progress = 0.25; // 0.0 -> 1.0 over ~0.42s
+instance uniform float u_progress = 0.25; // 0.0 -> 1.0 over ~0.58s
 instance uniform float u_strength = 1.0;
 instance uniform float u_seed = 0.0;
 
-uniform float u_refract_amount : hint_range(0.0, 0.12) = 0.052;
+uniform float u_refract_amount : hint_range(0.0, 0.08) = 0.036;
 
 varying vec3 v_world_pos;
-varying vec3 v_world_normal;
 varying vec3 v_local_pos;
 
 float hash31(vec3 p) {
@@ -48,12 +47,11 @@ float noise3d(vec3 x) {
 void vertex() {
     v_local_pos = VERTEX;
     v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-    v_world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 }
 
 void fragment() {
     // Clip hemisphere cleanly flush with ground slab and honor Y-slice
-    if (v_world_pos.y < -0.05 || v_world_pos.y > u_slice_y + 2.5) {
+    if (v_world_pos.y < -0.04 || v_world_pos.y > u_slice_y + 2.5) {
         discard;
     }
 
@@ -62,55 +60,54 @@ void fragment() {
         discard;
     }
 
-    // Smooth rapid-punch fade envelope
-    float env = smoothstep(0.0, 0.04, prog) * pow(1.0 - prog, 1.20) * clamp(u_strength, 0.45, 2.2);
+    float env = smoothstep(0.0, 0.04, prog) * pow(1.0 - prog, 1.35) * clamp(u_strength, 0.45, 2.0);
     if (env <= 0.005) {
         discard;
     }
 
-    // View-space Fresnel rim + animated acoustic compression ripples
+    // View-space Fresnel: 96% crystal-clear interior, razor-thin supersonic Mach shell rim ONLY!
     vec3 n_view = normalize(NORMAL);
     vec3 v_view = normalize(VIEW);
     float ndotv = clamp(abs(dot(n_view, v_view)), 0.0, 1.0);
-    float fresnel_broad = pow(1.0 - ndotv, 1.45);
-    float fresnel_sharp = pow(1.0 - ndotv, 3.10);
+    float rim_factor = 1.0 - ndotv;
 
-    float turb = noise3d(v_local_pos * 5.2 + vec3(u_seed * 17.0, -u_sim_time * 9.0, prog * 6.0));
-    float ripple = 0.72 + 0.28 * sin((1.0 - ndotv) * 26.0 - prog * 18.0 + turb * 4.5);
+    // Ultra-sharp Mach condensation rim (pow 5.5) + narrow optical refraction lens band just inside it
+    float mach_rim = pow(rim_factor, 5.5);
+    float lens_band = pow(rim_factor, 3.6);
 
-    // Scene depth reconstruction for Mach-stem ground & wall contact pressure ring!
+    float turb = noise3d(v_local_pos * 6.0 + vec3(u_seed * 17.0, -u_sim_time * 10.0, prog * 7.0));
+    float ripple = 0.78 + 0.22 * sin(rim_factor * 32.0 - prog * 20.0 + turb * 4.0);
+
+    // Tight Mach-stem ground & wall intersection shock ring (0.55m crisp line, zero wide fog!)
     float raw_depth = texture(depth_texture, SCREEN_UV).r;
     vec4 scene_view = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, raw_depth, 1.0);
     float inv_w = abs(scene_view.w) > 0.00001 ? (1.0 / scene_view.w) : 1.0;
     scene_view.xyz *= inv_w;
     float depth_diff = max(0.0, VERTEX.z - scene_view.z);
-    float contact_ring = (1.0 - smoothstep(0.0, 1.65, depth_diff)) * (0.65 + 0.35 * turb);
+    float contact_ring = (1.0 - smoothstep(0.0, 0.58, depth_diff)) * (0.72 + 0.28 * turb);
 
-    // True Screen-Space Air Refraction: visibly bends concrete grid lines, buildings & shards behind the dome!
-    vec2 distort_dir = n_view.xy + vec2((turb - 0.5) * 0.28);
-    float refract_mask = clamp(fresnel_broad * 1.25 + contact_ring * 0.65, 0.0, 1.4) * env;
-    vec2 refracted_uv = clamp(SCREEN_UV + distort_dir * (u_refract_amount * refract_mask * ripple), vec2(0.002), vec2(0.998));
-    vec3 refracted_scene = texture(screen_texture, refracted_uv).rgb;
+    // Discard completely inside crystal-clear dome center (zero milky snowglobe fog!)
+    float shell_mask = max(lens_band * 0.95, contact_ring * 0.85) * env;
+    if (shell_mask <= 0.025) {
+        discard;
+    }
 
-    // Chromatic pressure-wave dispersion right on the supersonic rim
-    vec2 chroma_off = distort_dir * (u_refract_amount * 0.28 * fresnel_sharp * env);
+    // Pure optical screen-space air refraction concentrated along the advancing shock wave shell
+    vec2 distort_dir = n_view.xy + vec2((turb - 0.5) * 0.18);
+    vec2 refracted_uv = clamp(SCREEN_UV + distort_dir * (u_refract_amount * shell_mask * ripple), vec2(0.002), vec2(0.998));
+    vec3 refracted_bg = texture(screen_texture, refracted_uv).rgb;
+
+    // Subtle chromatic pressure dispersion strictly at the supersonic rim
+    vec2 chroma_off = distort_dir * (u_refract_amount * 0.30 * mach_rim * env);
     float r_ch = texture(screen_texture, clamp(refracted_uv + chroma_off, vec2(0.002), vec2(0.998))).r;
     float b_ch = texture(screen_texture, clamp(refracted_uv - chroma_off, vec2(0.002), vec2(0.998))).b;
-    vec3 distorted_bg = vec3(mix(refracted_scene.r, r_ch, 0.65), refracted_scene.g, mix(refracted_scene.b, b_ch, 0.65));
+    vec3 optical_bg = vec3(mix(refracted_bg.r, r_ch, 0.60), refracted_bg.g, mix(refracted_bg.b, b_ch, 0.60));
 
-    // Subtle dark-cool supersonic compression trough immediately inside the bright condensation rim (reads crisp on bright concrete!)
-    float inner_trough = smoothstep(0.18, 0.42, 1.0 - ndotv) * (1.0 - smoothstep(0.58, 0.85, 1.0 - ndotv));
-    distorted_bg *= (1.0 - 0.18 * inner_trough * env);
+    // Crisp razor-thin white vapor condensation rim (Wilson Mach shell) + brief warm blast glint
+    float early_glint = pow(max(0.0, 1.0 - prog * 2.4), 1.8);
+    vec3 mach_white = vec3(1.85, 2.00, 2.25) * (mach_rim * 1.45 + contact_ring * 0.85) * ripple * env;
+    vec3 warm_glint = vec3(2.80, 1.10, 0.22) * (mach_rim * 0.55 + contact_ring * 0.50) * early_glint;
 
-    // Supersonic white condensation shell (Wilson cloud) + early golden blast core reflection
-    float early_flash = pow(max(0.0, 1.0 - prog * 1.85), 1.6);
-    vec3 condensation_col = vec3(2.20, 2.38, 2.65) * (fresnel_sharp * 1.55 + contact_ring * 1.30) * ripple * env;
-    vec3 warm_rim = vec3(4.20, 1.55, 0.28) * (fresnel_broad * 0.78 + contact_ring * 0.72) * early_flash;
-
-    // Composite refracted air seamlessly with supersonic condensation rim
-    float refract_alpha = clamp((fresnel_broad * 0.88 + contact_ring * 0.82) * env, 0.0, 0.95);
-    vec3 final_col = distorted_bg + condensation_col + warm_rim;
-
-    ALBEDO = final_col;
-    ALPHA = refract_alpha;
+    ALBEDO = optical_bg + mach_white + warm_glint;
+    ALPHA = clamp(max(lens_band * 0.85, contact_ring * 0.78) * env, 0.0, 0.92);
 }

@@ -42,6 +42,8 @@ public partial class FracturePostImporter : EditorScenePostImport
         int SurfaceCount,
         bool HasInteriorSlot,
         bool HasAsphaltSlot,
+        bool HasRoofShingleSlot,
+        bool HasRoofMembraneSlot,
         bool HasRebarSlot,
         ConvexPolygonShape3D ConvexShape);
 
@@ -92,6 +94,8 @@ public partial class FracturePostImporter : EditorScenePostImport
                 out int surfCount,
                 out bool hasInteriorSlot,
                 out bool hasAsphaltSlot,
+                out bool hasRoofShingleSlot,
+                out bool hasRoofMembraneSlot,
                 out bool hasRebarSlot);
 
             int bodyTriCount = bodyFaces.Length / 3;
@@ -118,6 +122,8 @@ public partial class FracturePostImporter : EditorScenePostImport
                 surfCount,
                 hasInteriorSlot,
                 hasAsphaltSlot,
+                hasRoofShingleSlot,
+                hasRoofMembraneSlot,
                 hasRebarSlot,
                 convexShape));
         }
@@ -162,6 +168,8 @@ public partial class FracturePostImporter : EditorScenePostImport
             node.SetMeta("fracture_surface_count", stats.SurfaceCount);
             node.SetMeta("fracture_has_interior_slot", stats.HasInteriorSlot);
             node.SetMeta("fracture_has_asphalt_slot", stats.HasAsphaltSlot);
+            node.SetMeta("fracture_has_roof_shingle_slot", stats.HasRoofShingleSlot);
+            node.SetMeta("fracture_has_roof_membrane_slot", stats.HasRoofMembraneSlot);
             node.SetMeta("fracture_has_rebar", stats.HasRebarSlot);
             node.SetMeta("fracture_convex_shape", stats.ConvexShape);
             node.SetMeta("fracture_hull_points", hullPts);
@@ -216,8 +224,9 @@ public partial class FracturePostImporter : EditorScenePostImport
     }
 
     /// <summary>
-    /// Extracts triangle soup and a structural-body-only `ArrayMesh` excluding protruding `Rebar`
-    /// surfaces so Jolt collision hulls and chunk mass ratios strictly match the solid chunk body.
+    /// Extracts triangle soup and a structural-body-only `ArrayMesh` (including `OuterFacade`,
+    /// `FractureInterior`, `AsphaltRoad`, `RoofShingle`, `RoofMembrane`, `FrameMetal`, `GlassPane`
+    /// while excluding protruding `Rebar`) so Jolt hulls and mass ratios strictly match the body.
     /// </summary>
     private static void ExtractStructuralBodyGeometry(
         Mesh mesh,
@@ -228,12 +237,16 @@ public partial class FracturePostImporter : EditorScenePostImport
         out int surfaceCount,
         out bool hasInteriorSlot,
         out bool hasAsphaltSlot,
+        out bool hasRoofShingleSlot,
+        out bool hasRoofMembraneSlot,
         out bool hasRebarSlot)
     {
         surfaceCount = mesh.GetSurfaceCount();
         rebarTriangleCount = 0;
         hasInteriorSlot = false;
         hasAsphaltSlot = false;
+        hasRoofShingleSlot = false;
+        hasRoofMembraneSlot = false;
         hasRebarSlot = false;
         bodyOnlyMesh = null;
 
@@ -259,9 +272,13 @@ public partial class FracturePostImporter : EditorScenePostImport
                 || matName.Contains("Interior", StringComparison.OrdinalIgnoreCase);
             bool isAsphalt = matName.Contains("AsphaltRoad", StringComparison.OrdinalIgnoreCase)
                 || matName.Contains("Asphalt", StringComparison.OrdinalIgnoreCase);
+            bool isRoofShingle = matName.Contains("RoofShingle", StringComparison.OrdinalIgnoreCase);
+            bool isRoofMembrane = matName.Contains("RoofMembrane", StringComparison.OrdinalIgnoreCase);
 
             if (isInterior) hasInteriorSlot = true;
             if (isAsphalt) hasAsphaltSlot = true;
+            if (isRoofShingle) hasRoofShingleSlot = true;
+            if (isRoofMembrane) hasRoofMembraneSlot = true;
 
             Godot.Collections.Array arrays = mesh.SurfaceGetArrays(s);
             if (arrays.Count <= (int)Mesh.ArrayType.Vertex)

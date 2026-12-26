@@ -62,12 +62,14 @@ MAT_REBAR = "Rebar"
 MAT_FRAME_METAL = "FrameMetal"
 MAT_GLASS_PANE = "GlassPane"
 MAT_ASPHALT_ROAD = "AsphaltRoad"
+MAT_ROOF_SHINGLE = "RoofShingle"
+MAT_ROOF_MEMBRANE = "RoofMembrane"
 
 REBAR_PIECE_IDS = frozenset({"wall", "window_wall", "door_wall", "pillar", "floor_slab", "road_deck"})
 
 
 # ==============================================================================
-# Wave 6 Canonical 13-Piece + 3-Prop Catalog (exact mirror of SandboxDataCatalog.cs)
+# Wave 7 Canonical 13-Piece + 3-Prop Catalog (exact mirror of SandboxDataCatalog.cs)
 # ==============================================================================
 
 DEFAULT_PIECES: List[dict] = [
@@ -144,7 +146,7 @@ DEFAULT_PIECES: List[dict] = [
     {
         "id": "floor_slab",
         "display_name": "Floor Slab",
-        "size_meters": [2.02, 0.26, 2.02],
+        "size_meters": [2.0, 0.26, 2.0],
         "has_glass_pane": False,
         "bevel_width": 0.014,
         "fracture_chunk_count": 11,
@@ -186,7 +188,7 @@ DEFAULT_PIECES: List[dict] = [
     {
         "id": "sloped_roof",
         "display_name": "Sloped Roof",
-        "size_meters": [2.04, 1.35, 2.16],
+        "size_meters": [2.0, 1.20, 2.06],
         "has_glass_pane": False,
         "bevel_width": 0.014,
         "fracture_chunk_count": 9,
@@ -430,6 +432,12 @@ def get_canonical_materials() -> Dict[str, bpy.types.Material]:
         ),
         MAT_ASPHALT_ROAD: make_pbr_material(
             MAT_ASPHALT_ROAD, albedo_hex="#2D3035", roughness=0.90, metallic=0.02
+        ),
+        MAT_ROOF_SHINGLE: make_pbr_material(
+            MAT_ROOF_SHINGLE, albedo_hex="#363B42", roughness=0.86, metallic=0.04
+        ),
+        MAT_ROOF_MEMBRANE: make_pbr_material(
+            MAT_ROOF_MEMBRANE, albedo_hex="#454A52", roughness=0.90, metallic=0.02
         ),
     }
 
@@ -1225,6 +1233,9 @@ def build_curtain_wall_intact(size: Sequence[float], bevel: float) -> bmesh.type
         make_box_bmesh(-mw * 0.50, mw * 0.50, -m_hy_mid, m_hy_mid, sp_h + 0.028, h - 0.030, mat_idx=1),
         # Slim upper architectural transom rail
         make_box_bmesh(-hw + mw - 0.006, hw - mw + 0.006, -m_hy_transom, m_hy_transom, h * 0.77 - 0.018, h * 0.77 + 0.018, mat_idx=1),
+        # Wave 7: Dark recessed interior slab spandrel shadow-box backing strips (interior +Y behind GlassPane at Y=0)
+        make_box_bmesh(-hw + mw - 0.004, hw - mw + 0.004, 0.026, m_hy_transom * 0.94, sp_h + 0.028, sp_h + 0.145, mat_idx=1),
+        make_box_bmesh(-hw + mw - 0.004, hw - mw + 0.004, 0.026, m_hy_transom * 0.94, h - 0.145, h - 0.030, mat_idx=1),
     ]
     for bar in mullions:
         apply_architectural_bevel(bar, 0.003, segments=1, keep_x_ends_flush=hw - 0.001)
@@ -1415,39 +1426,55 @@ def build_pillar_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMes
 
 def build_floor_slab_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
     """
-    2.02x0.26x2.02m slim architectural concrete floor deck with crisp cornice drip overhang
-    AND underside recessed structural waffle joist coffers!
+    2.00x0.26x2.00m flush architectural concrete floor/roof deck (no mushroom overhang!):
+      - Slot 0 (`OuterFacade`): flush 2.00m concrete perimeter cornice/coping & underside
+        recessed structural waffle joist coffers.
+      - Slot 1 (`RoofMembrane`): inset commercial weathered dark gravel/EPDM flat-roof deck
+        panel (1.82x1.82m) framed cleanly by a 9cm concrete coping perimeter!
     """
-    w, h, d = size
+    raw_w, h, raw_d = size
+    # Flush 2.00m alignment even if catalog.json still has nominal 2.02m
+    w = 2.00 if abs(raw_w - 2.02) < 0.03 else raw_w
+    d = 2.00 if abs(raw_d - 2.02) < 0.03 else raw_d
     hw, hd = w * 0.5, d * 0.5
-    top_plate_z0 = h * 0.36  # Upper solid deck slab (Z = 0.094..0.26)
-    soffit_inset = 0.024
+    top_plate_z0 = h * 0.36
+    soffit_inset = 0.022
 
-    # 1. Slim upper architectural deck with chamfered cornice overhang
+    # 1. Flush upper architectural concrete slab (Slot 0 = OuterFacade)
     bm = bmesh.new()
     spec_rings = [
-        (top_plate_z0, hw - soffit_inset, hd - soffit_inset, 0.014),
-        (top_plate_z0 + h * 0.16, hw, hd, 0.012),
-        (h * 0.90, hw, hd, 0.012),
-        (h, hw - 0.010, hd - 0.010, 0.012),
+        (top_plate_z0, hw - soffit_inset, hd - soffit_inset, 0.012),
+        (top_plate_z0 + h * 0.16, hw, hd, 0.008),
+        (h * 0.92, hw, hd, 0.008),
+        (h - 0.004, hw - 0.006, hd - 0.006, 0.008),
     ]
     rings = [make_chamfered_square_ring(bm, z, rx, ry, ch) for (z, rx, ry, ch) in spec_rings]
     loft_rings_bmesh(rings, bm, mat_idx=0)
 
-    # 2. Underside structural perimeter & cross-joist coffer ribs (Z = 0.00..top_plate_z0 + 0.012)
+    # 2. Underside structural perimeter & cross-joist coffer ribs (Slot 0 = OuterFacade)
     rib_top = top_plate_z0 + 0.014
     rib_w = 0.12
-    # X-direction perimeter & center joists
     for cy in (-(hd - soffit_inset - rib_w * 0.5), 0.0, hd - soffit_inset - rib_w * 0.5):
         j = make_box_bmesh(-(hw - soffit_inset), hw - soffit_inset, cy - rib_w * 0.5, cy + rib_w * 0.5, 0.0, rib_top, mat_idx=0)
         apply_architectural_bevel(j, 0.005, segments=1)
         merge_bmesh_with_material(bm, j, mat_idx=0)
 
-    # Y-direction cross joists (inset cleanly in Z by 2mm so zero coincident edges!)
     for cx in (-(hw - soffit_inset - rib_w * 0.5), 0.0, hw - soffit_inset - rib_w * 0.5):
         j = make_box_bmesh(cx - rib_w * 0.48, cx + rib_w * 0.48, -(hd - soffit_inset - 0.004), hd - soffit_inset - 0.004, 0.002, rib_top - 0.002, mat_idx=0)
         apply_architectural_bevel(j, 0.005, segments=1)
         merge_bmesh_with_material(bm, j, mat_idx=0)
+
+    # 3. Edge-to-edge weathered commercial dark gravel/EPDM flat-roof deck (Slot 1 = RoofMembrane)
+    # 1.988x1.988m (hairline 6mm seam) so adjacent commercial roof slabs weld seamlessly without checkerboard borders!
+    seam_inset = 0.006
+    membrane = make_box_bmesh(
+        -(hw - seam_inset), hw - seam_inset,
+        -(hd - seam_inset), hd - seam_inset,
+        h - 0.016, h,
+        mat_idx=1,
+    )
+    apply_architectural_bevel(membrane, 0.002, segments=1)
+    merge_bmesh_with_material(bm, membrane, mat_idx=1)
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return bm
@@ -1583,26 +1610,30 @@ def build_beam_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
 
 def build_sloped_roof_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
     """
-    2.04x1.35x2.16m TRUE THIN-PROFILE (~0.18m thick) PITCHED ARCHITECTURAL ROOF SHELL!
-    NO MORE FAT SOLID PYRAMID WEDGE!
-      - Realistic ~31° architectural roof pitch rising cleanly from overhanging front eave
-        (Godot z=+1.08m / Blender y=-1.08m, Y=0) up to rear ridge (Godot z=-1.00m /
-        Blender y=+1.00m, Y=1.28m) so opposing roof pieces meet flush at a natural peak!
-      - Exposed underside timber rafter tails (5 rafters visible beneath overhanging eave)
-      - 6 crisp extruded standing-seam roof ribs running ridge-to-eaves
-      - Overhanging eaves fascia board & overlapping peak ridge cap!
+    2.00x1.20x2.06m TRUE THIN-PROFILE (~0.17m thick) PITCHED ARCHITECTURAL ROOF SHELL!
+      - Exact flush 2.00m X width (`X in [-1.00, +1.00]`), Godot `Z in [-1.00, +1.06]`
+        (Blender `Y in [-1.06, +1.00]`), `Y_godot in [0.00, 1.20]` (~27-29 deg Craftsman pitch!).
+      - Slot 1 (`RoofShingle`): upper sloped roofing plane, 6 crisp standing-seam ribs,
+        and flush peak ridge cap flashing (renders as dark weathered charcoal-slate shingles!).
+      - Slot 0 (`OuterFacade`): underside timber rafters, eaves soffit, front eaves fascia
+        board, and subtle gable bargeboard edge trim!
     """
-    w, h, d = size
-    hw = w * 0.5
-    eave_y = -(d * 0.50)         # -1.08m in Blender (Godot +1.08m overhanging eave!)
-    ridge_y = min(1.00, d * 0.463)  # +1.00m in Blender (Godot -1.00m flush gable ridge!)
-    eave_top_z = 0.145
-    ridge_top_z = min(h - 0.060, 1.29)
-    shell_vert_t = 0.195         # ~0.168m perpendicular thickness at 31° pitch!
-    ridge_bot_z = ridge_top_z - shell_vert_t
-    eave_seat_y = eave_y + 0.16  # Clean flat birdsmouth soffit seat at Z=0
+    raw_w, raw_h, raw_d = size
+    # Enforce crisp Wave 7 flush roof bounds even if catalog.json still carries Wave 6 2.04/1.35/2.16
+    w = 2.00 if abs(raw_w - 2.04) < 0.05 else raw_w
+    h = 1.20 if abs(raw_h - 1.35) < 0.20 else raw_h
+    d = 2.06 if abs(raw_d - 2.16) < 0.15 else raw_d
 
-    # 1. Core thin-profile convex sloped roof shell (strictly convex 5-vertex cross-section!)
+    hw = w * 0.5                 # 1.00m exact flush width!
+    eave_y = -(d - 1.00)         # -1.06m in Blender (Godot +1.06m overhanging eave)
+    ridge_y = 1.00               # +1.00m in Blender (Godot -1.00m flush gable peak!)
+    eave_top_z = 0.135
+    ridge_top_z = h - 0.052      # 1.148m (leaves crisp headroom for ridge cap flush at 1.20m)
+    shell_vert_t = 0.175         # ~0.155m perpendicular thickness
+    ridge_bot_z = ridge_top_z - shell_vert_t
+    eave_seat_y = eave_y + 0.15
+
+    # 1. Core thin-profile convex sloped roof shell
     poly_yz = [
         (eave_y, 0.0),
         (eave_seat_y, 0.0),
@@ -1611,19 +1642,22 @@ def build_sloped_roof_intact(size: Sequence[float], bevel: float) -> bmesh.types
         (eave_y, eave_top_z),
     ]
     bm = make_extruded_polygon_x(poly_yz, -hw, hw, mat_idx=0)
-    apply_architectural_bevel(bm, min(bevel, 0.007), segments=1, keep_x_ends_flush=hw)
+    apply_architectural_bevel(bm, min(bevel, 0.006), segments=1, keep_x_ends_flush=hw)
 
-    # Compute exact top slope vectors
+    # Compute exact top slope normal and assign Slot 1 (`RoofShingle`) cleanly across upper plane & top bevels!
     slope_dy = ridge_y - eave_y
     slope_dz = ridge_top_z - eave_top_z
-    slope_n = Vector((0.0, -slope_dz, slope_dy)).normalized()  # Outward roof normal
+    slope_n = Vector((0.0, -slope_dz, slope_dy)).normalized()
+    for f in bm.faces:
+        if f.normal.dot(slope_n) > 0.60:
+            f.material_index = 1
 
-    # 2. 6 crisp extruded standing-seam ribs running continuously down the pitched roof
-    rib_half_w = 0.019
-    rib_proud = 0.036
-    rib_embed = 0.018
-    p_eave = Vector((0.0, eave_y + 0.018, eave_top_z + (0.018 / slope_dy) * slope_dz))
-    p_ridge = Vector((0.0, ridge_y - 0.024, ridge_top_z - (0.024 / slope_dy) * slope_dz))
+    # 2. 6 crisp extruded standing-seam ribs in Slot 1 (`RoofShingle`)
+    rib_half_w = 0.017
+    rib_proud = 0.032
+    rib_embed = 0.016
+    p_eave = Vector((0.0, eave_y + 0.016, eave_top_z + (0.016 / slope_dy) * slope_dz))
+    p_ridge = Vector((0.0, ridge_y - 0.022, ridge_top_z - (0.022 / slope_dy) * slope_dz))
 
     n_ribs = 6
     for i in range(n_ribs):
@@ -1636,57 +1670,57 @@ def build_sloped_roof_intact(size: Sequence[float], bevel: float) -> bmesh.types
         rib_bm = bmesh.new()
         v_e_bl = rib_bm.verts.new((tx - rib_half_w, b0.y, b0.z))
         v_e_br = rib_bm.verts.new((tx + rib_half_w, b0.y, b0.z))
-        v_e_tr = rib_bm.verts.new((tx + rib_half_w * 0.60, t0.y, t0.z))
-        v_e_tl = rib_bm.verts.new((tx - rib_half_w * 0.60, t0.y, t0.z))
+        v_e_tr = rib_bm.verts.new((tx + rib_half_w * 0.58, t0.y, t0.z))
+        v_e_tl = rib_bm.verts.new((tx - rib_half_w * 0.58, t0.y, t0.z))
         v_r_bl = rib_bm.verts.new((tx - rib_half_w, b1.y, b1.z))
         v_r_br = rib_bm.verts.new((tx + rib_half_w, b1.y, b1.z))
-        v_r_tr = rib_bm.verts.new((tx + rib_half_w * 0.60, t1.y, t1.z))
-        v_r_tl = rib_bm.verts.new((tx - rib_half_w * 0.60, t1.y, t1.z))
+        v_r_tr = rib_bm.verts.new((tx + rib_half_w * 0.58, t1.y, t1.z))
+        v_r_tl = rib_bm.verts.new((tx - rib_half_w * 0.58, t1.y, t1.z))
 
         for verts in (
             (v_e_bl, v_e_br, v_e_tr, v_e_tl), (v_r_bl, v_r_tl, v_r_tr, v_r_br),
             (v_e_bl, v_e_tl, v_r_tl, v_r_bl), (v_e_br, v_r_br, v_r_tr, v_e_tr),
             (v_e_tl, v_e_tr, v_r_tr, v_r_tl), (v_e_bl, v_r_bl, v_r_br, v_e_br),
         ):
-            rib_bm.faces.new(verts).material_index = 0
+            rib_bm.faces.new(verts).material_index = 1
         bmesh.ops.recalc_face_normals(rib_bm, faces=rib_bm.faces)
-        merge_bmesh_with_material(bm, rib_bm, mat_idx=0)
+        merge_bmesh_with_material(bm, rib_bm, mat_idx=1)
 
-    # 3. 5 Exposed underside architectural timber rafter tails hanging cleanly beneath the soffit!
+    # 3. 5 Exposed underside architectural timber rafter tails in Slot 0 (`OuterFacade`)
     soffit_p0 = Vector((0.0, eave_seat_y + 0.04, 0.015))
     soffit_p1 = Vector((0.0, ridge_y - 0.04, ridge_bot_z - 0.015))
     soffit_dir = (soffit_p1 - soffit_p0).normalized()
-    soffit_down = Vector((0.0, soffit_dir.z, -soffit_dir.y)).normalized()  # Points downward below soffit
-    rafter_h = 0.085
-    rafter_w = 0.062
+    soffit_down = Vector((0.0, soffit_dir.z, -soffit_dir.y)).normalized()
+    rafter_h = 0.078
+    rafter_w = 0.056
 
-    for rx in (-0.80, -0.40, 0.0, 0.40, 0.80):
+    for rx in (-0.78, -0.39, 0.0, 0.39, 0.78):
         rp0 = Vector((rx, eave_y + 0.14, 0.068)) + soffit_down * (rafter_h * 0.25)
         rp1 = Vector((rx, ridge_y - 0.05, ridge_bot_z + 0.015)) + soffit_down * (rafter_h * 0.25)
         rafter = make_oriented_box_yz(rp0, rp1, width_x=rafter_w, thickness_perp=rafter_h, mat_idx=0)
         apply_architectural_bevel(rafter, 0.004, segments=1)
         merge_bmesh_with_material(bm, rafter, mat_idx=0)
 
-    # 4. Overlapping peak ridge cap flashing (meets opposing sloped_roof cleanly at peak!)
+    # 4. Flush edge-to-edge peak ridge cap flashing in Slot 1 (`RoofShingle`, flush x in [-1, +1] & ridge_y = +1.00m!)
     ridge_poly_yz = [
-        (ridge_y - 0.13, ridge_top_z - 0.07),
-        (ridge_y + 0.025, ridge_top_z - 0.02),
-        (ridge_y + 0.025, h),
-        (ridge_y - 0.055, h),
-        (ridge_y - 0.13, ridge_top_z - 0.01),
+        (ridge_y - 0.12, ridge_top_z - 0.065),
+        (ridge_y, ridge_top_z - 0.015),
+        (ridge_y, h),
+        (ridge_y - 0.052, h),
+        (ridge_y - 0.12, ridge_top_z - 0.008),
     ]
-    ridge_cap = make_extruded_polygon_x(ridge_poly_yz, -hw + 0.002, hw - 0.002, mat_idx=0)
-    apply_architectural_bevel(ridge_cap, 0.006, segments=1, keep_x_ends_flush=hw - 0.002)
-    merge_bmesh_with_material(bm, ridge_cap, mat_idx=0)
+    ridge_cap = make_extruded_polygon_x(ridge_poly_yz, -hw, hw, mat_idx=1)
+    apply_architectural_bevel(ridge_cap, 0.004, segments=1, keep_x_ends_flush=hw)
+    merge_bmesh_with_material(bm, ridge_cap, mat_idx=1)
 
-    # 5. Crisp overhanging front eaves fascia board
+    # 5. Front eaves fascia trim tucked strictly beneath the dark shingle drip lip (Slot 0 = OuterFacade)
     fascia = make_box_bmesh(
         -hw + 0.002, hw - 0.002,
-        eave_y - 0.022, eave_y + 0.026,
-        0.004, eave_top_z + 0.014,
+        eave_y + 0.004, eave_y + 0.042,
+        0.004, eave_top_z - 0.012,
         mat_idx=0,
     )
-    apply_architectural_bevel(fascia, 0.005, segments=1, keep_x_ends_flush=hw - 0.002)
+    apply_architectural_bevel(fascia, 0.004, segments=1, keep_x_ends_flush=hw - 0.002)
     merge_bmesh_with_material(bm, fascia, mat_idx=0)
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
@@ -2246,16 +2280,22 @@ def build_convex_fracture_parts(
         return [bm]
 
     if piece_id == "floor_slab":
-        # Strictly convex slim deck matching 2.02x0.26x2.02m silhouette
+        # Strictly convex flush 2.00x0.26x2.00m slab with TOP face tagged RoofMembrane (slot 3)!
+        fw = 2.00 if abs(w - 2.02) < 0.03 else w
+        fd = 2.00 if abs(d - 2.02) < 0.03 else d
+        fhw, fhd = fw * 0.5, fd * 0.5
         bm = bmesh.new()
         spec_rings = [
-            (0.0, hw - 0.024, hd - 0.024, 0.016),
-            (h * 0.30, hw, hd, 0.012),
-            (h * 0.88, hw, hd, 0.012),
-            (h, hw - 0.010, hd - 0.010, 0.012),
+            (0.0, fhw - 0.022, fhd - 0.022, 0.012),
+            (h * 0.32, fhw, fhd, 0.008),
+            (h * 0.90, fhw, fhd, 0.008),
+            (h, fhw - 0.006, fhd - 0.006, 0.008),
         ]
         rings = [make_chamfered_square_ring(bm, z, rx, ry, ch) for (z, rx, ry, ch) in spec_rings]
         loft_rings_bmesh(rings, bm, mat_idx=0)
+        for f in bm.faces:
+            if f.normal.z > 0.90:
+                f.material_index = 3
         return [bm]
 
     if piece_id == "road_deck":
@@ -2269,26 +2309,33 @@ def build_convex_fracture_parts(
         ]
         rings = [make_chamfered_square_ring(bm, z, rx, ry, ch) for (z, rx, ry, ch) in spec_rings]
         loft_rings_bmesh(rings, bm, mat_idx=0)
-        # Tag top deck face as AsphaltRoad (slot 3) so broken highway wedges keep dark asphalt on top!
         for f in bm.faces:
             if f.normal.z > 0.90:
                 f.material_index = 3
         return [bm]
 
     if piece_id == "sloped_roof":
-        # Strictly convex THIN-PROFILE (~0.18m) pitched roof shell!
-        eave_y = -(d * 0.50)
-        ridge_y = min(1.00, d * 0.463)
-        eave_top_z = 0.145
-        ridge_top_z = min(h - 0.060, 1.29)
-        ridge_bot_z = ridge_top_z - 0.195
-        eave_seat_y = eave_y + 0.16
+        # Strictly convex flush 2.00x1.20x2.06m THIN-PROFILE pitched roof shell with RoofShingle (slot 2) on top!
+        rw = 2.00 if abs(w - 2.04) < 0.05 else w
+        rh = 1.20 if abs(h - 1.35) < 0.20 else h
+        rd = 2.06 if abs(d - 2.16) < 0.15 else d
+        rhw = rw * 0.5
+        eave_y = -(rd - 1.00)
+        ridge_y = 1.00
+        eave_top_z = 0.135
+        ridge_top_z = rh - 0.052
+        ridge_bot_z = ridge_top_z - 0.175
+        eave_seat_y = eave_y + 0.15
         poly_yz = [
             (eave_y, 0.0), (eave_seat_y, 0.0),
             (ridge_y, ridge_bot_z), (ridge_y, ridge_top_z), (eave_y, eave_top_z),
         ]
-        bm = make_extruded_polygon_x(poly_yz, -hw, hw, mat_idx=0)
+        bm = make_extruded_polygon_x(poly_yz, -rhw, rhw, mat_idx=0)
         apply_architectural_bevel(bm, min(b, 0.006), segments=1)
+        slope_n = Vector((0.0, -(ridge_top_z - eave_top_z), ridge_y - eave_y)).normalized()
+        for f in bm.faces:
+            if f.normal.dot(slope_n) > 0.60:
+                f.material_index = 2
         return [bm]
 
     if piece_id == "glass_pane":
@@ -3161,6 +3208,10 @@ def build_intact_piece_glb(piece: dict, out_dir: Path, bevel_override: Optional[
         main_mats = [mats[MAT_OUTER_FACADE], mats[MAT_FRAME_METAL]]
     elif pid == "road_deck":
         main_mats = [mats[MAT_OUTER_FACADE], mats[MAT_ASPHALT_ROAD], mats[MAT_FRAME_METAL]]
+    elif pid == "sloped_roof":
+        main_mats = [mats[MAT_OUTER_FACADE], mats[MAT_ROOF_SHINGLE]]
+    elif pid == "floor_slab":
+        main_mats = [mats[MAT_OUTER_FACADE], mats[MAT_ROOF_MEMBRANE]]
     else:
         main_mats = [mats[MAT_OUTER_FACADE]]
 
@@ -3312,6 +3363,8 @@ def build_fractured_variant_glb(
 
     want_rebar = (not is_glass) and (piece_id in REBAR_PIECE_IDS)
     is_road = (piece_id == "road_deck")
+    is_floor = (piece_id == "floor_slab")
+    is_roof = (piece_id == "sloped_roof")
     rebar_rng = random.Random(seed_value ^ 0x51A7BEEF)
     total_rebar_rods = 0
 
@@ -3334,6 +3387,12 @@ def build_fractured_variant_glb(
         elif is_road:
             # Slot 0=OuterFacade, 1=FractureInterior, 2=Rebar, 3=AsphaltRoad
             chunk_mats = [mats[MAT_OUTER_FACADE], mats[MAT_FRACTURE_INTERIOR], mats[MAT_REBAR], mats[MAT_ASPHALT_ROAD]]
+        elif is_floor:
+            # Slot 0=OuterFacade, 1=FractureInterior, 2=Rebar, 3=RoofMembrane
+            chunk_mats = [mats[MAT_OUTER_FACADE], mats[MAT_FRACTURE_INTERIOR], mats[MAT_REBAR], mats[MAT_ROOF_MEMBRANE]]
+        elif is_roof:
+            # Slot 0=OuterFacade, 1=FractureInterior, 2=RoofShingle
+            chunk_mats = [mats[MAT_OUTER_FACADE], mats[MAT_FRACTURE_INTERIOR], mats[MAT_ROOF_SHINGLE]]
         elif rods_in_chunk > 0:
             chunk_mats = [mats[MAT_OUTER_FACADE], mats[MAT_FRACTURE_INTERIOR], mats[MAT_REBAR]]
         else:

@@ -987,6 +987,147 @@ def generate_asphalt(out_dir: Path) -> None:
     save_pbr_set(out_dir, "asphalt", albedo, height, rough, normal_strength=6.8, ao_extra=tar_crack * 0.45, ao_strength=1.8, ao_floor=0.28)
 
 
+# ---------------------------------------------------------------------------
+# 12. ROOF_SHINGLE — 2K Weathered Charcoal-Slate Overlapping Architectural Shingles
+# ---------------------------------------------------------------------------
+
+def generate_roof_shingle(out_dir: Path) -> None:
+    rng = np.random.default_rng(1212)
+    y_idx, x_idx = np.mgrid[0:SIZE, 0:SIZE].astype(np.float32)
+
+    granule_fine = tileable_fbm(SIZE, [(128, 128, 0.38), (256, 256, 0.34), (512, 512, 0.28)], rng)
+    granule_micro = tileable_value_noise(1024, 1024, SIZE, rng)
+    weather_streak = tileable_fbm(SIZE, [(16, 4, 0.55), (32, 8, 0.45)], rng)
+    moss_mottle = tileable_fbm(SIZE, [(8, 8, 0.55), (16, 16, 0.45)], rng)
+
+    # 16 overlapping architectural roof shingle courses (128px each) x 8 staggered tabs (256px wide)
+    courses = 16
+    tabs_per_row = 8
+    course_h = SIZE // courses      # 128 px
+    tab_w = SIZE // tabs_per_row    # 256 px
+
+    course_idx = (y_idx // course_h).astype(np.int32) % courses
+    y_in = y_idx - course_idx * course_h
+
+    # Architectural half-tab stagger + slight irregular offset per course
+    course_offsets = np.array([0, 128, 64, 192, 32, 160, 96, 224] * 2, dtype=np.float32)
+    wx = (x_idx + course_offsets[course_idx]) % SIZE
+    tab_idx = (wx // tab_w).astype(np.int32) % tabs_per_row
+    x_in = wx - tab_idx * tab_w
+
+    # Per-shingle weathered charcoal-slate tonal & subtle mineral tint variation
+    t_val = rng.uniform(0.80, 1.18, size=(courses, tabs_per_row)).astype(np.float32)
+    t_warm = rng.uniform(-0.012, 0.012, size=(courses, tabs_per_row)).astype(np.float32)
+    t_thick = rng.uniform(-0.04, 0.05, size=(courses, tabs_per_row)).astype(np.float32)
+
+    tv = t_val[course_idx, tab_idx]
+    tw = t_warm[course_idx, tab_idx]
+    tt = t_thick[course_idx, tab_idx]
+
+    # Crisp overlapping horizontal course lip shadow (bottom of each course casts deep shadow onto course below)
+    # y_in = 0 is top of exposed course (tucked right under the upper course's overhanging butt edge!)
+    top_under_lip = 1.0 - smoothstep(0.0, 22.0, y_in)
+    bottom_butt_bevel = smoothstep(course_h - 9.0, course_h - 1.0, y_in)
+    # Vertical cutout slot between adjacent shingle tabs (8px architectural notch)
+    dx_slot = np.minimum(x_in, tab_w - x_in)
+    tab_slot = (1.0 - smoothstep(2.5, 9.5, dx_slot)) * smoothstep(8.0, 26.0, y_in)
+
+    # Architectural laminated double-thickness tab step on alternating tabs
+    lam_tab = ((tab_idx + course_idx) & 1).astype(np.float32) * smoothstep(14.0, 24.0, y_in)
+
+    # Slate charcoal base (#363B42) with crisp granule texture & rain weathering
+    base = np.array([54.0, 59.0, 66.0], dtype=np.float32) / 255.0
+    gran = 0.80 + granule_fine * 0.28 + (granule_micro - 0.5) * 0.16
+    shadow_line = (1.0 - top_under_lip * 0.62) * (1.0 - tab_slot * 0.58)
+    rain_fade = 1.0 - weather_streak * 0.14
+
+    r = (base[0] + tw) * tv * gran * shadow_line * rain_fade * (1.0 + lam_tab * 0.06)
+    g = (base[1] + tw * 0.5) * tv * gran * shadow_line * rain_fade * (1.0 + lam_tab * 0.06)
+    b = (base[2] - tw * 0.5) * tv * gran * shadow_line * rain_fade * (1.0 + lam_tab * 0.06)
+    albedo = np.stack([r, g, b], axis=-1)
+
+    # Faint subtle muted lichen/mineral dust under shingle eaves
+    dust_speck = smoothstep(0.76, 0.94, moss_mottle * 0.6 + weather_streak * 0.4) * top_under_lip * 0.16
+    albedo = albedo * (1.0 - dust_speck[..., None]) + np.array([0.24, 0.26, 0.25], dtype=np.float32) * dust_speck[..., None]
+    albedo = np.clip(albedo, 0.0, 1.0)
+
+    # Sawtooth overlapping shingle height profile: ramps upward from top tuck (y_in=0) to thick butt edge (y_in=course_h)
+    ramp = (y_in / float(course_h)) * 0.42
+    height = np.clip(
+        0.34
+        + ramp
+        + lam_tab * 0.14
+        + tt
+        + (granule_fine - 0.5) * 0.12
+        + (granule_micro - 0.5) * 0.10
+        - tab_slot * 0.38
+        - bottom_butt_bevel * 0.16,
+        0.0,
+        1.0,
+    )
+    rough = np.clip(
+        0.84 + (0.5 - granule_fine) * 0.10 + (0.5 - granule_micro) * 0.08 + top_under_lip * 0.10 + tab_slot * 0.10,
+        0.68,
+        0.99,
+    )
+    save_pbr_set(out_dir, "roof_shingle", albedo, height, rough, normal_strength=7.4, ao_extra=top_under_lip * 0.52 + tab_slot * 0.48, ao_strength=1.9, ao_floor=0.20)
+
+
+# ---------------------------------------------------------------------------
+# 13. ROOF_MEMBRANE — 2K Weathered Commercial Gravel Ballast / EPDM Flat Roof
+# ---------------------------------------------------------------------------
+
+def generate_roof_membrane(out_dir: Path) -> None:
+    rng = np.random.default_rng(1313)
+    y_idx, x_idx = np.mgrid[0:SIZE, 0:SIZE].astype(np.float32)
+
+    _, edge_grav, id_grav = tileable_worley(84, 84, SIZE, rng, jitter=0.92)
+    gravel_fine = tileable_fbm(SIZE, [(64, 64, 0.35), (128, 128, 0.35), (256, 256, 0.30)], rng)
+    grit_micro = tileable_value_noise(1024, 1024, SIZE, rng)
+    puddle_stain = tileable_fbm(SIZE, [(4, 4, 0.48), (8, 8, 0.32), (16, 16, 0.20)], rng)
+
+    # Commercial rolled EPDM / bitumen membrane heat-welded seam bands (every 512px)
+    band_w = 512
+    x_loc = x_idx % band_w
+    dx_seam = np.minimum(x_loc, band_w - 1.0 - x_loc)
+    epdm_seam = 1.0 - smoothstep(2.0, 12.0, dx_seam)
+    seam_lip = np.exp(-((dx_seam - 14.0) ** 2) * 0.04) * 0.16
+
+    # Crushed ballast gravel pebbles scattered across the dark commercial roof membrane
+    pebble = (id_grav > 0.54).astype(np.float32) * smoothstep(0.04, 0.20, edge_grav)
+    pebble_tone = np.where(id_grav > 0.82, 0.42, np.where(id_grav > 0.68, 0.30, 0.22)).astype(np.float32)
+
+    # Weathered dried rainwater dust rings on flat commercial roof
+    ring_band = np.exp(-((puddle_stain - 0.58) / 0.06) ** 2) * 0.10
+    damp_patch = smoothstep(0.62, 0.86, puddle_stain) * 0.16
+
+    base_epdm = np.array([69.0, 74.0, 82.0], dtype=np.float32) / 255.0  # #454A52
+    lum = (0.82 + gravel_fine * 0.24 + (grit_micro - 0.5) * 0.14) * (1.0 - damp_patch) * (1.0 - epdm_seam * 0.32)
+    albedo = base_epdm[None, None, :] * lum[..., None]
+    pebble_rgb = np.stack([pebble_tone + 0.008, pebble_tone + 0.006, pebble_tone + 0.012], axis=-1) * (0.84 + gravel_fine[..., None] * 0.28)
+    albedo = albedo * (1.0 - pebble[..., None] * 0.65) + pebble_rgb * (pebble[..., None] * 0.65)
+    albedo += ring_band[..., None] * np.array([0.48, 0.47, 0.44], dtype=np.float32)[None, None, :]
+    albedo = np.clip(albedo, 0.0, 1.0)
+
+    height = np.clip(
+        0.48
+        + (gravel_fine - 0.5) * 0.20
+        + (grit_micro - 0.5) * 0.12
+        + pebble * 0.24
+        + seam_lip * 0.10
+        - epdm_seam * 0.22,
+        0.0,
+        1.0,
+    )
+    # Completely matte commercial gravel/EPDM roof (0.82..0.97) — ZERO swimming-pool reflection!
+    rough = np.clip(
+        0.90 + (0.5 - gravel_fine) * 0.08 + pebble * 0.06 - damp_patch * 0.12 + epdm_seam * 0.05,
+        0.74,
+        0.99,
+    )
+    save_pbr_set(out_dir, "roof_membrane", albedo, height, rough, normal_strength=6.4, ao_extra=epdm_seam * 0.30, ao_strength=1.8, ao_floor=0.28)
+
+
 def main() -> None:
     t0 = time.perf_counter()
     project_root = Path(__file__).resolve().parent.parent
@@ -1005,6 +1146,8 @@ def main() -> None:
         "brick_interior": generate_brick_interior,
         "rebar": generate_rebar,
         "asphalt": generate_asphalt,
+        "roof_shingle": generate_roof_shingle,
+        "roof_membrane": generate_roof_membrane,
     }
 
     selected = list(generators.keys())

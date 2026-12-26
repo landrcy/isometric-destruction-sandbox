@@ -253,17 +253,17 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         float simTime = GetSimTime();
         ApplyStepOutput(_immediateOutput, simTime);
 
-        // Immediately seed a roaring 3.5-5m volumetric flame column so fire leaps upward on frame 0!
-        float colRad = Math.Clamp(radius * 0.55f, 1.55f, 3.2f);
-        float strength = Math.Clamp(heatAmount, 0.7f, 2.2f);
+        // Immediately seed crisp licking wood-fire tongues (T=2.25) crowned by dark rising smoke
+        float colRad = Math.Clamp(radius * 0.32f, 0.72f, 1.35f);
+        float strength = Math.Clamp(heatAmount, 0.7f, 2.0f);
         _pyro.InjectBurningColumn(
             ToSys(worldPos),
             baseRadius: colRad,
-            columnHeight: Math.Clamp(3.6f + strength * 0.9f, 3.5f, 5.5f),
-            tempPeak: 4.1f,
-            fuelRate: 2.3f,
-            smokeRate: 1.4f,
-            upwardVel: 9.2f,
+            columnHeight: Math.Clamp(2.4f + strength * 0.65f, 2.4f, 3.6f),
+            tempPeak: Math.Clamp(2.05f + strength * 0.25f, 1.95f, 2.55f),
+            fuelRate: 1.05f,
+            smokeRate: 1.55f,
+            upwardVel: 7.2f,
             _core.CurrentWind,
             dt: 0.08f,
             jitterPhase: simTime
@@ -292,15 +292,15 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
 
         if (burning && _core.TryGetNodeState(nodeId, out var st))
         {
-            // Tall, licking 3D volumetric flame column soaring 3.8-4.6m directly off the burning wall/pillar!
+            // Crisp saturated orange-amber licking flames + tall billowing black smoke directly off the charred piece
             _pyro.InjectBurningColumn(
                 st.LastWorldCenter,
-                baseRadius: 1.85f,
-                columnHeight: 4.2f,
-                tempPeak: 4.3f,
-                fuelRate: 2.4f,
-                smokeRate: 1.35f,
-                upwardVel: 9.0f,
+                baseRadius: 0.78f,
+                columnHeight: 2.9f,
+                tempPeak: 2.35f,
+                fuelRate: 1.05f,
+                smokeRate: 1.55f,
+                upwardVel: 7.4f,
                 _core.CurrentWind,
                 dt: 0.08f,
                 jitterPhase: simTime + nodeId * 0.37f
@@ -321,16 +321,16 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         float simTime = GetSimTime();
         _core.SpawnBurningFuelPuddle(ToSys(worldPos), radius, durationSec, simTime);
 
-        // Tall roaring petroleum flame column + dark oil smoke
-        float colRad = Math.Clamp(radius * 0.62f, 1.45f, 2.8f);
+        // Fierce petroleum orange flames crowned by heavy rolling black oil smoke
+        float colRad = Math.Clamp(radius * 0.44f, 0.95f, 1.75f);
         _pyro.InjectBurningColumn(
-            ToSys(worldPos) + new SysVec3(0f, 0.25f, 0f),
+            ToSys(worldPos) + new SysVec3(0f, 0.20f, 0f),
             baseRadius: colRad,
-            columnHeight: 4.8f,
-            tempPeak: 4.4f,
-            fuelRate: 2.5f,
-            smokeRate: 1.9f,
-            upwardVel: 10.0f,
+            columnHeight: 3.4f,
+            tempPeak: 2.55f,
+            fuelRate: 1.25f,
+            smokeRate: 1.75f,
+            upwardVel: 8.6f,
             _core.CurrentWind,
             dt: 0.08f,
             jitterPhase: simTime
@@ -635,57 +635,101 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         var emitters = _core.LastActiveEmitters;
         if (emitters.Count == 0) return;
 
-        float smokeMult = Math.Clamp(_atmosphere.SmokeDensity, 0.2f, 2.0f);
+        float smokeMult = Math.Clamp(_atmosphere.SmokeDensity, 0.25f, 2.0f);
         var wind = _core.CurrentWind;
 
+        // Pass 1: Inject upper downwind-drifting dark charcoal smoke plumes (+3.2..9.5m above emitters)
         for (int i = 0; i < emitters.Count; i++)
         {
             var e = emitters[i];
             if (e.IsPuddle)
             {
-                // Tall roaring petroleum flames soaring 4.5-6m into pitch-black oil smoke
-                float rad = Math.Clamp(e.Radius * 0.58f, 1.4f, 2.6f);
+                float rad = Math.Clamp(e.Radius * 0.44f, 0.95f, 1.65f);
                 _pyro.InjectBurningColumn(
-                    e.WorldPos + new SysVec3(0f, 0.20f, 0f),
+                    e.WorldPos + new SysVec3(0f, 0.15f, 0f),
                     baseRadius: rad,
-                    columnHeight: Math.Clamp(4.2f + e.Intensity * 1.4f, 4.0f, 6.0f),
-                    tempPeak: Math.Clamp(3.8f + e.Intensity * 0.6f, 3.6f, 4.6f),
-                    fuelRate: 2.3f * e.Intensity,
-                    smokeRate: 1.85f * e.Intensity * smokeMult,
-                    upwardVel: 9.8f,
+                    columnHeight: Math.Clamp(3.2f + e.Intensity * 0.85f, 3.2f, 4.2f),
+                    tempPeak: 2.60f,
+                    fuelRate: 1.15f * e.Intensity,
+                    smokeRate: Math.Clamp(1.75f * smokeMult, 1.35f, 1.85f),
+                    upwardVel: 8.6f,
                     wind,
                     dt,
-                    jitterPhase: simTime + i * 1.37f
+                    jitterPhase: simTime + i * 1.37f,
+                    injectFlames: false,
+                    injectSmoke: true
+                );
+            }
+            else if (!e.IsDebris)
+            {
+                _pyro.InjectBurningColumn(
+                    e.WorldPos,
+                    baseRadius: 0.88f + 0.18f * Math.Clamp(e.Intensity, 0f, 1.2f),
+                    columnHeight: Math.Clamp(3.1f + e.Intensity * 0.90f, 3.0f, 4.2f),
+                    tempPeak: 2.55f,
+                    fuelRate: 1.0f * e.Intensity,
+                    smokeRate: Math.Clamp(1.60f * smokeMult, 1.35f, 1.85f),
+                    upwardVel: 6.8f + e.Intensity * 2.2f,
+                    wind,
+                    dt,
+                    jitterPhase: simTime + i * 0.79f,
+                    injectFlames: false,
+                    injectSmoke: true
+                );
+            }
+        }
+
+        // Pass 2: Inject vivid fiery orange-amber licking flames AFTER smoke so upper-story & rooftop flames
+        // ALWAYS shine cleanly above walls, windows & roof ridges without being swallowed by lower-story smoke!
+        for (int i = 0; i < emitters.Count; i++)
+        {
+            var e = emitters[i];
+            if (e.IsPuddle)
+            {
+                float rad = Math.Clamp(e.Radius * 0.44f, 0.95f, 1.65f);
+                _pyro.InjectBurningColumn(
+                    e.WorldPos + new SysVec3(0f, 0.15f, 0f),
+                    baseRadius: rad,
+                    columnHeight: Math.Clamp(3.2f + e.Intensity * 0.85f, 3.2f, 4.2f),
+                    tempPeak: Math.Clamp(2.35f + e.Intensity * 0.30f, 2.35f, 2.75f),
+                    fuelRate: 1.15f * e.Intensity,
+                    smokeRate: 0f,
+                    upwardVel: 8.6f,
+                    wind,
+                    dt,
+                    jitterPhase: simTime + i * 1.37f,
+                    injectFlames: true,
+                    injectSmoke: false
                 );
             }
             else if (e.IsDebris)
             {
                 _pyro.InjectFireSource(
-                    e.WorldPos + new SysVec3(0f, 0.35f, 0f),
-                    radius: Math.Clamp(e.Radius * 1.15f, 1.0f, 1.8f),
-                    tempRate: 2.9f * e.Intensity,
-                    fuelRate: 1.4f * e.Intensity,
-                    smokeRate: 0.95f * e.Intensity * smokeMult,
-                    upwardVel: 6.2f,
+                    e.WorldPos + new SysVec3(0f, 0.25f, 0f),
+                    radius: Math.Clamp(e.Radius * 0.78f, 0.65f, 1.15f),
+                    tempRate: Math.Clamp(2.05f + e.Intensity * 0.45f, 2.0f, 2.60f),
+                    fuelRate: 0.65f * e.Intensity,
+                    smokeRate: 1.10f * e.Intensity * smokeMult,
+                    upwardVel: 5.4f,
                     dt: dt,
                     jitterPhase: simTime + i * 2.11f
                 );
             }
             else
             {
-                // Burning architectural timber piece: tall, licking 3.5-5.5m volumetric flames
-                // wrapping outside the piece's solid voxels and soaring up into swirling dark soot!
                 _pyro.InjectBurningColumn(
                     e.WorldPos,
-                    baseRadius: 1.85f,
-                    columnHeight: Math.Clamp(3.6f + e.Intensity * 1.35f, 3.5f, 5.6f),
-                    tempPeak: Math.Clamp(3.5f + e.Intensity * 0.95f, 3.4f, 4.5f),
-                    fuelRate: 2.15f * e.Intensity,
-                    smokeRate: 1.35f * e.Intensity * smokeMult,
-                    upwardVel: 7.2f + e.Intensity * 3.0f,
+                    baseRadius: 0.88f + 0.18f * Math.Clamp(e.Intensity, 0f, 1.2f),
+                    columnHeight: Math.Clamp(3.1f + e.Intensity * 0.90f, 3.0f, 4.2f),
+                    tempPeak: Math.Clamp(2.35f + e.Intensity * 0.35f, 2.35f, 2.75f),
+                    fuelRate: 1.0f * e.Intensity,
+                    smokeRate: 0f,
+                    upwardVel: 6.8f + e.Intensity * 2.2f,
                     wind,
                     dt,
-                    jitterPhase: simTime + i * 0.79f
+                    jitterPhase: simTime + i * 0.79f,
+                    injectFlames: true,
+                    injectSmoke: false
                 );
             }
         }

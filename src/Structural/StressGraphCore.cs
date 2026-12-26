@@ -1072,6 +1072,22 @@ public sealed class StressGraphCore
             float minWZ = worldBase.Z - halfZ;
             float maxWZ = worldBase.Z + halfZ;
 
+            // Match StructuralEngine's automatic flush wall-to-pillar / 90-degree corner seam-joiners
+            // so fluid water never leaks through the 0.81m span beside corner columns!
+            if (IsWallLikePieceId(n.PieceId))
+            {
+                if ((n.RotY & 1) == 0)
+                {
+                    if (NeedsOccupancySeamWing(n.Pos + new GridPos(1, 0, 0), n.RotY)) maxWX += 0.85f;
+                    if (NeedsOccupancySeamWing(n.Pos + new GridPos(-1, 0, 0), n.RotY)) minWX -= 0.85f;
+                }
+                else
+                {
+                    if (NeedsOccupancySeamWing(n.Pos + new GridPos(0, 0, 1), n.RotY)) maxWZ += 0.85f;
+                    if (NeedsOccupancySeamWing(n.Pos + new GridPos(0, 0, -1), n.RotY)) minWZ -= 0.85f;
+                }
+            }
+
             int cx0 = Math.Clamp((int)MathF.Floor((minWX - origin.X) * invCell), 0, sizeX - 1);
             int cx1 = Math.Clamp((int)MathF.Floor((maxWX - origin.X) * invCell), 0, sizeX - 1);
             int cy0 = Math.Clamp((int)MathF.Floor((minWY - origin.Y) * invCell), 0, sizeY - 1);
@@ -1152,6 +1168,18 @@ public sealed class StressGraphCore
                 }
             }
         }
+    }
+
+    private static bool IsWallLikePieceId(string pieceId) =>
+        pieceId is "wall" or "window_wall" or "curtain_wall" or "door_wall";
+
+    private bool NeedsOccupancySeamWing(GridPos nbPos, int wallRotY)
+    {
+        if (!_gridToNode.TryGetValue(nbPos, out int nbId) || !_nodes[nbId].Active)
+            return false;
+        ref readonly var nb = ref _nodes[nbId];
+        if (nb.PieceId is "pillar" or "truss_span") return true;
+        return IsWallLikePieceId(nb.PieceId) && ((nb.RotY & 1) != (wallRotY & 1));
     }
 
     // -------------------------------------------------------------------------

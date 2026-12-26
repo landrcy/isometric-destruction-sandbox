@@ -35,7 +35,33 @@ public enum SurfaceSlotRole : byte
     Rebar = 2,
     FrameMetal = 3,
     GlassPane = 4,
-    AsphaltRoad = 5
+    AsphaltRoad = 5,
+    RoofShingle = 6,
+    RoofMembrane = 7
+}
+
+public enum SeamJoinKind : byte
+{
+    None = 0,
+    SolidWall = 1,
+    CurtainWall = 2
+}
+
+public sealed class SeamJoinerTemplate
+{
+    public required Mesh MainMesh { get; init; }
+    public required SurfaceSlotRole[] SurfaceRoles { get; init; }
+    public Mesh? GlassPaneMesh { get; init; }
+    public required Shape3D CollisionShape { get; init; }
+    public Transform3D ShapeTransform { get; init; } = Transform3D.Identity;
+}
+
+public sealed class TrimmedFloorSlabTemplate
+{
+    public required Mesh MainMesh { get; init; }
+    public required SurfaceSlotRole[] SurfaceRoles { get; init; }
+    public required Shape3D CollisionShape { get; init; }
+    public Transform3D ShapeTransform { get; init; } = Transform3D.Identity;
 }
 
 public sealed class IntactPieceTemplate
@@ -64,9 +90,10 @@ public sealed class FractureChunkTemplate
 }
 
 /// <summary>
-/// Loads and caches multi-surface intact and sharp triangular Voronoi-fractured .glb meshes
-/// (preserving OuterFacade / FractureInterior / Rebar / FrameMetal / GlassPane / AsphaltRoad slots)
-/// with graceful architectural and jagged triangular rebar procedural fallbacks for all 13 pieces.
+/// Loads and caches multi-surface intact, sharp triangular Voronoi-fractured .glb meshes,
+/// flush wall-to-pillar/corner seam-joiner extensions, and flush perimeter-trimmed roof slabs
+/// (preserving OuterFacade / FractureInterior / Rebar / FrameMetal / GlassPane / AsphaltRoad /
+/// RoofShingle / RoofMembrane slots) for all 13 pieces.
 /// </summary>
 public sealed class StructuralMeshFactory
 {
@@ -75,6 +102,8 @@ public sealed class StructuralMeshFactory
 
     private readonly Dictionary<string, IntactPieceTemplate> _intactCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, FractureChunkTemplate[]> _fractureCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<int, SeamJoinerTemplate> _seamJoinerCache = new();
+    private readonly Dictionary<int, TrimmedFloorSlabTemplate> _trimmedSlabCache = new();
 
     public static Vector3 ToGodot(NumVec3 v) => new(v.X, v.Y, v.Z);
     public static NumVec3 ToNum(Vector3 v) => new(v.X, v.Y, v.Z);
@@ -159,6 +188,10 @@ public sealed class StructuralMeshFactory
                 SurfaceSlotRole.Rebar => PbrMaterialFactory.GetRebarMaterial(),
                 SurfaceSlotRole.FrameMetal => PbrMaterialFactory.GetFrameMetalMaterial(),
                 SurfaceSlotRole.AsphaltRoad => PbrMaterialFactory.GetAsphaltRoadMaterial(),
+                SurfaceSlotRole.RoofShingle => spec.Id.Equals("glass", StringComparison.OrdinalIgnoreCase) || spec.Transmission > 0.25f
+                    ? PbrMaterialFactory.GetGlassPaneMaterial()
+                    : PbrMaterialFactory.GetRoofShingleMaterial(spec),
+                SurfaceSlotRole.RoofMembrane => ResolveRoofMembraneMaterial(spec),
                 _ => PbrMaterialFactory.GetMaterial(spec)
             };
         }
@@ -166,6 +199,17 @@ public sealed class StructuralMeshFactory
         {
             return BuildFallbackStandardMaterial(spec, role);
         }
+    }
+
+    private static Material ResolveRoofMembraneMaterial(MaterialSpec spec)
+    {
+        // Glass skylights and warm wood/brick floors preserve their own architectural material;
+        // concrete & steel commercial slabs render weathered dark commercial EPDM/gravel flat-roof membrane.
+        if (spec.Id.Equals("glass", StringComparison.OrdinalIgnoreCase) || spec.Transmission > 0.25f)
+            return PbrMaterialFactory.GetGlassPaneMaterial();
+        if (spec.Id.Equals("wood", StringComparison.OrdinalIgnoreCase) || spec.Id.Equals("brick", StringComparison.OrdinalIgnoreCase))
+            return PbrMaterialFactory.GetMaterial(spec);
+        return PbrMaterialFactory.GetRoofMembraneMaterial();
     }
 
     public static Material GetSharedPbrMaterial(MaterialSpec spec, bool isGlassPane = false) =>
@@ -235,6 +279,22 @@ public sealed class StructuralMeshFactory
                     Metallic = 0.02f
                 };
 
+            case SurfaceSlotRole.RoofShingle:
+                return new StandardMaterial3D
+                {
+                    AlbedoColor = new Color(0.21f, 0.23f, 0.26f, 1.0f),
+                    Roughness = 0.86f,
+                    Metallic = 0.04f
+                };
+
+            case SurfaceSlotRole.RoofMembrane:
+                return new StandardMaterial3D
+                {
+                    AlbedoColor = new Color(0.27f, 0.29f, 0.32f, 1.0f),
+                    Roughness = 0.90f,
+                    Metallic = 0.02f
+                };
+
             case SurfaceSlotRole.FractureInterior:
             {
                 Color baseCol = Color.FromHtml(spec.AlbedoHex);
@@ -281,6 +341,222 @@ public sealed class StructuralMeshFactory
     {
         _intactCache.Clear();
         _fractureCache.Clear();
+        _seamJoinerCache.Clear();
+        _trimmedSlabCache.Clear();
+    }
+
+    /// <summary>
+    /// Returns a cached flush architectural seam-joiner wing extending a wall/window/curtain/door
+    /// from its local end (x = +-1.0m) smoothly into an adjacent pillar, perpendicular wall corner,
+    /// or truss_span so buildings have ZERO air gaps beside columns or at 90-degree corners.
+    /// </summary>
+    public SeamJoinerTemplate GetSeamJoinerTemplate(SeamJoinKind kind, bool positiveX, bool toPerpendicularWall)
+    {
+        int key = ((int)kind << 2) | (positiveX ? 2 : 0) | (toPerpendicularWall ? 1 : 0);
+        if (_seamJoinerCache.TryGetValue(key, out var cached))
+            return cached;
+
+        float sign = positiveX ? 1.0f : -1.0f;
+        // Start 4mm inside wall end (+-1.0m) for zero butt seam; stop short of neighbor centerline (+-2.0m)
+        // so perpendicular walls meeting at the same corner pillar never poke through or Z-fight!
+        float xInner = 0.996f * sign;
+        float xOuter = (toPerpendicularWall ? 1.960f : 1.920f) * sign;
+        float width = Mathf.Abs(xOuter - xInner);
+        float xCenter = (xInner + xOuter) * 0.5f;
+
+        // Collision box stops strictly before the neighbor pillar face (+-1.81m) so players can still
+        // select/rip the corner pillar itself while projectiles/water cannot sneak through the gap.
+        const float colWidth = 0.72f;
+        float colCenterX = (1.00f + colWidth * 0.5f) * sign;
+
+        SeamJoinerTemplate tmpl;
+        if (kind == SeamJoinKind.CurtainWall)
+        {
+            var arrMesh = new ArrayMesh();
+
+            // Surface 0: OuterFacade spandrel band matching curtain_wall.glb (inset 4mm to avoid Z-fight)
+            var stOuter = new SurfaceTool();
+            stOuter.Begin(Mesh.PrimitiveType.Triangles);
+            AppendBeveledBox(stOuter, new Vector3(width, 0.256f, 0.212f), 0.008f, new Vector3(xCenter, 0.128f, 0f));
+            stOuter.Commit(arrMesh);
+
+            // Surface 1: FrameMetal slim dark-anodized horizontal rails + intermediate vertical mullion
+            var stMetal = new SurfaceTool();
+            stMetal.Begin(Mesh.PrimitiveType.Triangles);
+            AppendBeveledBox(stMetal, new Vector3(width, 0.044f, 0.184f), 0.004f, new Vector3(xCenter, 0.28f, 0f));
+            AppendBeveledBox(stMetal, new Vector3(width, 0.038f, 0.154f), 0.004f, new Vector3(xCenter, 1.24f, 0f));
+            AppendBeveledBox(stMetal, new Vector3(width, 0.044f, 0.184f), 0.004f, new Vector3(xCenter, 1.976f, 0f));
+            // Intermediate vertical mullion matching curtain_wall's ~1.0m bay rhythm
+            AppendBeveledBox(stMetal, new Vector3(0.040f, 1.72f, 0.164f), 0.004f, new Vector3(xCenter, 1.13f, 0f));
+            stMetal.Commit(arrMesh);
+
+            // Continuous recessed GlassPane glazing running smoothly into the corner column
+            var glassMesh = BuildBeveledBoxMesh(new Vector3(width, 1.68f, 0.034f), 0.003f, new Vector3(xCenter, 1.13f, 0f));
+
+            tmpl = new SeamJoinerTemplate
+            {
+                MainMesh = arrMesh,
+                SurfaceRoles = [SurfaceSlotRole.OuterFacade, SurfaceSlotRole.FrameMetal],
+                GlassPaneMesh = glassMesh,
+                CollisionShape = new BoxShape3D { Size = new Vector3(colWidth, 1.98f, 0.21f) },
+                ShapeTransform = new Transform3D(Basis.Identity, new Vector3(colCenterX, 1.0f, 0f))
+            };
+        }
+        else
+        {
+            // Flush full-height OuterFacade masonry/concrete/wood extension wing (0.272m thick, 4mm Z-inset)
+            var solidMesh = BuildBeveledBoxMesh(
+                new Vector3(width, 1.996f, 0.272f),
+                0.010f,
+                new Vector3(xCenter, 0.998f, 0f)
+            );
+
+            tmpl = new SeamJoinerTemplate
+            {
+                MainMesh = solidMesh,
+                SurfaceRoles = [SurfaceSlotRole.OuterFacade],
+                GlassPaneMesh = null,
+                CollisionShape = new BoxShape3D { Size = new Vector3(colWidth, 1.98f, 0.27f) },
+                ShapeTransform = new Transform3D(Basis.Identity, new Vector3(colCenterX, 1.0f, 0f))
+            };
+        }
+
+        _seamJoinerCache[key] = tmpl;
+        return tmpl;
+    }
+
+    /// <summary>
+    /// Returns a cached architectural perimeter-trimmed floor_slab mesh &amp; matching Jolt collider.
+    /// trimMask bits (in slab-local space): bit0 = -X, bit1 = +X, bit2 = -Z, bit3 = +Z.
+    /// Untrimmed sides stay flush at +-1.000m to weld cleanly into interior roof slabs;
+    /// trimmed exterior sides pull in to +-0.240m (flush 5-10cm cornice right over outer walls/pillars)
+    /// and optionally raise a crisp 0.14m-tall x 0.16m-thick OuterFacade cast-concrete parapet coping lip.
+    /// </summary>
+    public TrimmedFloorSlabTemplate GetTrimmedFloorSlabTemplate(int trimMask, bool addParapet = true)
+    {
+        int mask = trimMask & 0xF;
+        int key = (mask << 1) | (addParapet ? 1 : 0);
+        if (_trimmedSlabCache.TryGetValue(key, out var cached))
+            return cached;
+
+        bool trimNegX = (mask & 1) != 0;
+        bool trimPosX = (mask & 2) != 0;
+        bool trimNegZ = (mask & 4) != 0;
+        bool trimPosZ = (mask & 8) != 0;
+
+        float minX = trimNegX ? -0.240f : -1.000f;
+        float maxX = trimPosX ? +0.240f : +1.000f;
+        float minZ = trimNegZ ? -0.240f : -1.000f;
+        float maxZ = trimPosZ ? +0.240f : +1.000f;
+
+        float sizeX = Mathf.Max(0.24f, maxX - minX);
+        float sizeZ = Mathf.Max(0.24f, maxZ - minZ);
+        float centerX = (minX + maxX) * 0.5f;
+        float centerZ = (minZ + maxZ) * 0.5f;
+
+        const float slabH = 0.256f;
+        const float parapetH = 0.140f;
+        const float parapetT = 0.160f;
+
+        var arrMesh = new ArrayMesh();
+
+        // Surface 0: OuterFacade structural concrete slab body + flush rooftop parapet coping lip
+        var stOuter = new SurfaceTool();
+        stOuter.Begin(Mesh.PrimitiveType.Triangles);
+        AppendBeveledBox(stOuter, new Vector3(sizeX, slabH, sizeZ), 0.010f, new Vector3(centerX, slabH * 0.5f, centerZ));
+
+        if (addParapet)
+        {
+            float copingCenterY = slabH + parapetH * 0.5f - 0.004f;
+            float copingH = parapetH + 0.004f;
+
+            // -X and +X parapet rails span full Z range [minZ..maxZ]
+            if (trimNegX)
+            {
+                AppendBeveledBox(
+                    stOuter,
+                    new Vector3(parapetT, copingH, sizeZ),
+                    0.010f,
+                    new Vector3(minX + parapetT * 0.5f, copingCenterY, centerZ)
+                );
+            }
+            if (trimPosX)
+            {
+                AppendBeveledBox(
+                    stOuter,
+                    new Vector3(parapetT, copingH, sizeZ),
+                    0.010f,
+                    new Vector3(maxX - parapetT * 0.5f, copingCenterY, centerZ)
+                );
+            }
+
+            // -Z and +Z parapet rails clamp cleanly inside any -X/+X corner rails (zero corner Z-fighting!)
+            float zRailMinX = trimNegX ? minX + parapetT - 0.004f : minX;
+            float zRailMaxX = trimPosX ? maxX - parapetT + 0.004f : maxX;
+            float zRailW = zRailMaxX - zRailMinX;
+            if (zRailW > 0.04f)
+            {
+                float zRailCenterX = (zRailMinX + zRailMaxX) * 0.5f;
+                if (trimNegZ)
+                {
+                    AppendBeveledBox(
+                        stOuter,
+                        new Vector3(zRailW, copingH, parapetT),
+                        0.010f,
+                        new Vector3(zRailCenterX, copingCenterY, minZ + parapetT * 0.5f)
+                    );
+                }
+                if (trimPosZ)
+                {
+                    AppendBeveledBox(
+                        stOuter,
+                        new Vector3(zRailW, copingH, parapetT),
+                        0.010f,
+                        new Vector3(zRailCenterX, copingCenterY, maxZ - parapetT * 0.5f)
+                    );
+                }
+            }
+        }
+        stOuter.Commit(arrMesh);
+
+        // Surface 1: RoofMembrane commercial dark EPDM/gravel flat-roof deck flush with untrimmed interior edges
+        float memMinX = trimNegX ? (addParapet ? minX + parapetT - 0.006f : minX + 0.012f) : -0.996f;
+        float memMaxX = trimPosX ? (addParapet ? maxX - parapetT + 0.006f : maxX - 0.012f) : +0.996f;
+        float memMinZ = trimNegZ ? (addParapet ? minZ + parapetT - 0.006f : minZ + 0.012f) : -0.996f;
+        float memMaxZ = trimPosZ ? (addParapet ? maxZ - parapetT + 0.006f : maxZ - 0.012f) : +0.996f;
+
+        SurfaceSlotRole[] roles;
+        float memW = memMaxX - memMinX;
+        float memD = memMaxZ - memMinZ;
+        if (memW > 0.05f && memD > 0.05f)
+        {
+            var stMem = new SurfaceTool();
+            stMem.Begin(Mesh.PrimitiveType.Triangles);
+            AppendBeveledBox(
+                stMem,
+                new Vector3(memW, 0.014f, memD),
+                0.002f,
+                new Vector3((memMinX + memMaxX) * 0.5f, 0.256f, (memMinZ + memMaxZ) * 0.5f)
+            );
+            stMem.Commit(arrMesh);
+            roles = [SurfaceSlotRole.OuterFacade, SurfaceSlotRole.RoofMembrane];
+        }
+        else
+        {
+            roles = [SurfaceSlotRole.OuterFacade];
+        }
+
+        float colH = addParapet ? (slabH + parapetH * 0.65f) : slabH;
+        var tmpl = new TrimmedFloorSlabTemplate
+        {
+            MainMesh = arrMesh,
+            SurfaceRoles = roles,
+            CollisionShape = new BoxShape3D { Size = new Vector3(sizeX, colH, sizeZ) },
+            ShapeTransform = new Transform3D(Basis.Identity, new Vector3(centerX, colH * 0.5f, centerZ))
+        };
+
+        _trimmedSlabCache[key] = tmpl;
+        return tmpl;
     }
 
     public IntactPieceTemplate GetIntactTemplate(PieceSpec piece)
@@ -355,7 +631,7 @@ public sealed class StructuralMeshFactory
     }
 
     // -------------------------------------------------------------------------
-    // Multi-Surface GLB Loaders (Blender Forge Wave 4 Contract)
+    // Multi-Surface GLB Loaders (Blender Forge Wave 4-7 Contract)
     // -------------------------------------------------------------------------
 
     private static SurfaceSlotRole ClassifySurfaceRole(string? matName, string? nodeName, int surfaceIdx, bool isFractured)
@@ -365,6 +641,12 @@ public sealed class StructuralMeshFactory
 
         if (m.Contains("Rebar", StringComparison.OrdinalIgnoreCase) || n.Contains("Rebar", StringComparison.OrdinalIgnoreCase))
             return SurfaceSlotRole.Rebar;
+        if (m.Contains("RoofShingle", StringComparison.OrdinalIgnoreCase) || m.Contains("Shingle", StringComparison.OrdinalIgnoreCase)
+            || n.Contains("RoofShingle", StringComparison.OrdinalIgnoreCase))
+            return SurfaceSlotRole.RoofShingle;
+        if (m.Contains("RoofMembrane", StringComparison.OrdinalIgnoreCase) || m.Contains("Membrane", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("RoofGravel", StringComparison.OrdinalIgnoreCase) || n.Contains("RoofMembrane", StringComparison.OrdinalIgnoreCase))
+            return SurfaceSlotRole.RoofMembrane;
         if (m.Contains("AsphaltRoad", StringComparison.OrdinalIgnoreCase) || m.Contains("Asphalt", StringComparison.OrdinalIgnoreCase)
             || n.Contains("AsphaltRoad", StringComparison.OrdinalIgnoreCase))
             return SurfaceSlotRole.AsphaltRoad;
@@ -480,6 +762,8 @@ public sealed class StructuralMeshFactory
                     SurfaceSlotRole.OuterFacade,
                     SurfaceSlotRole.FrameMetal,
                     SurfaceSlotRole.AsphaltRoad,
+                    SurfaceSlotRole.RoofShingle,
+                    SurfaceSlotRole.RoofMembrane,
                     SurfaceSlotRole.FractureInterior,
                     SurfaceSlotRole.Rebar
                 ];
@@ -633,6 +917,8 @@ public sealed class StructuralMeshFactory
                         SurfaceSlotRole.Rebar,
                         SurfaceSlotRole.FrameMetal,
                         SurfaceSlotRole.AsphaltRoad,
+                        SurfaceSlotRole.RoofShingle,
+                        SurfaceSlotRole.RoofMembrane,
                         SurfaceSlotRole.GlassPane
                     ];
 

@@ -1527,7 +1527,7 @@
       ],
       "rot_y": 0,
       "piece": "floor_slab",
-      "mat": "steel"
+      "mat": "concrete"
     },
     {
       "pos": [
@@ -1537,7 +1537,7 @@
       ],
       "rot_y": 0,
       "piece": "floor_slab",
-      "mat": "steel"
+      "mat": "concrete"
     },
     {
       "pos": [
@@ -1567,7 +1567,7 @@
       ],
       "rot_y": 0,
       "piece": "floor_slab",
-      "mat": "steel"
+      "mat": "concrete"
     },
     {
       "pos": [
@@ -1585,9 +1585,9 @@
         6,
         3
       ],
-      "rot_y": 2,
-      "piece": "rooftop_hvac",
-      "mat": "steel"
+      "rot_y": 0,
+      "piece": "floor_slab",
+      "mat": "concrete"
     },
     {
       "pos": [
@@ -1617,7 +1617,7 @@
       ],
       "rot_y": 0,
       "piece": "floor_slab",
-      "mat": "steel"
+      "mat": "concrete"
     },
     {
       "pos": [
@@ -1625,8 +1625,8 @@
         6,
         2
       ],
-      "rot_y": 1,
-      "piece": "rooftop_hvac",
+      "rot_y": 0,
+      "piece": "floor_slab",
       "mat": "concrete"
     },
     {
@@ -1635,9 +1635,9 @@
         6,
         3
       ],
-      "rot_y": 0,
-      "piece": "floor_slab",
-      "mat": "steel"
+      "rot_y": 2,
+      "piece": "rooftop_hvac",
+      "mat": "concrete"
     },
     {
       "pos": [

@@ -38,6 +38,9 @@ public static class PbrMaterialFactory
     private static readonly Dictionary<string, ShaderMaterial> InteriorMaterialCache =
         new(StringComparer.OrdinalIgnoreCase);
 
+    private static readonly Dictionary<string, ShaderMaterial> RoofShingleCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
     private static readonly Dictionary<StabilityPreviewState, ShaderMaterial> GhostCache = new();
 
     private static readonly Dictionary<string, TextureSet> TextureCache =
@@ -54,6 +57,7 @@ public static class PbrMaterialFactory
     private static ShaderMaterial? _rebarMaterial;
     private static ShaderMaterial? _frameMetalMaterial;
     private static ShaderMaterial? _asphaltRoadMaterial;
+    private static ShaderMaterial? _roofMembraneMaterial;
     private static LightingPresetKind _activeMood = LightingPresetKind.DaylightPhotoStudio;
 
     /// <summary>
@@ -215,6 +219,107 @@ public static class PbrMaterialFactory
         _asphaltRoadMaterial.SetShaderParameter("u_triplanar_scale", 0.50f);
         _asphaltRoadMaterial.SetShaderParameter("u_triplanar_sharpness", 6.0f);
         return _asphaltRoadMaterial;
+    }
+
+    /// <summary>
+    /// Pitched architectural roof covering (RoofShingle): 2K overlapping weathered dark
+    /// charcoal-slate roof shingles (#363B42) for wood/brick houses, or dark weathered
+    /// standing-seam architectural zinc (#424954) for steel/concrete roofs.
+    /// </summary>
+    public static ShaderMaterial GetRoofShingleMaterial(MaterialSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        string baseFamily = ResolveBaseTextureFamily(spec);
+        bool metalRoof = baseFamily == "steel" || baseFamily == "concrete"
+            || spec.FractureStyle == FractureArchetype.MetalBend;
+        string cacheKey = metalRoof ? "zinc_roof" : (spec.Flammability > 0.15f ? "slate_shingle_wood" : "slate_shingle_masonry");
+
+        if (RoofShingleCache.TryGetValue(cacheKey, out var existing) && GodotObject.IsInstanceValid(existing))
+            return existing;
+
+        TextureSet tex = GetTextureSet("roof_shingle");
+        var mat = new ShaderMaterial
+        {
+            Shader = LoadOpaqueArchShader()
+        };
+        BindTextureSet(mat, tex);
+
+        if (metalRoof)
+        {
+            mat.SetShaderParameter("u_albedo_tint", Color.FromHtml("#444C57"));
+            mat.SetShaderParameter("u_roughness_mult", 0.48f);
+            mat.SetShaderParameter("u_metallic", 0.56f);
+            mat.SetShaderParameter("u_normal_strength", 0.96f);
+            mat.SetShaderParameter("u_ao_strength", 1.12f);
+            mat.SetShaderParameter("u_flammable", 0.0f);
+        }
+        else
+        {
+            mat.SetShaderParameter("u_albedo_tint", Color.FromHtml("#363B42"));
+            mat.SetShaderParameter("u_roughness_mult", 0.87f);
+            mat.SetShaderParameter("u_metallic", 0.04f);
+            mat.SetShaderParameter("u_normal_strength", 1.28f);
+            mat.SetShaderParameter("u_ao_strength", 1.28f);
+            mat.SetShaderParameter("u_flammable", spec.Flammability > 0.15f ? 1.0f : 0.0f);
+        }
+
+        mat.SetShaderParameter("u_tex_ref_color", tex.ReferenceColor);
+        mat.SetShaderParameter("u_tex_ref_roughness", tex.ReferenceRoughness);
+        mat.SetShaderParameter("u_transmission", 0.0f);
+        mat.SetShaderParameter("u_parallax_depth", tex.DefaultParallaxDepth);
+        mat.SetShaderParameter("u_micro_detail_strength", tex.DefaultMicroDetail);
+        mat.SetShaderParameter("u_macro_weathering", 0.52f);
+        mat.SetShaderParameter("u_force_local_triplanar", 1.0f);
+        mat.SetShaderParameter("u_triplanar_scale", 0.50f);
+        mat.SetShaderParameter("u_triplanar_sharpness", 6.0f);
+
+        RoofShingleCache[cacheKey] = mat;
+        return mat;
+    }
+
+    /// <summary>
+    /// Convenience overload resolving RoofShingle material by parent material ID.
+    /// </summary>
+    public static ShaderMaterial GetRoofShingleMaterial(string materialId)
+    {
+        var catalog = SandboxServices.Instance?.Catalog;
+        MaterialSpec spec = catalog != null
+            ? catalog.GetMaterial(materialId)
+            : SandboxDataCatalog.CreateDefaults().GetMaterial(materialId);
+        return GetRoofShingleMaterial(spec);
+    }
+
+    /// <summary>
+    /// Commercial flat roof surface (RoofMembrane): 2K matte weathered dark ballast gravel &amp;
+    /// rolled EPDM membrane (#454A52) so skyscraper &amp; factory roofs never reflect like blue pools.
+    /// </summary>
+    public static ShaderMaterial GetRoofMembraneMaterial()
+    {
+        if (_roofMembraneMaterial != null && GodotObject.IsInstanceValid(_roofMembraneMaterial))
+            return _roofMembraneMaterial;
+
+        TextureSet tex = GetTextureSet("roof_membrane");
+        _roofMembraneMaterial = new ShaderMaterial
+        {
+            Shader = LoadOpaqueArchShader()
+        };
+        BindTextureSet(_roofMembraneMaterial, tex);
+        _roofMembraneMaterial.SetShaderParameter("u_albedo_tint", tex.ReferenceColor);
+        _roofMembraneMaterial.SetShaderParameter("u_tex_ref_color", tex.ReferenceColor);
+        _roofMembraneMaterial.SetShaderParameter("u_roughness_mult", 0.90f);
+        _roofMembraneMaterial.SetShaderParameter("u_tex_ref_roughness", tex.ReferenceRoughness);
+        _roofMembraneMaterial.SetShaderParameter("u_metallic", 0.02f);
+        _roofMembraneMaterial.SetShaderParameter("u_transmission", 0.0f);
+        _roofMembraneMaterial.SetShaderParameter("u_normal_strength", 1.15f);
+        _roofMembraneMaterial.SetShaderParameter("u_ao_strength", 1.18f);
+        _roofMembraneMaterial.SetShaderParameter("u_parallax_depth", tex.DefaultParallaxDepth);
+        _roofMembraneMaterial.SetShaderParameter("u_micro_detail_strength", tex.DefaultMicroDetail);
+        _roofMembraneMaterial.SetShaderParameter("u_macro_weathering", 0.62f);
+        _roofMembraneMaterial.SetShaderParameter("u_flammable", 0.0f);
+        _roofMembraneMaterial.SetShaderParameter("u_force_local_triplanar", 0.0f);
+        _roofMembraneMaterial.SetShaderParameter("u_triplanar_scale", tex.DefaultTriplanarScale);
+        _roofMembraneMaterial.SetShaderParameter("u_triplanar_sharpness", 6.0f);
+        return _roofMembraneMaterial;
     }
 
     /// <summary>
@@ -428,22 +533,22 @@ public static class PbrMaterialFactory
         switch (preset)
         {
             case LightingPresetKind.GoldenHourCinematic:
-                mat.SetShaderParameter("u_sky_refl_top", new Color(0.24f, 0.44f, 0.72f, 1.0f));
-                mat.SetShaderParameter("u_sky_refl_horizon", new Color(0.98f, 0.72f, 0.44f, 1.0f));
-                mat.SetShaderParameter("u_sky_refl_strength", 1.15f);
+                mat.SetShaderParameter("u_sky_refl_top", new Color(0.18f, 0.34f, 0.56f, 1.0f));
+                mat.SetShaderParameter("u_sky_refl_horizon", new Color(0.94f, 0.64f, 0.38f, 1.0f));
+                mat.SetShaderParameter("u_sky_refl_strength", 0.96f);
                 break;
 
             case LightingPresetKind.DarkHolodeck:
-                mat.SetShaderParameter("u_sky_refl_top", new Color(0.05f, 0.16f, 0.28f, 1.0f));
-                mat.SetShaderParameter("u_sky_refl_horizon", new Color(0.16f, 0.78f, 0.98f, 1.0f));
-                mat.SetShaderParameter("u_sky_refl_strength", 1.05f);
+                mat.SetShaderParameter("u_sky_refl_top", new Color(0.04f, 0.13f, 0.24f, 1.0f));
+                mat.SetShaderParameter("u_sky_refl_horizon", new Color(0.14f, 0.68f, 0.88f, 1.0f));
+                mat.SetShaderParameter("u_sky_refl_strength", 0.92f);
                 break;
 
             case LightingPresetKind.DaylightPhotoStudio:
             default:
-                mat.SetShaderParameter("u_sky_refl_top", new Color(0.30f, 0.62f, 0.94f, 1.0f));
-                mat.SetShaderParameter("u_sky_refl_horizon", new Color(0.84f, 0.93f, 0.99f, 1.0f));
-                mat.SetShaderParameter("u_sky_refl_strength", 1.12f);
+                mat.SetShaderParameter("u_sky_refl_top", new Color(0.22f, 0.44f, 0.70f, 1.0f));
+                mat.SetShaderParameter("u_sky_refl_horizon", new Color(0.72f, 0.82f, 0.90f, 1.0f));
+                mat.SetShaderParameter("u_sky_refl_strength", 0.92f);
                 break;
         }
     }
@@ -481,6 +586,7 @@ public static class PbrMaterialFactory
     {
         MaterialCache.Clear();
         InteriorMaterialCache.Clear();
+        RoofShingleCache.Clear();
         GhostCache.Clear();
         TextureCache.Clear();
         _baseplateMaterial = null;
@@ -488,6 +594,7 @@ public static class PbrMaterialFactory
         _rebarMaterial = null;
         _frameMetalMaterial = null;
         _asphaltRoadMaterial = null;
+        _roofMembraneMaterial = null;
         _opaqueArchShader = null;
         _translucentGlassShader = null;
         _baseplateShader = null;
@@ -662,6 +769,8 @@ public static class PbrMaterialFactory
             "glass"             => (Color.FromHtml("#98C6D6"), 0.089f, 0.50f, 0.000f, 0.00f),
             "baseplate"         => (Color.FromHtml("#CDD3DA"), 0.668f, 0.125f, 0.000f, 0.00f),
             "asphalt"           => (Color.FromHtml("#2E3135"), 0.805f, 0.45f, 0.016f, 0.32f),
+            "roof_shingle"      => (Color.FromHtml("#363B42"), 0.853f, 0.50f, 0.018f, 0.28f),
+            "roof_membrane"     => (Color.FromHtml("#454A52"), 0.900f, 0.42f, 0.016f, 0.30f),
             "concrete_interior" => (Color.FromHtml("#999B9E"), 0.929f, 0.72f, 0.024f, 0.42f),
             "wood_interior"     => (Color.FromHtml("#CEAA7A"), 0.970f, 0.70f, 0.020f, 0.36f),
             "brick_interior"    => (Color.FromHtml("#AC4F3A"), 0.940f, 0.75f, 0.022f, 0.38f),
@@ -879,40 +988,42 @@ void fragment() {
 	vec3 view_n = normalize(NORMAL + vec3(tn.xy * u_normal_strength * 0.42, 0.0));
 	vec3 view_v = normalize(VIEW);
 	float ndotv = clamp(abs(dot(view_n, view_v)), 0.0, 1.0);
-	float fresnel = pow(1.0 - ndotv, 2.2);
+	float fresnel = pow(1.0 - ndotv, 2.75);
 
 	// World-space architectural sky-to-horizon reflection along reflected ray
 	vec3 view_world = normalize((INV_VIEW_MATRIX * vec4(view_v, 0.0)).xyz);
 	vec3 world_n = normalize((INV_VIEW_MATRIX * vec4(view_n, 0.0)).xyz);
 	vec3 refl_w = reflect(-view_world, world_n);
-	float sky_t = smoothstep(-0.12, 0.62, refl_w.y);
-	float horizon_sheen = exp(-pow((refl_w.y - 0.06) * 4.5, 2.0));
-	vec3 sky_grad = mix(u_sky_refl_horizon * 0.78, u_sky_refl_top, sky_t);
-	sky_grad = mix(sky_grad, u_sky_refl_horizon * 1.18, horizon_sheen * 0.65);
+	float sky_t = smoothstep(-0.10, 0.58, refl_w.y);
+	float horizon_sheen = exp(-pow((refl_w.y - 0.05) * 4.8, 2.0));
+	vec3 sky_grad = mix(u_sky_refl_horizon * 0.72, u_sky_refl_top, sky_t);
+	sky_grad = mix(sky_grad, u_sky_refl_horizon * 1.12, horizon_sheen * 0.58);
 
-	// Real screen-space refraction of interior rooms/stairs behind glazing
+	// Real screen-space refraction of interior floors/columns/stairs behind glazing
 	vec2 refr_offset = (view_n.xy * 0.014 + tn.xy * 0.008) * u_transmission;
 	vec2 refr_uv = clamp(SCREEN_UV + refr_offset, vec2(0.002), vec2(0.998));
 	vec3 behind = texture(u_screen_tex, refr_uv).rgb;
 
+	// Dark low-E smoky architectural slate-glass base (reads like modern Manhattan glass, never flat bright blue)
 	vec3 tint_rel = clamp(u_albedo_tint.rgb / max(u_tex_ref_color, vec3(0.15)), vec3(0.35), vec3(1.65));
-	vec3 absorb_tint = vec3(0.28, 0.52, 0.66) * tint_rel;
-	vec3 deep_body = vec3(0.035, 0.125, 0.195) * tint_rel;
-	vec3 sky_refl = sky_grad * u_sky_refl_strength * clamp(tint_rel, vec3(0.55), vec3(1.25));
+	vec3 absorb_tint = vec3(0.24, 0.36, 0.44) * tint_rel;
+	vec3 deep_body = vec3(0.018, 0.042, 0.064) * tint_rel;
+	vec3 sky_refl = sky_grad * u_sky_refl_strength * clamp(tint_rel, vec3(0.55), vec3(1.20));
 
-	// Crisp modern curtain-wall architectural diagonal sky highlight across glass panes
-	float pane_glint = smoothstep(0.64, 0.94, sin((v_world_pos.x + v_world_pos.z) * 0.95 + v_world_pos.y * 1.45) * 0.5 + 0.5);
+	// Subtle interior story ceiling shadow gradient & crisp architectural sky glint
+	float story_band = smoothstep(0.05, 0.85, fract(v_world_pos.y * 0.5));
+	float pane_glint = smoothstep(0.72, 0.96, sin((v_world_pos.x + v_world_pos.z) * 0.90 + v_world_pos.y * 1.45) * 0.5 + 0.5);
 	float edge_frost = smoothstep(0.11, 0.28, tex_rgh);
 
-	vec3 refracted_col = mix(deep_body, behind * absorb_tint, clamp(u_transmission * 0.62, 0.0, 0.70));
-	vec3 glass_col = mix(refracted_col, sky_refl, clamp(fresnel * 0.78 + 0.28, 0.0, 0.94));
-	glass_col = mix(glass_col, u_sky_refl_horizon * 1.25, pane_glint * 0.34);
-	glass_col = mix(glass_col, vec3(0.70, 0.86, 0.94) * tint_rel, edge_frost * 0.30);
+	vec3 refracted_col = mix(deep_body, behind * absorb_tint * mix(0.65, 1.0, story_band), clamp(u_transmission * 0.58, 0.0, 0.66));
+	vec3 glass_col = mix(refracted_col, sky_refl, clamp(fresnel * 0.76 + 0.14, 0.0, 0.90));
+	glass_col = mix(glass_col, u_sky_refl_horizon * 1.18, pane_glint * 0.26);
+	glass_col = mix(glass_col, vec3(0.42, 0.52, 0.58) * tint_rel, edge_frost * 0.24);
 
-	float roughness = clamp(tex_rgh * (u_roughness_mult / max(u_tex_ref_roughness, 0.05)), 0.018, 0.45);
+	float roughness = clamp(tex_rgh * (u_roughness_mult / max(u_tex_ref_roughness, 0.05)), 0.016, 0.42);
 	float soot = clamp(u_soot + u_char * 0.5, 0.0, 1.0);
 	float wet = clamp(u_wetness, 0.0, 1.0);
-	vec3 emission = sky_refl * (fresnel * 0.16 + pane_glint * 0.12);
+	vec3 emission = sky_refl * (fresnel * 0.10 + pane_glint * 0.08);
 
 	if (soot > 0.005) {
 		glass_col = mix(glass_col, vec3(0.03, 0.03, 0.035), soot * 0.84);

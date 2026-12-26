@@ -15,6 +15,15 @@ namespace DestructionSandbox.Structural;
 /// </summary>
 public partial class StructuralEngine : Node3D, IStructuralEngine
 {
+    private sealed class SeamWingVisual
+    {
+        public int CachedKey;
+        public MeshInstance3D? MainMesh;
+        public SurfaceSlotRole[]? SurfaceRoles;
+        public MeshInstance3D? GlassMesh;
+        public CollisionShape3D? ShapeNode;
+    }
+
     private sealed class StaticPieceVisual
     {
         public int NodeId;
@@ -24,6 +33,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         public string MaterialId = "concrete";
         public StaticBody3D Body = null!;
         public MeshInstance3D MainMesh = null!;
+        public CollisionShape3D MainShape = null!;
         public MeshInstance3D? GlassMesh;
         public StaticBody3D? GlassBody;
 
@@ -34,6 +44,10 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         public bool GlassIntact;
         public float AgeSinceGlassShatterSec;
         public SurfaceSlotRole[] MainSurfaceRoles = [SurfaceSlotRole.OuterFacade];
+        public int CachedSlabTrimKey;
+
+        public SeamWingVisual? SeamNeg;
+        public SeamWingVisual? SeamPos;
     }
 
     public StressGraphCore Core { get; private set; } = null!;
@@ -179,6 +193,10 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
                 Core.RestoreWindowGlass(nid);
                 if (vis.GlassMesh != null && GodotObject.IsInstanceValid(vis.GlassMesh))
                     vis.GlassMesh.Visible = true;
+                if (vis.SeamNeg?.GlassMesh != null && GodotObject.IsInstanceValid(vis.SeamNeg.GlassMesh))
+                    vis.SeamNeg.GlassMesh.Visible = true;
+                if (vis.SeamPos?.GlassMesh != null && GodotObject.IsInstanceValid(vis.SeamPos.GlassMesh))
+                    vis.SeamPos.GlassMesh.Visible = true;
                 if (vis.GlassBody != null && GodotObject.IsInstanceValid(vis.GlassBody))
                     vis.GlassBody.CollisionLayer = StructuralLayers.StaticStructure;
                 _shatteredGlassNodeIds.RemoveAt(i);
@@ -195,6 +213,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         {
             ProcessDetachEvents(_detachScratch);
         }
+        SyncAllWallSeamJoiners();
         SyncAllStressVisuals();
         OccupancyDirty = true;
 
@@ -228,6 +247,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         if (Core.IsValidNode(nodeId))
         {
             SpawnStaticPieceVisual(nodeId);
+            SyncWallSeamJoinersAround(pos);
             RecordPiecePlacedEvent(nodeId, pos);
             SyncLastSolvedStressVisuals();
         }
@@ -252,6 +272,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         if (!removed) return false;
 
         DestroyStaticPieceVisual(nodeId);
+        SyncWallSeamJoinersAround(snapshot.Pos);
         RecordPieceRemovedEvent(snapshot);
 
         if (_detachScratch.Count > 0)
@@ -328,6 +349,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         if (!ripped) return false;
 
         DestroyStaticPieceVisual(nodeId);
+        SyncWallSeamJoinersAround(breakEvt.GridPos);
 
         if (breakEvt.ShatterImmediately)
         {
@@ -397,6 +419,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         if (broke)
         {
             DestroyStaticPieceVisual(nodeId);
+            SyncWallSeamJoinersAround(breakEvt.GridPos);
             ShatterBreakEvent(breakEvt, charAmt, sootAmt, wetness, hadGlass);
         }
         else if (damage >= 10f && Core.TryGetNode(nodeId, out var aliveNode))
@@ -517,16 +540,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             vis.Wetness = Mathf.Clamp(wetness, 0f, 1f);
 
             float stressRatio = Core.TryGetNode(nodeId, out var n) ? n.LoadRatio : 0f;
-            if (GodotObject.IsInstanceValid(vis.MainMesh))
-            {
-                StructuralMeshFactory.ApplyInstanceThermalStress(
-                    vis.MainMesh, vis.CharAmount, vis.SootAmount, vis.Wetness, stressRatio);
-            }
-            if (vis.GlassMesh != null && GodotObject.IsInstanceValid(vis.GlassMesh))
-            {
-                StructuralMeshFactory.ApplyInstanceThermalStress(
-                    vis.GlassMesh, 0f, vis.SootAmount * 0.5f, vis.Wetness, 0f);
-            }
+            ApplyThermalStressToVisual(vis, stressRatio);
         }
 
         if (_detachScratch.Count > 0)
@@ -555,7 +569,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             GD.PushWarning($"[StructuralEngine] PbrMaterialFactory.RefreshAll skipped: {ex.Message}");
         }
 
-        // Re-apply shared multi-surface PBR materials across all standing pieces
+        // Re-apply shared multi-surface PBR materials across all standing pieces and their seam-joiners
         foreach (var kv in _staticVisuals)
         {
             var vis = kv.Value;
@@ -568,6 +582,8 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             {
                 StructuralMeshFactory.ApplySurfaceMaterials(vis.GlassMesh, null, spec, isGlassPane: true);
             }
+            RefreshSeamWingMaterials(vis.SeamNeg, spec);
+            RefreshSeamWingMaterials(vis.SeamPos, spec);
         }
 
         for (int i = 0; i < _activeIslands.Count; i++)
@@ -638,13 +654,14 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             _suppressRewindEvents = prevSuppress;
         }
 
-        // Single clean stress solve across the whole stamped structure
+        // Single clean stress solve + flush seam-joiner weld across the whole stamped structure
         _detachScratch.Clear();
         Core.RunStressSolve(_detachScratch, fullSolve: true);
         if (_detachScratch.Count > 0)
         {
             ProcessDetachEvents(_detachScratch);
         }
+        SyncAllWallSeamJoiners();
         SyncAllStressVisuals();
         OccupancyDirty = true;
     }
@@ -805,6 +822,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             MaterialId = n.MaterialId,
             Body = body,
             MainMesh = mainMesh,
+            MainShape = mainShape,
             GlassMesh = glassMesh,
             GlassBody = glassBody,
             CharAmount = n.CharAmount,
@@ -846,6 +864,14 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         if (vis.GlassMesh != null && GodotObject.IsInstanceValid(vis.GlassMesh))
         {
             vis.GlassMesh.Visible = false;
+        }
+        if (vis.SeamNeg?.GlassMesh != null && GodotObject.IsInstanceValid(vis.SeamNeg.GlassMesh))
+        {
+            vis.SeamNeg.GlassMesh.Visible = false;
+        }
+        if (vis.SeamPos?.GlassMesh != null && GodotObject.IsInstanceValid(vis.SeamPos.GlassMesh))
+        {
+            vis.SeamPos.GlassMesh.Visible = false;
         }
         if (vis.GlassBody != null && GodotObject.IsInstanceValid(vis.GlassBody))
         {
@@ -889,6 +915,11 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             bool emitDust = (i % dustStride) == 0;
             float dustBoost = breaks.Count >= 6 ? 1.15f : 0.95f;
             ShatterBreakEvent(evt, charAmt, sootAmt, wetness, glassIntact, emitDust, dustBoost);
+        }
+
+        for (int i = 0; i < breaks.Count; i++)
+        {
+            SyncWallSeamJoinersAround(breaks[i].GridPos);
         }
     }
 
@@ -990,6 +1021,11 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             }
 
             SpawnCompoundIsland(initArr, StructuralMeshFactory.ToGodot(evt.InitialImpulse));
+
+            for (int k = 0; k < count; k++)
+            {
+                SyncWallSeamJoinersAround(evt.Positions[k]);
+            }
         }
     }
 
@@ -1021,17 +1057,315 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         _activeIslands.Remove(island);
     }
 
+    // -------------------------------------------------------------------------
+    // Automatic Flush Wall-to-Pillar / Corner Seam-Joiners & Roof Slab Trim
+    // -------------------------------------------------------------------------
+
+    private static bool IsWallLikePiece(string pieceId) =>
+        pieceId is "wall" or "window_wall" or "curtain_wall" or "door_wall";
+
+    private static bool IsVerticalSupportPiece(string pieceId) =>
+        pieceId is "wall" or "window_wall" or "curtain_wall" or "door_wall" or "pillar" or "truss_span" or "support_brace";
+
+    private void SyncAllWallSeamJoiners()
+    {
+        foreach (var kv in _staticVisuals)
+        {
+            var vis = kv.Value;
+            if (IsWallLikePiece(vis.PieceId))
+            {
+                SyncWallSeamJoinersForVisual(vis);
+            }
+            else if (vis.PieceId.Equals("floor_slab", StringComparison.OrdinalIgnoreCase))
+            {
+                SyncFloorSlabPerimeterTrimForVisual(vis);
+            }
+        }
+    }
+
+    private void SyncWallSeamJoinersAround(GridPos center)
+    {
+        SyncArchitecturalSeamAt(center);
+        SyncArchitecturalSeamAt(new GridPos(center.X + 1, center.Y, center.Z));
+        SyncArchitecturalSeamAt(new GridPos(center.X - 1, center.Y, center.Z));
+        SyncArchitecturalSeamAt(new GridPos(center.X, center.Y, center.Z + 1));
+        SyncArchitecturalSeamAt(new GridPos(center.X, center.Y, center.Z - 1));
+        // Vertical neighbors affect roof/floor slab perimeter trimming and parapet eligibility
+        SyncFloorSlabPerimeterTrimAt(new GridPos(center.X, center.Y + 1, center.Z));
+        if (center.Y > 0)
+        {
+            SyncFloorSlabPerimeterTrimAt(new GridPos(center.X, center.Y - 1, center.Z));
+        }
+    }
+
+    private void SyncArchitecturalSeamAt(GridPos pos)
+    {
+        if (!Core.TryGetNodeAt(pos, out int nid)) return;
+        if (!_staticVisuals.TryGetValue(nid, out var vis)) return;
+        if (IsWallLikePiece(vis.PieceId))
+        {
+            SyncWallSeamJoinersForVisual(vis);
+        }
+        else if (vis.PieceId.Equals("floor_slab", StringComparison.OrdinalIgnoreCase))
+        {
+            SyncFloorSlabPerimeterTrimForVisual(vis);
+        }
+    }
+
+    private void SyncFloorSlabPerimeterTrimAt(GridPos pos)
+    {
+        if (!Core.TryGetNodeAt(pos, out int nid)) return;
+        if (!_staticVisuals.TryGetValue(nid, out var vis)) return;
+        if (vis.PieceId.Equals("floor_slab", StringComparison.OrdinalIgnoreCase))
+        {
+            SyncFloorSlabPerimeterTrimForVisual(vis);
+        }
+    }
+
+    private bool HasVerticalSupportAt(GridPos pos)
+    {
+        if (pos.Y < 0) return false;
+        if (!Core.TryGetNodeAt(pos, out int nid) || !Core.TryGetNode(nid, out StructNode n))
+            return false;
+        return IsVerticalSupportPiece(n.PieceId);
+    }
+
+    private void SyncFloorSlabPerimeterTrimForVisual(StaticPieceVisual vis)
+    {
+        if (!GodotObject.IsInstanceValid(vis.Body) || !GodotObject.IsInstanceValid(vis.MainMesh))
+            return;
+
+        // Keep glass skylights untouched (and keep free-floating balconies with no wall/pillar beneath untouched)
+        int trimMask = 0;
+        bool addParapet = false;
+
+        if (!vis.MaterialId.Equals("glass", StringComparison.OrdinalIgnoreCase)
+            && HasVerticalSupportAt(new GridPos(vis.Pos.X, vis.Pos.Y - 1, vis.Pos.Z)))
+        {
+            // Check each of the 4 slab-local cardinal edges via BlueprintIO.RotateGridOffset (100% rotY-safe!)
+            GridPos negXNb = vis.Pos + BlueprintIO.RotateGridOffset(new GridPos(-1, 0, 0), vis.RotY);
+            GridPos posXNb = vis.Pos + BlueprintIO.RotateGridOffset(new GridPos(+1, 0, 0), vis.RotY);
+            GridPos negZNb = vis.Pos + BlueprintIO.RotateGridOffset(new GridPos(0, 0, -1), vis.RotY);
+            GridPos posZNb = vis.Pos + BlueprintIO.RotateGridOffset(new GridPos(0, 0, +1), vis.RotY);
+
+            if (!Core.TryGetNodeAt(negXNb, out _)) trimMask |= 1;
+            if (!Core.TryGetNodeAt(posXNb, out _)) trimMask |= 2;
+            if (!Core.TryGetNodeAt(negZNb, out _)) trimMask |= 4;
+            if (!Core.TryGetNodeAt(posZNb, out _)) trimMask |= 8;
+
+            // Add raised 0.14m cast-concrete roof parapet coping ONLY on exposed rooftops (no wall/pillar above)
+            addParapet = !HasVerticalSupportAt(new GridPos(vis.Pos.X, vis.Pos.Y + 1, vis.Pos.Z));
+        }
+
+        int targetKey = trimMask == 0 ? 0 : ((trimMask << 1) | (addParapet ? 1 : 0));
+        if (vis.CachedSlabTrimKey == targetKey)
+            return;
+
+        vis.CachedSlabTrimKey = targetKey;
+        var matSpec = _catalog.GetMaterial(vis.MaterialId);
+        float stressRatio = Core.TryGetNode(vis.NodeId, out var node) ? node.LoadRatio : 0f;
+
+        if (targetKey == 0)
+        {
+            var intactTmpl = _meshFactory.GetIntactTemplate(_catalog.GetPiece(vis.PieceId));
+            vis.MainMesh.Mesh = intactTmpl.MainMesh;
+            vis.MainMesh.Transform = intactTmpl.MainTransform;
+            vis.MainSurfaceRoles = intactTmpl.MainSurfaceRoles;
+            if (GodotObject.IsInstanceValid(vis.MainShape))
+            {
+                vis.MainShape.Shape = intactTmpl.CollisionShape;
+                vis.MainShape.Transform = intactTmpl.ShapeTransform;
+            }
+        }
+        else
+        {
+            var trimmed = _meshFactory.GetTrimmedFloorSlabTemplate(trimMask, addParapet);
+            vis.MainMesh.Mesh = trimmed.MainMesh;
+            vis.MainMesh.Transform = Transform3D.Identity;
+            vis.MainSurfaceRoles = trimmed.SurfaceRoles;
+            if (GodotObject.IsInstanceValid(vis.MainShape))
+            {
+                vis.MainShape.Shape = trimmed.CollisionShape;
+                vis.MainShape.Transform = trimmed.ShapeTransform;
+            }
+        }
+
+        StructuralMeshFactory.ApplySurfaceMaterials(vis.MainMesh, vis.MainSurfaceRoles, matSpec, isGlassPane: false);
+        ApplyThermalStressToVisual(vis, stressRatio);
+    }
+
+    private void SyncWallSeamJoinersForVisual(StaticPieceVisual vis)
+    {
+        if (!GodotObject.IsInstanceValid(vis.Body)) return;
+        SyncSingleSeamWing(vis, ref vis.SeamNeg, positiveX: false);
+        SyncSingleSeamWing(vis, ref vis.SeamPos, positiveX: true);
+    }
+
+    private bool ResolveSeamJoinSpec(StaticPieceVisual wallVis, bool positiveX, out SeamJoinKind kind, out bool toPerpWall)
+    {
+        kind = SeamJoinKind.None;
+        toPerpWall = false;
+        if (!IsWallLikePiece(wallVis.PieceId)) return false;
+
+        GridPos step = BlueprintIO.RotateGridOffset(new GridPos(positiveX ? 1 : -1, 0, 0), wallVis.RotY);
+        GridPos nbPos = wallVis.Pos + step;
+        if (!Core.TryGetNodeAt(nbPos, out int nbId) || !Core.TryGetNode(nbId, out StructNode nb))
+            return false;
+
+        if (nb.PieceId is "pillar" or "truss_span")
+        {
+            toPerpWall = false;
+            kind = wallVis.PieceId.Equals("curtain_wall", StringComparison.OrdinalIgnoreCase)
+                ? SeamJoinKind.CurtainWall
+                : SeamJoinKind.SolidWall;
+            return true;
+        }
+
+        if (IsWallLikePiece(nb.PieceId) && ((nb.RotY & 1) != (wallVis.RotY & 1)))
+        {
+            toPerpWall = true;
+            kind = wallVis.PieceId.Equals("curtain_wall", StringComparison.OrdinalIgnoreCase)
+                ? SeamJoinKind.CurtainWall
+                : SeamJoinKind.SolidWall;
+            return true;
+        }
+
+        return false;
+    }
+
+    private void SyncSingleSeamWing(StaticPieceVisual vis, ref SeamWingVisual? wing, bool positiveX)
+    {
+        bool needsWing = ResolveSeamJoinSpec(vis, positiveX, out SeamJoinKind kind, out bool toPerp);
+        int targetKey = needsWing ? (((int)kind << 2) | (positiveX ? 2 : 0) | (toPerp ? 1 : 0)) : 0;
+
+        if (wing != null && wing.CachedKey == targetKey)
+            return;
+
+        if (wing != null)
+        {
+            if (wing.MainMesh != null && GodotObject.IsInstanceValid(wing.MainMesh)) wing.MainMesh.QueueFree();
+            if (wing.GlassMesh != null && GodotObject.IsInstanceValid(wing.GlassMesh)) wing.GlassMesh.QueueFree();
+            if (wing.ShapeNode != null && GodotObject.IsInstanceValid(wing.ShapeNode)) wing.ShapeNode.QueueFree();
+            wing = null;
+        }
+
+        if (targetKey == 0) return;
+
+        var tmpl = _meshFactory.GetSeamJoinerTemplate(kind, positiveX, toPerp);
+        var matSpec = _catalog.GetMaterial(vis.MaterialId);
+        float stressRatio = Core.TryGetNode(vis.NodeId, out var node) ? node.LoadRatio : 0f;
+        string suffix = positiveX ? "Pos" : "Neg";
+
+        var mainMesh = new MeshInstance3D
+        {
+            Name = $"SeamWing_{suffix}",
+            Mesh = tmpl.MainMesh,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.On
+        };
+        StructuralMeshFactory.ApplySurfaceMaterials(mainMesh, tmpl.SurfaceRoles, matSpec, isGlassPane: false);
+        vis.Body.AddChild(mainMesh);
+        mainMesh.ResetPhysicsInterpolation();
+        StructuralMeshFactory.ApplyInstanceThermalStress(mainMesh, vis.CharAmount, vis.SootAmount, vis.Wetness, stressRatio);
+
+        MeshInstance3D? glassMesh = null;
+        if (tmpl.GlassPaneMesh != null)
+        {
+            glassMesh = new MeshInstance3D
+            {
+                Name = $"SeamGlass_{suffix}",
+                Mesh = tmpl.GlassPaneMesh,
+                Visible = vis.GlassIntact,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            };
+            StructuralMeshFactory.ApplySurfaceMaterials(glassMesh, null, matSpec, isGlassPane: true);
+            vis.Body.AddChild(glassMesh);
+            glassMesh.ResetPhysicsInterpolation();
+            StructuralMeshFactory.ApplyInstanceThermalStress(glassMesh, 0f, vis.SootAmount * 0.5f, vis.Wetness, 0f);
+        }
+
+        var shapeNode = new CollisionShape3D
+        {
+            Name = $"SeamShape_{suffix}",
+            Shape = tmpl.CollisionShape,
+            Transform = tmpl.ShapeTransform
+        };
+        vis.Body.AddChild(shapeNode);
+
+        wing = new SeamWingVisual
+        {
+            CachedKey = targetKey,
+            MainMesh = mainMesh,
+            SurfaceRoles = tmpl.SurfaceRoles,
+            GlassMesh = glassMesh,
+            ShapeNode = shapeNode
+        };
+    }
+
+    private static void ApplyThermalStressToVisual(StaticPieceVisual vis, float stressRatio)
+    {
+        if (GodotObject.IsInstanceValid(vis.MainMesh))
+        {
+            StructuralMeshFactory.ApplyInstanceThermalStress(
+                vis.MainMesh, vis.CharAmount, vis.SootAmount, vis.Wetness, stressRatio);
+        }
+        if (vis.GlassMesh != null && GodotObject.IsInstanceValid(vis.GlassMesh))
+        {
+            StructuralMeshFactory.ApplyInstanceThermalStress(
+                vis.GlassMesh, 0f, vis.SootAmount * 0.5f, vis.Wetness, 0f);
+        }
+
+        ApplyThermalStressToSeamWing(vis.SeamNeg, vis, stressRatio);
+        ApplyThermalStressToSeamWing(vis.SeamPos, vis, stressRatio);
+    }
+
+    private static void ApplyThermalStressToSeamWing(SeamWingVisual? wing, StaticPieceVisual vis, float stressRatio)
+    {
+        if (wing == null) return;
+        if (wing.MainMesh != null && GodotObject.IsInstanceValid(wing.MainMesh))
+        {
+            StructuralMeshFactory.ApplyInstanceThermalStress(
+                wing.MainMesh, vis.CharAmount, vis.SootAmount, vis.Wetness, stressRatio);
+        }
+        if (wing.GlassMesh != null && GodotObject.IsInstanceValid(wing.GlassMesh))
+        {
+            StructuralMeshFactory.ApplyInstanceThermalStress(
+                wing.GlassMesh, 0f, vis.SootAmount * 0.5f, vis.Wetness, 0f);
+        }
+    }
+
+    private static void RefreshSeamWingMaterials(SeamWingVisual? wing, MaterialSpec spec)
+    {
+        if (wing == null) return;
+        if (wing.MainMesh != null && GodotObject.IsInstanceValid(wing.MainMesh))
+        {
+            StructuralMeshFactory.ApplySurfaceMaterials(wing.MainMesh, wing.SurfaceRoles, spec, isGlassPane: false);
+        }
+        if (wing.GlassMesh != null && GodotObject.IsInstanceValid(wing.GlassMesh))
+        {
+            StructuralMeshFactory.ApplySurfaceMaterials(wing.GlassMesh, null, spec, isGlassPane: true);
+        }
+    }
+
+    private static void SetVisualStressRatio(StaticPieceVisual vis, float ratio)
+    {
+        float clamped = Mathf.Clamp(ratio, 0f, 1.5f);
+        if (GodotObject.IsInstanceValid(vis.MainMesh))
+            vis.MainMesh.SetInstanceShaderParameter("u_stress_ratio", clamped);
+        if (vis.SeamNeg?.MainMesh != null && GodotObject.IsInstanceValid(vis.SeamNeg.MainMesh))
+            vis.SeamNeg.MainMesh.SetInstanceShaderParameter("u_stress_ratio", clamped);
+        if (vis.SeamPos?.MainMesh != null && GodotObject.IsInstanceValid(vis.SeamPos.MainMesh))
+            vis.SeamPos.MainMesh.SetInstanceShaderParameter("u_stress_ratio", clamped);
+    }
+
     private void SyncLastSolvedStressVisuals()
     {
         var solved = Core.LastSolvedNodeIds;
         for (int i = 0; i < solved.Length; i++)
         {
             int nid = solved[i];
-            if (_staticVisuals.TryGetValue(nid, out var vis) &&
-                Core.TryGetNode(nid, out var node) &&
-                GodotObject.IsInstanceValid(vis.MainMesh))
+            if (_staticVisuals.TryGetValue(nid, out var vis) && Core.TryGetNode(nid, out var node))
             {
-                vis.MainMesh.SetInstanceShaderParameter("u_stress_ratio", Mathf.Clamp(node.LoadRatio, 0f, 1.5f));
+                SetVisualStressRatio(vis, node.LoadRatio);
             }
         }
     }
@@ -1041,9 +1375,8 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         foreach (var kv in _staticVisuals)
         {
             var vis = kv.Value;
-            if (!GodotObject.IsInstanceValid(vis.MainMesh)) continue;
             float ratio = Core.TryGetNode(kv.Key, out var n) ? n.LoadRatio : 0f;
-            vis.MainMesh.SetInstanceShaderParameter("u_stress_ratio", Mathf.Clamp(ratio, 0f, 1.5f));
+            SetVisualStressRatio(vis, ratio);
         }
     }
 

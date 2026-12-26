@@ -1299,6 +1299,7 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
         float invMaxSpeed = 1.0f / MathF.Max(_cpuCore.MaxSpeed * 0.55f, 1.0f);
         float edgeFrontier = _cpuCore.BaseplateHalfSize - 0.8f;
         int alive = 0;
+        int rendered = 0;
         int digitizeCount = 0;
 
         for (int i = 0; i < activeRange; i++)
@@ -1317,12 +1318,6 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
             float densityNorm = Mathf.Clamp(_gpuPredPos[b + 3] * invRestDensity, 0.0f, 1.5f);
             float spdNorm = Mathf.Clamp(MathF.Sqrt(vx * vx + vy * vy + vz * vz) * invMaxSpeed, 0.0f, 1.0f);
 
-            // Overlapping SSFR depth spheres (1.12–1.34m pooled, 0.68–0.88m spray) so bilateral blur
-            // fuses all neighboring droplets into one glass-smooth continuous liquid surface!
-            float poolWeight = Mathf.Clamp((densityNorm - 0.10f) / 0.45f, 0.0f, 1.0f);
-            float scale = Mathf.Clamp(Mathf.Lerp(0.68f, 1.28f, poolWeight) + foam * 0.08f - (1.0f - life) * 0.16f, 0.50f, 1.38f);
-            WriteMultiMeshInstance(alive, px, py, pz, scale, foam, spdNorm, life, densityNorm);
-
             _couplingPos[alive] = new NumVec3(px, py, pz);
             _couplingVel[alive] = new NumVec3(vx, vy, vz);
             _couplingLife[alive] = life;
@@ -1336,13 +1331,27 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
             }
 
             alive++;
+
+            // Suppress lone isolated airborne stray droplets (blast-ejected singletons with <=1 neighbor)
+            // so zero stray white bubbles float in mid-air while coherent pools, waterfalls & hoses stay 100% crisp!
+            bool isolatedAirborne = densityNorm < 0.165f && py > 0.75f;
+            bool isolatedSingleton = densityNorm < 0.135f;
+            if (!isolatedAirborne && !isolatedSingleton)
+            {
+                float poolWeight = Mathf.Clamp((densityNorm - 0.14f) / 0.42f, 0.0f, 1.0f);
+                float visLife = life * Mathf.Clamp((densityNorm - 0.135f) / 0.12f, 0.0f, 1.0f);
+                float visFoam = foam * Mathf.Lerp(0.15f, 1.0f, poolWeight);
+                float scale = Mathf.Clamp(Mathf.Lerp(0.62f, 1.28f, poolWeight) + visFoam * 0.06f - (1.0f - life) * 0.16f, 0.48f, 1.38f);
+                WriteMultiMeshInstance(rendered, px, py, pz, scale, visFoam, spdNorm, visLife, densityNorm);
+                rendered++;
+            }
         }
 
         _gpuAliveCount = alive;
         if (_sharedMultiMesh != null)
         {
-            _sharedMultiMesh.VisibleInstanceCount = Math.Min(alive, _mmCapacity);
-            if (alive > 0)
+            _sharedMultiMesh.VisibleInstanceCount = Math.Min(rendered, _mmCapacity);
+            if (rendered > 0)
             {
                 _sharedMultiMesh.Buffer = _mmBuffer;
             }
@@ -1440,9 +1449,10 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
 
                 float invRestDensity = 1.0f / MathF.Max(_cpuCore.RestDensity, 1.0f);
                 float invMaxSpeed = 1.0f / MathF.Max(_cpuCore.MaxSpeed * 0.55f, 1.0f);
-                int drawCount = Math.Min(count, _mmCapacity);
+                int drawLimit = Math.Min(count, _mmCapacity);
+                int rendered = 0;
 
-                for (int i = 0; i < drawCount; i++)
+                for (int i = 0; i < drawLimit; i++)
                 {
                     NumVec3 p = positions[i];
                     NumVec3 v = velocities[i];
@@ -1450,10 +1460,6 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
                     float life = lives[i];
                     float densityNorm = Mathf.Clamp(densities[i] * invRestDensity, 0.0f, 1.5f);
                     float spdNorm = Mathf.Clamp(v.Length() * invMaxSpeed, 0.0f, 1.0f);
-                    float poolWeight = Mathf.Clamp((densityNorm - 0.10f) / 0.45f, 0.0f, 1.0f);
-                    float scale = Mathf.Clamp(Mathf.Lerp(0.68f, 1.28f, poolWeight) + foam * 0.08f - (1.0f - life) * 0.16f, 0.50f, 1.38f);
-
-                    WriteMultiMeshInstance(i, p.X, p.Y, p.Z, scale, foam, spdNorm, life, densityNorm);
 
                     if (_digitizeCooldown <= 0f && digitizeCount < _digitizeHits.Length &&
                         p.Y > -6.0f && p.Y < 3.5f &&
@@ -1461,10 +1467,25 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
                     {
                         TryRecordDigitizeHit(new Vector3(p.X, MathF.Max(p.Y, 0.08f), p.Z), ref digitizeCount);
                     }
+
+                    bool isolatedAirborne = densityNorm < 0.165f && p.Y > 0.75f;
+                    bool isolatedSingleton = densityNorm < 0.135f;
+                    if (!isolatedAirborne && !isolatedSingleton)
+                    {
+                        float poolWeight = Mathf.Clamp((densityNorm - 0.14f) / 0.42f, 0.0f, 1.0f);
+                        float visLife = life * Mathf.Clamp((densityNorm - 0.135f) / 0.12f, 0.0f, 1.0f);
+                        float visFoam = foam * Mathf.Lerp(0.15f, 1.0f, poolWeight);
+                        float scale = Mathf.Clamp(Mathf.Lerp(0.62f, 1.28f, poolWeight) + visFoam * 0.06f - (1.0f - life) * 0.16f, 0.48f, 1.38f);
+                        WriteMultiMeshInstance(rendered, p.X, p.Y, p.Z, scale, visFoam, spdNorm, visLife, densityNorm);
+                        rendered++;
+                    }
                 }
 
-                _sharedMultiMesh.VisibleInstanceCount = drawCount;
-                _sharedMultiMesh.Buffer = _mmBuffer;
+                _sharedMultiMesh.VisibleInstanceCount = rendered;
+                if (rendered > 0)
+                {
+                    _sharedMultiMesh.Buffer = _mmBuffer;
+                }
             }
         }
 

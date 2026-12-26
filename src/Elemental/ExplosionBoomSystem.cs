@@ -551,7 +551,7 @@ public sealed partial class ExplosionBoomSystem : Node3D
             _shockwaveMat = new ShaderMaterial
             {
                 Shader = shader,
-                RenderPriority = 8 // Refracts buildings/concrete/shards cleanly after opaque & SSFR water
+                RenderPriority = 5 // Pure optical refraction of opaque buildings/floor/shards BEFORE volumetric fireball (6) & sparks (7)
             };
             mat = _shockwaveMat;
         }
