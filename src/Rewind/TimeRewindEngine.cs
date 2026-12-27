@@ -38,6 +38,7 @@ public partial class TimeRewindEngine : Node3D, ITimeRewindEngine
         public bool WasFrozenByRewind;
         public bool IsParkedInVoid;
         public bool HiddenForUnbornState;
+        public bool WasHiddenAtRewindStart;
     }
 
     public TimeRewindCore Core { get; } = new();
@@ -340,6 +341,7 @@ public partial class TimeRewindEngine : Node3D, ITimeRewindEngine
             {
                 CaptureLiveBodyFlags(rec, rec.Body);
             }
+            rec.WasHiddenAtRewindStart = !rec.Body.Visible && !rec.IsParkedInVoid;
             FreezeBodyForRewind(rec);
         }
 
@@ -526,7 +528,16 @@ public partial class TimeRewindEngine : Node3D, ITimeRewindEngine
             }
             else if (rec.HiddenForUnbornState)
             {
-                DisposeUnbornBody(bodyId, rec);
+                if (rec.WasHiddenAtRewindStart)
+                {
+                    rec.HiddenForUnbornState = false;
+                    rec.WasFrozenByRewind = false;
+                    rec.Body.Visible = false;
+                }
+                else
+                {
+                    DisposeUnbornBody(bodyId, rec);
+                }
             }
             else if (rec.WasFrozenByRewind)
             {
@@ -628,6 +639,12 @@ public partial class TimeRewindEngine : Node3D, ITimeRewindEngine
             }
 
             RigidBody3D body = rec.Body;
+            // Skip hidden retired/pulverized shards & emptied islands so rewind keeps them hidden
+            // until the cursor actually crosses back to when they were still solid & visible.
+            if (!body.Visible && !rec.IsParkedInVoid)
+            {
+                continue;
+            }
             NumVec3 pos = ToNumVec3(body.GlobalPosition);
             NumQuat rot = ToNumQuat(body.GlobalTransform.Basis.Orthonormalized().GetRotationQuaternion());
             NumVec3 linVel = rec.IsParkedInVoid ? NumVec3.Zero : ToNumVec3(body.LinearVelocity);

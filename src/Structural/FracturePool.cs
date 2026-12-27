@@ -68,6 +68,10 @@ public partial class FracturePool : Node3D
         public float EdgeDigitizeCooldown;
         public int EdgeDigitizePulses;
         public Vector3 PrevVelocity;
+        // Gravity realism: how many times this piece was nudged off an unstable upright pose,
+        // and how many times it was revived from static rubble after losing its support.
+        public int TipAttempts;
+        public int ReviveCount;
     }
 
     private sealed class RubbleSlot
@@ -89,6 +93,19 @@ public partial class FracturePool : Node3D
         public bool Shrinking;
         public float ShrinkTimer;
         public float ShrinkDuration = 0.35f;
+
+        // Physical snapshot retained so unsupported rubble can be revived into a falling Jolt body
+        // (e.g. a window frame chunk resting on a timber beam that later burns to ash).
+        public Shape3D? Shape;
+        public string AudioBankId = "concrete";
+        public Color DustTint = new(0.76f, 0.75f, 0.72f, 1.0f);
+        public float DustIntensityScale = 1.0f;
+        public float RelativeMass = 0.2f;
+        public float BodyMass = 4.0f;
+        public float LinearDamp = 0.10f;
+        public float AngularDamp = 0.14f;
+        public bool NeedsSupportCheck;
+        public int ReviveCount;
     }
 
     private readonly struct PendingCrushHit
@@ -132,6 +149,19 @@ public partial class FracturePool : Node3D
     private readonly List<int> _unbornIdScratch = new(64);
     private readonly List<int> _expiredIdScratch = new(64);
     private readonly List<PendingCrushHit> _pendingCrushScratch = new(16);
+
+    // Gravity realism: static rubble has no collider, so we periodically verify every resting piece
+    // still has something under it (ground, structure, island, shard, prop or other rubble) and revive
+    // orphaned pieces into falling Jolt bodies when their support burns away or shatters.
+    private const uint RubbleSupportMask = StructuralLayers.Baseplate | StructuralLayers.StaticStructure
+        | StructuralLayers.CompoundIsland | StructuralLayers.VoronoiShard | StructuralLayers.InteractiveProp;
+    private const int RubbleSupportFlaggedPerTick = 64;
+    private const int RubbleSupportRoundRobinPerTick = 24;
+    private const int MaxRevivalsForRoundRobin = 3;
+    private readonly List<RubbleSlot> _reviveScratch = new(32);
+    private PhysicsShapeQueryParameters3D? _supportShapeQuery;
+    private PhysicsRayQueryParameters3D? _supportRayQuery;
+    private int _rubbleSupportCursor;
 
     private int _maxActiveShards = 500;
     private int _maxStaticRubble = 1000;
@@ -425,6 +455,8 @@ public partial class FracturePool : Node3D
                 else if (_debrisToRubble.TryGetValue(brokenId, out var rubSlot) && !rubSlot.RetiredByBreak)
                 {
                     RetireRubbleForBreak(rubSlot);
+                    if (GodotObject.IsInstanceValid(rubSlot.MeshNode))
+                        WakeDebrisNear(rubSlot.MeshNode.GlobalPosition, Mathf.Max(1.2f, rubSlot.BoundingRadius * 2.0f + 0.8f));
                 }
             }
 
@@ -505,6 +537,7 @@ public partial class FracturePool : Node3D
 
         if (GodotObject.IsInstanceValid(slot.Body) && !slot.Body.IsQueuedForDeletion())
         {
+            Vector3 retiredPos = slot.Body.GlobalPosition;
             slot.Body.CollisionLayer = 0;
             slot.Body.CollisionMask = 0;
             slot.Body.FreezeMode = RigidBody3D.FreezeModeEnum.Kinematic;
@@ -513,10 +546,53 @@ public partial class FracturePool : Node3D
             slot.Body.AngularVelocity = Vector3.Zero;
             slot.Body.Sleeping = true;
             slot.Body.Visible = false;
+
+            // Anything that was sleeping on (or leaning against) this piece must now fall.
+            WakeDebrisNear(retiredPos, Mathf.Max(1.2f, slot.BoundingRadius * 2.0f + 0.8f));
         }
 
         slot.State = ShardState.RetiredForRewind;
         _retiredRewindShards.Add(slot);
+    }
+
+    /// <summary>
+    /// Optional callback invoked when debris/rubble support disappears so StructuralEngine can also wake
+    /// nearby sleeping CompoundIslandBody clusters resting on burned wood splinters.
+    /// </summary>
+    public Action<Vector3, float>? OnDebrisSupportRemoved;
+
+    /// <summary>
+    /// Gravity realism: wakes sleeping Jolt shards and flags resting static rubble for a support re-check
+    /// within <paramref name="radius"/> of <paramref name="center"/>. Called whenever something that could be
+    /// holding debris up disappears (a shard shatters/burns to ash, rubble is pulverized, or a static
+    /// structure piece is destroyed), so window frames, shingles and splinters drop instead of floating.
+    /// </summary>
+    public void WakeDebrisNear(Vector3 center, float radius)
+    {
+        if (radius <= 0.01f) return;
+
+        float rSq = radius * radius;
+        for (int i = 0; i < _activeShards.Count; i++)
+        {
+            var s = _activeShards[i];
+            if (s.State != ShardState.Active || !GodotObject.IsInstanceValid(s.Body) || s.Body.Freeze)
+                continue;
+            if (s.Body.GlobalPosition.DistanceSquaredTo(center) > rSq) continue;
+            s.Body.Sleeping = false;
+            s.SettleTimer = 0f;
+        }
+
+        for (int i = 0; i < _staticRubble.Count; i++)
+        {
+            var rub = _staticRubble[i];
+            if (rub.Shrinking || rub.RetiredByBreak || rub.HiddenForRewind || !GodotObject.IsInstanceValid(rub.MeshNode))
+                continue;
+            float reach = radius + rub.BoundingRadius;
+            if (rub.MeshNode.GlobalPosition.DistanceSquaredTo(center) > reach * reach) continue;
+            rub.NeedsSupportCheck = true;
+        }
+
+        OnDebrisSupportRemoved?.Invoke(center, radius);
     }
 
     private static void RetireRubbleForBreak(RubbleSlot rub)
@@ -1281,6 +1357,15 @@ public partial class FracturePool : Node3D
                 if (slowEnough)
                 {
                     slot.SettleTimer += dt;
+
+                    // Gravity realism: long splinters/frame bars that fell asleep balanced on end get a
+                    // gentle topple so they lie down like real debris instead of standing bolt upright.
+                    if (slot.TipAttempts < 2 && slot.SettleTimer >= 0.45f && IsBalancedUpright(slot))
+                    {
+                        ToppleUprightShard(slot);
+                        continue;
+                    }
+
                     if (slot.SettleTimer >= settleRequiredSec && slot.AgeSec >= minAgeBeforeRubble)
                     {
                         _activeShards.RemoveAt(i);
@@ -1394,13 +1479,21 @@ public partial class FracturePool : Node3D
                     _debrisToRubble.Remove(rub.DebrisId);
                     _recursiveCore.UnregisterPermanent(rub.DebrisId);
                 }
+                Vector3 culledPos = rub.MeshNode.GlobalPosition;
+                float culledRadius = rub.BoundingRadius;
                 rub.MeshNode.QueueFree();
                 _staticRubble.RemoveAt(i);
+                WakeDebrisNear(culledPos, Mathf.Max(1.0f, culledRadius * 2.0f + 0.6f));
             }
             else
             {
                 rub.MeshNode.Scale = Vector3.One * remaining;
             }
+        }
+
+        if (!isRewinding)
+        {
+            CheckStaticRubbleSupport();
         }
     }
 
@@ -1446,6 +1539,16 @@ public partial class FracturePool : Node3D
                 SootAmount = slot.SootAmount,
                 Wetness = slot.Wetness,
                 BoundingRadius = slot.BoundingRadius,
+                Shape = slot.ShapeNode.Shape,
+                AudioBankId = slot.AudioBankId,
+                DustTint = slot.DustTint,
+                DustIntensityScale = slot.DustIntensityScale,
+                RelativeMass = slot.RelativeMass,
+                BodyMass = slot.Body.Mass,
+                LinearDamp = slot.Body.LinearDamp,
+                AngularDamp = slot.Body.AngularDamp,
+                ReviveCount = slot.ReviveCount,
+                NeedsSupportCheck = true,
                 AgeSinceConvertSec = 0f,
                 HiddenForRewind = false,
                 RetiredByBreak = false
@@ -1467,10 +1570,276 @@ public partial class FracturePool : Node3D
         ReturnSlotToPool(slot);
     }
 
+    // -------------------------------------------------------------------------
+    // Gravity realism: support re-validation for static rubble & upright toppling
+    // -------------------------------------------------------------------------
+
+    private void CheckStaticRubbleSupport()
+    {
+        int n = _staticRubble.Count;
+        if (n == 0) return;
+
+        PhysicsDirectSpaceState3D? space = GetWorld3D()?.DirectSpaceState;
+        if (space == null) return;
+
+        _reviveScratch.Clear();
+
+        // 1. Pieces explicitly flagged because something near them vanished (burned, shattered, destroyed).
+        int flaggedBudget = RubbleSupportFlaggedPerTick;
+        for (int i = 0; i < n && flaggedBudget > 0; i++)
+        {
+            var rub = _staticRubble[i];
+            if (!rub.NeedsSupportCheck) continue;
+            rub.NeedsSupportCheck = false;
+            flaggedBudget--;
+            if (!IsRubbleSupported(space, rub)) _reviveScratch.Add(rub);
+        }
+
+        // 2. Slow round-robin sweep catches supports that disappeared through any other path
+        //    (islands sliding away, props knocked out, structure removed by tools, etc.).
+        int sweep = Math.Min(RubbleSupportRoundRobinPerTick, n);
+        for (int k = 0; k < sweep; k++)
+        {
+            if (_rubbleSupportCursor >= n) _rubbleSupportCursor = 0;
+            var rub = _staticRubble[_rubbleSupportCursor++];
+            if (rub.ReviveCount >= MaxRevivalsForRoundRobin) continue;
+            if (_reviveScratch.Contains(rub)) continue;
+            if (!IsRubbleSupported(space, rub)) _reviveScratch.Add(rub);
+        }
+
+        for (int i = 0; i < _reviveScratch.Count; i++)
+        {
+            ReviveRubbleAsShard(_reviveScratch[i]);
+        }
+        _reviveScratch.Clear();
+    }
+
+    private bool IsRubbleSupported(PhysicsDirectSpaceState3D space, RubbleSlot rub)
+    {
+        // Pieces mid-shrink, retired, hidden for rewind or just converted are left alone.
+        if (rub.Shrinking || rub.RetiredByBreak || rub.HiddenForRewind || !GodotObject.IsInstanceValid(rub.MeshNode))
+            return true;
+        if (!rub.MeshNode.Visible) return true;
+
+        Transform3D xf = rub.MeshNode.GlobalTransform;
+        Vector3 center = xf.Origin;
+        if (center.Y < -4.0f) return true; // already in the void-fall zone; nothing to do
+
+        // A. Exact test: sweep the piece's own convex collision shape a few cm downward.
+        if (rub.Shape != null)
+        {
+            _supportShapeQuery ??= new PhysicsShapeQueryParameters3D
+            {
+                CollideWithAreas = false,
+                CollideWithBodies = true,
+                Margin = 0.02f
+            };
+            _supportShapeQuery.Shape = rub.Shape;
+            _supportShapeQuery.Transform = new Transform3D(xf.Basis, center + new Vector3(0f, -0.07f, 0f));
+            _supportShapeQuery.CollisionMask = RubbleSupportMask;
+            var hits = space.IntersectShape(_supportShapeQuery, 1);
+            if (hits.Count > 0) return true;
+        }
+
+        // B. Cheap fallback / supplement: a downward ray just past the piece's extent.
+        _supportRayQuery ??= new PhysicsRayQueryParameters3D
+        {
+            CollideWithAreas = false,
+            CollideWithBodies = true,
+            HitFromInside = true
+        };
+        _supportRayQuery.From = center + new Vector3(0f, 0.05f, 0f);
+        _supportRayQuery.To = center - new Vector3(0f, rub.BoundingRadius + 0.30f, 0f);
+        _supportRayQuery.CollisionMask = RubbleSupportMask;
+        var ray = space.IntersectRay(_supportRayQuery);
+        if (ray.Count > 0) return true;
+
+        // C. Rubble has no collider, so explicitly accept "resting on another settled rubble piece".
+        for (int i = 0; i < _staticRubble.Count; i++)
+        {
+            var other = _staticRubble[i];
+            if (ReferenceEquals(other, rub) || other.Shrinking || other.RetiredByBreak || other.HiddenForRewind) continue;
+            if (!GodotObject.IsInstanceValid(other.MeshNode) || !other.MeshNode.Visible) continue;
+
+            Vector3 op = other.MeshNode.GlobalPosition;
+            float dy = center.Y - op.Y;
+            float reach = rub.BoundingRadius + other.BoundingRadius;
+            if (dy <= 0.02f || dy > reach + 0.15f) continue;
+            float dx = center.X - op.X;
+            float dz = center.Z - op.Z;
+            float horizLimit = Mathf.Max(0.25f, reach * 0.75f);
+            if (dx * dx + dz * dz < horizLimit * horizLimit) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Turns an orphaned static rubble mesh back into a live Jolt rigid body (same mesh, shape, materials,
+    /// thermal char state and DebrisId) so it drops under gravity and can settle again further down.
+    /// </summary>
+    private void ReviveRubbleAsShard(RubbleSlot rub)
+    {
+        if (!GodotObject.IsInstanceValid(rub.MeshNode) || rub.MeshNode.Mesh == null) return;
+        int idx = _staticRubble.IndexOf(rub);
+        if (idx < 0) return;
+
+        EnforceActiveBudget(1);
+        ShardSlot slot = AcquireShardSlot();
+        if (slot == null) return;
+
+        Transform3D rawXf = rub.MeshNode.GlobalTransform;
+        Transform3D xf = new(rawXf.Basis.Orthonormalized(), rawXf.Origin);
+        var mat = _catalog.GetMaterial(rub.MaterialId);
+
+        slot.State = ShardState.Active;
+        slot.RewindBodyId = _nextShardBodyId++;
+        slot.DebrisId = rub.DebrisId;
+        slot.BreakStage = rub.BreakStage;
+        slot.MaterialId = rub.MaterialId;
+        slot.AudioBankId = rub.AudioBankId;
+        slot.IsGlassPane = rub.IsGlassPane;
+        slot.SurfaceRoles = rub.SurfaceRoles;
+        slot.DustTint = rub.DustTint;
+        slot.DustIntensityScale = rub.DustIntensityScale;
+        slot.RelativeMass = rub.RelativeMass;
+        slot.BoundingRadius = Mathf.Max(0.05f, rub.BoundingRadius);
+        slot.LocalOffset = rub.LocalOffset;
+        slot.CharAmount = rub.CharAmount;
+        slot.SootAmount = rub.SootAmount;
+        slot.Wetness = rub.Wetness;
+        slot.AgeSec = 0f;
+        slot.SettleTimer = 0f;
+        slot.ShrinkTimer = 0f;
+        slot.AudioCooldown = 0.10f;
+        slot.TriggeredEdgeDigitize = false;
+        slot.EdgeDigitizeCooldown = 0f;
+        slot.EdgeDigitizePulses = 0;
+        slot.TipAttempts = 0;
+        slot.ReviveCount = rub.ReviveCount + 1;
+
+        slot.MeshNode.Mesh = rub.MeshNode.Mesh;
+        int surfCount = rub.MeshNode.Mesh.GetSurfaceCount();
+        for (int s = 0; s < surfCount; s++)
+        {
+            slot.MeshNode.SetSurfaceOverrideMaterial(s, rub.MeshNode.GetSurfaceOverrideMaterial(s));
+        }
+        slot.MeshNode.Scale = Vector3.One;
+        StructuralMeshFactory.ApplyInstanceThermalStress(
+            slot.MeshNode,
+            rub.CharAmount,
+            rub.SootAmount,
+            rub.Wetness,
+            stressRatio: 0f,
+            localTriplanar: true,
+            damageRatio: rub.IsGlassPane ? 0.55f : 0.35f,
+            localTriplanarOffset: rub.LocalOffset
+        );
+
+        // GOLDEN RULE: never scale bodies/shapes. Fall back to a unit box sized from the bounding radius.
+        Shape3D? shape = rub.Shape;
+        if (shape == null)
+        {
+            float e = Mathf.Clamp(rub.BoundingRadius * 1.1f, 0.08f, 1.6f);
+            shape = new BoxShape3D { Size = new Vector3(e, e * 0.6f, e) };
+        }
+        slot.ShapeNode.Shape = shape;
+        slot.ShapeNode.Scale = Vector3.One;
+
+        slot.Body.Mass = Mathf.Max(0.8f, rub.BodyMass);
+        slot.Body.LinearDamp = rub.LinearDamp;
+        slot.Body.AngularDamp = rub.AngularDamp;
+        slot.Body.GlobalTransform = xf;
+        slot.Body.Scale = Vector3.One;
+        slot.Body.ResetPhysicsInterpolation();
+        slot.Body.CollisionLayer = StructuralLayers.VoronoiShard;
+        slot.Body.CollisionMask = StructuralLayers.ShardMask;
+        slot.Body.Freeze = false;
+        slot.Body.Sleeping = false;
+        slot.Body.Visible = true;
+        slot.Body.SetMeta("material_id", mat.Id);
+        slot.Body.SetMeta("is_voronoi_shard", true);
+        slot.Body.SetMeta("debris_id", slot.DebrisId);
+        slot.Body.SetMeta("break_stage", (int)slot.BreakStage);
+
+        // Tiny downward nudge + slight tumble so the drop reads as gravity, not teleporting.
+        Vector3 startVel = new(0f, -0.6f, 0f);
+        slot.Body.LinearVelocity = startVel;
+        slot.Body.AngularVelocity = new Vector3(
+            ((float)_rng.NextDouble() - 0.5f) * 1.6f,
+            ((float)_rng.NextDouble() - 0.5f) * 0.8f,
+            ((float)_rng.NextDouble() - 0.5f) * 1.6f
+        );
+        slot.PrevVelocity = startVel;
+
+        if (slot.DebrisId > 0)
+        {
+            _debrisToRubble.Remove(slot.DebrisId);
+            _debrisToShard[slot.DebrisId] = slot;
+        }
+        _bodyIdToShard[slot.Body.GetInstanceId()] = slot;
+
+        ITimeRewindEngine? rewind = SandboxServices.Instance?.TimeRewind;
+        if (rewind != null && !rewind.IsRewinding)
+        {
+            rewind.RegisterTrackedBody(slot.RewindBodyId, slot.Body, "sub_shard");
+            slot.RegisteredWithRewind = true;
+        }
+        else
+        {
+            slot.RegisteredWithRewind = false;
+        }
+
+        _activeShards.Add(slot);
+
+        rub.MeshNode.QueueFree();
+        _staticRubble.RemoveAt(idx);
+
+        // Anything stacked on this piece loses its support too.
+        WakeDebrisNear(xf.Origin, Mathf.Max(1.0f, rub.BoundingRadius * 2.0f + 0.6f));
+    }
+
+    private static bool IsBalancedUpright(ShardSlot slot)
+    {
+        if (slot.MeshNode.Mesh == null || slot.BoundingRadius < 0.12f) return false;
+
+        Vector3 size = slot.MeshNode.Mesh.GetAabb().Size;
+        int longAxis = 0;
+        if (size.Y > size[longAxis]) longAxis = 1;
+        if (size.Z > size[longAxis]) longAxis = 2;
+        float longest = size[longAxis];
+        float second = 0f;
+        for (int a = 0; a < 3; a++)
+        {
+            if (a != longAxis) second = Mathf.Max(second, size[a]);
+        }
+        if (longest < 0.25f || longest < second * 1.8f) return false;
+
+        Vector3 axisWorld = slot.Body.GlobalTransform.Basis[longAxis].Normalized();
+        return Mathf.Abs(axisWorld.Dot(Vector3.Up)) > 0.82f;
+    }
+
+    private void ToppleUprightShard(ShardSlot slot)
+    {
+        slot.TipAttempts++;
+        slot.SettleTimer = 0f;
+
+        Vector3 size = slot.MeshNode.Mesh!.GetAabb().Size;
+        float halfLen = Mathf.Max(size.X, Mathf.Max(size.Y, size.Z)) * 0.5f;
+        float ang = (float)_rng.NextDouble() * Mathf.Tau;
+        Vector3 pushDir = new(Mathf.Cos(ang), 0f, Mathf.Sin(ang));
+
+        slot.Body.Sleeping = false;
+        // Push sideways at the top of the piece so it rotates over its base like a falling plank.
+        slot.Body.ApplyImpulse(pushDir * slot.Body.Mass * 0.9f, new Vector3(0f, halfLen * 0.9f, 0f));
+    }
+
     private void BeginShardShrinkCull(ShardSlot slot, bool accelerated)
     {
         if (!GodotObject.IsInstanceValid(slot.Body) || slot.Body.IsQueuedForDeletion())
             return;
+
+        WakeDebrisNear(slot.Body.GlobalPosition, Mathf.Max(1.0f, slot.BoundingRadius * 2.0f + 0.6f));
 
         UnregisterRewindIfNeeded(slot);
 
@@ -1704,6 +2073,8 @@ public partial class FracturePool : Node3D
             var slot = _freePool.Pop();
             if (GodotObject.IsInstanceValid(slot.Body) && !slot.Body.IsQueuedForDeletion())
             {
+                slot.TipAttempts = 0;
+                slot.ReviveCount = 0;
                 return slot;
             }
         }

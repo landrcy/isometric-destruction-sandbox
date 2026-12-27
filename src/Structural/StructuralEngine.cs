@@ -103,6 +103,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
 
         FracturePool = new FracturePool { Name = "VoronoiFracturePool" };
         FracturePool.Initialize(_meshFactory, _catalog);
+        FracturePool.OnDebrisSupportRemoved = WakeIslandsNear;
         AddChild(FracturePool);
 
         if (SandboxServices.Instance != null)
@@ -893,7 +894,36 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         {
             vis.Body.QueueFree();
         }
+
+        WakeSupportedNeighbors(StructuralMeshFactory.ToGodot(vis.Pos.ToWorldCenter(Core.GridSizeMeters)));
         return vis;
+    }
+
+    /// <summary>
+    /// Gravity realism: when a static structure piece disappears (burned to ash, shattered, detached),
+    /// anything that was resting on it — sleeping compound islands, sleeping Voronoi shards and
+    /// collider-less static rubble such as window-frame bars or shingle chunks — must be woken / re-checked
+    /// so it drops to the ground instead of hovering where the timber used to be.
+    /// </summary>
+    private void WakeSupportedNeighbors(Vector3 centerWorld)
+    {
+        float gridM = Mathf.Max(0.5f, Core.GridSizeMeters);
+        float islandReach = Mathf.Max(4.5f, gridM * 3.0f);
+        FracturePool?.WakeDebrisNear(centerWorld, Mathf.Max(2.8f, gridM * 1.9f));
+        WakeIslandsNear(centerWorld, islandReach);
+    }
+
+    private void WakeIslandsNear(Vector3 centerWorld, float radius)
+    {
+        float reach = Mathf.Max(2.5f, radius);
+        float reachSq = reach * reach;
+        for (int i = 0; i < _activeIslands.Count; i++)
+        {
+            var island = _activeIslands[i];
+            if (!GodotObject.IsInstanceValid(island) || island.Freeze || island.IsVoidParked) continue;
+            if (island.GlobalPosition.DistanceSquaredTo(centerWorld) > reachSq) continue;
+            island.Sleeping = false;
+        }
     }
 
     private void ShatterWindowGlassVisual(int nodeId, Vector3 impactImpulse)
