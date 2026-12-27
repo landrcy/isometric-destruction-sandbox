@@ -98,13 +98,14 @@ public partial class SandboxServices : Node
             }
         }
 
+        float simDt = MathF.Min(dt, 0.05f);
         if (TimeRewind is { IsRewinding: true })
         {
-            SimTime = MathF.Max(0f, SimTime - dt);
+            SimTime = MathF.Max(0f, SimTime - simDt);
         }
         else
         {
-            SimTime += dt;
+            SimTime += simDt;
         }
 
         RenderingServer.GlobalShaderParameterSet("u_sim_time", SimTime);

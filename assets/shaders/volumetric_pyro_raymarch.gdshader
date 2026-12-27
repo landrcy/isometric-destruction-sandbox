@@ -159,8 +159,8 @@ void fragment() {
     float step_size = clamp(ray_len / float(max_steps), 0.14, 0.72);
     float t = t_enter + ign * step_size;
 
-    vec3 wind_scroll = u_wind_vec * (u_sim_time * 0.26);
-    vec3 buoy_scroll = vec3(0.0, u_sim_time * 2.15, 0.0);
+    vec3 wind_scroll = u_wind_vec * (u_sim_time * 0.16);
+    vec3 buoy_scroll = vec3(0.0, u_sim_time * 0.82, 0.0);
     float turb = clamp(u_turbulence, 0.35, 3.0);
 
     vec3 accum_rgb = vec3(0.0);
@@ -192,7 +192,7 @@ void fragment() {
         }
 
         // Domain-warped 3D curl displacement shreds voxel blobs into organic curling tendrils!
-        vec3 base_noise_p = pos * 0.68 - wind_scroll - buoy_scroll * 0.90;
+        vec3 base_noise_p = pos * 0.68 - wind_scroll - buoy_scroll * 0.78;
         float warp_x = noise3d_fast(base_noise_p * 0.90 + vec3(3.1, 7.4, 1.9)) - 0.5;
         float warp_y = noise3d_fast(base_noise_p * 0.90 + vec3(19.2, 2.8, 11.5)) - 0.5;
         float warp_z = noise3d_fast(base_noise_p * 0.90 + vec3(8.7, 14.3, 27.1)) - 0.5;
@@ -203,11 +203,11 @@ void fragment() {
 
         // Multi-scale turbulent billow + high-frequency torn wisps
         float billow = fbm_billow(base_noise_p * 1.12 + warp_vec * 0.95);
-        float fine_wisp = noise3d_fast(base_noise_p * 3.15 + warp_vec * 1.55);
-        float cloud_shape = billow * 0.72 + fine_wisp * 0.28;
+        float fine_wisp = noise3d_fast(base_noise_p * 2.40 + warp_vec * 1.25);
+        float cloud_shape = billow * 0.76 + fine_wisp * 0.24;
 
         // High-frequency vertical flame-tongue carving: shreds continuous fire into separate licking tongues!
-        vec3 flame_p = vec3(pos.x * 1.85, pos.y * 0.62, pos.z * 1.85) - wind_scroll * 1.45 - buoy_scroll * 2.45 + warp_vec * 1.25;
+        vec3 flame_p = vec3(pos.x * 1.85, pos.y * 0.62, pos.z * 1.85) - wind_scroll * 1.65 - buoy_scroll * 4.20 + warp_vec * 1.15;
         float flame_lick = fbm_billow(flame_p) * 0.65 + noise3d_fast(flame_p * 2.45) * 0.35;
 
         float slice_mask = 1.0 - smoothstep(u_slice_y + 0.25, u_slice_y + 1.15, pos.y);
@@ -216,20 +216,22 @@ void fragment() {
         float local_temp = max(0.0, vox.r * (0.68 + 1.02 * flame_lick) - (1.0 - flame_lick) * (0.44 * turb)) * slice_mask;
         float fire_active = smoothstep(0.74, 1.15, local_temp);
 
-        // DARK CHARCOAL SOOT SMOKE: deep billowing black plumes rising cleanly ABOVE active flames
-        float macro_s = clamp(vox.g * u_smoke_density, 0.0, 2.2);
-        float smoke_raw = macro_s - (1.0 - cloud_shape) * (0.72 * turb);
-        float smoke_val = smoothstep(0.03, 0.32, smoke_raw) * (0.42 + 1.12 * clamp(smoke_raw, 0.0, 1.45)) * slice_mask;
+        // DARK CHARCOAL SOOT SMOKE: dense sculpted cores that spread, thin into feathery wisps, and fade gently upward
+        float macro_s = clamp(vox.g * u_smoke_density, 0.0, 2.1);
+        float smoke_erode = (1.0 - cloud_shape) * (0.48 * turb) * smoothstep(0.0, 0.45, macro_s);
+        float smoke_raw = macro_s - smoke_erode;
+        float smoke_alt_fade = 1.0 - smoothstep(19.0, 31.5, pos.y);
+        float smoke_val = smoothstep(0.012, 0.44, smoke_raw) * (0.34 + 1.02 * clamp(smoke_raw, 0.0, 1.40)) * smoke_alt_fade * slice_mask;
         // Thin out camera-facing black soot veil around active hot flame tongues so roof/window flames shine vividly!
         smoke_val *= (1.0 - 0.92 * smoothstep(0.50, 1.45, max(vox.r, local_temp)));
 
         // WISPY TRANSLUCENT VAPOR MIST (3D multi-octave fBM wispy breakup + soft extinction — ZERO hard white cotton balls!)
-        float steam_fbm = fbm_billow(vec3(pos.x * 1.18, pos.y * 0.64, pos.z * 1.18) - wind_scroll * 1.15 - buoy_scroll * 1.55 + warp_vec * 1.15) * 0.62 + fine_wisp * 0.38;
+        float steam_fbm = fbm_billow(vec3(pos.x * 1.12, pos.y * 0.60, pos.z * 1.12) - wind_scroll * 0.75 - buoy_scroll * 0.65 + warp_vec * 0.85) * 0.70 + fine_wisp * 0.30;
         float steam_wisp_breakup = smoothstep(0.18, 0.72, steam_fbm);
-        float steam_alt_fade = 1.0 - smoothstep(10.5, 16.5, pos.y);
+        float steam_alt_fade = 1.0 - smoothstep(11.0, 17.5, pos.y);
         float macro_st = clamp(vox.b * u_steam_density, 0.0, 1.90);
-        float steam_raw = macro_st * steam_wisp_breakup - (1.0 - steam_fbm) * (0.42 * turb);
-        float steam_val = smoothstep(0.10, 0.56, steam_raw) * (0.28 + 0.65 * clamp(steam_raw, 0.0, 1.25)) * steam_alt_fade * slice_mask;
+        float steam_raw = macro_st * steam_wisp_breakup - (1.0 - steam_fbm) * (0.40 * turb);
+        float steam_val = smoothstep(0.08, 0.56, steam_raw) * (0.28 + 0.65 * clamp(steam_raw, 0.0, 1.25)) * steam_alt_fade * slice_mask;
 
         // MINERAL DEMOLITION DUST
         float macro_d = clamp(vox.a * 0.96, 0.0, 1.45);
@@ -269,7 +271,8 @@ void fragment() {
             float local_fire_scatter = smoothstep(1.30, 2.80, hot_neighbor) * exp(-smoke_val * 2.65);
             vec3 internal_fire = vec3(2.8, 0.36, 0.012) * (local_fire_scatter * 0.72);
 
-            vec3 smoke_albedo = vec3(0.045, 0.049, 0.058);
+            // Thinning outer wisps read as soft smoky grey haze while dense cores stay deep charcoal
+            vec3 smoke_albedo = mix(vec3(0.115, 0.122, 0.138), vec3(0.048, 0.052, 0.060), smoothstep(0.05, 0.55, smoke_val));
             // Natural misty translucent white-grey vapor (never glowing super-white!)
             vec3 steam_albedo = vec3(0.82, 0.85, 0.89);
             vec3 voxel_tint = texture(u_dust_tint_tex, uvw).rgb;

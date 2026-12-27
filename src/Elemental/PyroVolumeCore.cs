@@ -142,6 +142,7 @@ public sealed class PyroVolumeCore
     private int _prevPackedMaxZ = int.MinValue;
 
     private float _accumulatorSec;
+    private float _driftClock;
     private int _activeVoxelEstimate;
     private bool _hasInjectedSinceLastStep;
 
@@ -311,6 +312,7 @@ public sealed class PyroVolumeCore
         _prevPackedTintMaxZ = TintNz - 1;
         _tintActive = false;
         _accumulatorSec = 0f;
+        _driftClock = 0f;
         _activeVoxelEstimate = 0;
         _hasInjectedSinceLastStep = false;
     }
@@ -515,8 +517,8 @@ public sealed class PyroVolumeCore
 
                 // Plume rises vertically over flames, then sweeps gracefully downwind along the 32 deg breeze!
                 float bend = hSmoke * MathF.Sqrt(hSmoke);
-                float swayX = MathF.Sin(hSmoke * 6.4f - jitterPhase * 7.8f) * 0.38f * hSmoke + windLeanX * bend + offX;
-                float swayZ = MathF.Cos(hSmoke * 5.8f - jitterPhase * 7.1f) * 0.38f * hSmoke + windLeanZ * bend + offZ;
+                float swayX = MathF.Sin(hSmoke * 4.2f - jitterPhase * 2.2f) * 0.34f * hSmoke + windLeanX * bend + offX;
+                float swayZ = MathF.Cos(hSmoke * 3.8f - jitterPhase * 1.9f) * 0.34f * hSmoke + windLeanZ * bend + offZ;
                 float cx = worldPos.X + swayX;
                 float cz = worldPos.Z + swayZ;
 
@@ -1070,9 +1072,9 @@ public sealed class PyroVolumeCore
         bool dirty = _hasInjectedSinceLastStep;
         _accumulatorSec += MathF.Min(MathF.Max(0f, deltaSec), FixedStepSec * 1.5f);
 
-        if (_accumulatorSec >= FixedStepSec)
+        if (_accumulatorSec >= FixedStepSec - 1e-4f)
         {
-            _accumulatorSec -= FixedStepSec;
+            _accumulatorSec = MathF.Max(0f, _accumulatorSec - FixedStepSec);
             StepFixed(FixedStepSec, windVec, curlTurbulence, smokeDensityScale, steamDensityScale);
             dirty = true;
         }
@@ -1108,18 +1110,23 @@ public sealed class PyroVolumeCore
         int maxZ = Math.Clamp(workBox.MaxZ, 1, Nz - 2);
         int minYInner = Math.Max(1, minY);
 
-        float drag = MathF.Exp(-0.52f * dt);
+        _driftClock += dt;
+
+        float drag = MathF.Exp(-0.62f * dt);
         float windX = windVec.X;
         float windZ = windVec.Z;
+        float driftTime = _driftClock * 0.55f;
 
-        // 1. Buoyancy, global wind shear, drag & solid obstacle masking
+        // 1. Buoyancy, smooth organic 3D meander, global wind shear, drag & solid obstacle masking
         Parallel.For(minZ, maxZ + 1, z =>
         {
             int zOff = z * SliceSize;
+            float pz = z * 0.24f;
             for (int y = minY; y <= maxY; y++)
             {
                 float heightWind = Math.Clamp((y + 0.5f) / 5.5f, 0.28f, 1.0f);
-                float windPull = Math.Clamp(1.65f * heightWind * dt, 0f, 0.45f);
+                float windPull = Math.Clamp(1.35f * heightWind * dt, 0f, 0.40f);
+                float py = y * 0.22f;
                 int rowOff = zOff + y * Nx;
 
                 for (int x = minX; x <= maxX; x++)
@@ -1140,8 +1147,25 @@ public sealed class PyroVolumeCore
                     float vy = _vy[i] * drag;
                     float vz = _vz[i] * drag;
 
-                    float buoy = temp * 6.5f + steam * 3.8f + smoke * 0.85f - dust * 0.55f;
+                    // Keep cool and thinning smoke steadily rising rather than stalling mid-air
+                    float smokeLift = smoke > 0.015f ? (0.70f + smoke * 1.45f) : 0f;
+                    float steamLift = steam > 0.015f ? (0.85f + steam * 2.15f) : 0f;
+                    float buoy = temp * 5.8f + steamLift + smokeLift - dust * 0.45f;
                     vy += buoy * dt;
+
+                    float vapor = smoke + steam;
+                    if (vapor > 0.015f)
+                    {
+                        // Slow, continuous low-frequency 3D meander so plumes drift and curl organically without strobing
+                        float px = x * 0.24f;
+                        float driftX = MathF.Sin(py + driftTime * 0.90f + pz * 0.60f) * MathF.Cos(px * 0.70f - driftTime * 0.50f);
+                        float driftZ = MathF.Cos(py * 0.85f - driftTime * 0.80f + px * 0.60f) * MathF.Sin(pz * 0.70f + driftTime * 0.45f);
+                        float driftY = MathF.Sin(px * 0.65f + pz * 0.65f + driftTime * 0.70f) * 0.35f;
+                        float wanderAmp = 1.45f * Math.Clamp(vapor * 2.2f, 0.30f, 1.0f);
+                        vx += driftX * wanderAmp * dt;
+                        vz += driftZ * wanderAmp * dt;
+                        vy += driftY * wanderAmp * dt;
+                    }
 
                     if (temp + smoke + steam + dust > 0.01f)
                     {
@@ -1156,8 +1180,8 @@ public sealed class PyroVolumeCore
             }
         });
 
-        // 2. Vorticity Confinement (Houdini swirling pyro vortices)
-        float vortStrength = 4.6f * Math.Clamp(curlTurbulence, 0.25f, 3.2f);
+        // 2. Vorticity Confinement (calm, rolling Houdini pyro eddies without high-frequency whipping)
+        float vortStrength = 2.15f * Math.Clamp(curlTurbulence, 0.25f, 2.5f);
         if (vortStrength > 0.05f && minYInner <= maxY)
         {
             float halfInvX = 0.5f * InvCellX;
@@ -1599,9 +1623,12 @@ public sealed class PyroVolumeCore
         float dt, float smokeDensityScale, float steamDensityScale,
         ref VoxelBox nextActiveBox)
     {
-        float smokeDecay = MathF.Exp(-0.40f * dt);
-        float steamDecay = MathF.Exp(-0.56f * dt);
+        float smokeDecay = MathF.Exp(-0.22f * dt);
+        float steamDecay = MathF.Exp(-0.48f * dt);
         float dustDecay = MathF.Exp(-0.38f * dt);
+        float smokeDiff = Math.Clamp(1.85f * dt, 0f, 0.28f);
+        float steamDiff = Math.Clamp(1.25f * dt, 0f, 0.22f);
+        float steamTailFade = MathF.Exp(-1.8f * dt);
         float burnFraction = MathF.Min(1.0f, 4.4f * dt);
         float smokeGenScale = 0.72f * Math.Clamp(smokeDensityScale, 0.25f, 2.0f);
         float steamClamp = 1.85f * Math.Clamp(steamDensityScale, 0.25f, 1.8f);
@@ -1693,6 +1720,22 @@ public sealed class PyroVolumeCore
                     float dust = _dust[i000] * w000 + _dust[i100] * w100 + _dust[i010] * w010 + _dust[i110] * w110
                                + _dust[i001] * w001 + _dust[i101] * w101 + _dust[i011] * w011 + _dust[i111] * w111;
 
+                    // Mass-conserving 6-neighbor diffusion around backtraced parcel so rising smoke & steam
+                    // slowly spread wider horizontally and thin out smoothly into surrounding air
+                    int sx = Math.Clamp(x0, 1, maxXIdx);
+                    int sy = Math.Clamp(y0, 0, maxYIdx);
+                    int sz = Math.Clamp(z0, 1, maxZIdx);
+                    int sc = (sz * Ny + sy) * Nx + sx;
+                    int sDown = sy > 0 ? sc - Nx : sc;
+
+                    float smokeNb = ((_smoke[sc - 1] + _smoke[sc + 1] + _smoke[sc - SliceSize] + _smoke[sc + SliceSize]) * 1.25f
+                                   + (_smoke[sDown] + _smoke[sc + Nx]) * 0.50f) * (1.0f / 6.0f);
+                    smoke += (smokeNb - smoke) * smokeDiff;
+
+                    float steamNb = ((_steam[sc - 1] + _steam[sc + 1] + _steam[sc - SliceSize] + _steam[sc + SliceSize]) * 1.15f
+                                   + (_steam[sDown] + _steam[sc + Nx]) * 0.70f) * (1.0f / 6.0f);
+                    steam += (steamNb - steam) * steamDiff;
+
                     if (fuel > 0.004f)
                     {
                         float burned = fuel * burnFraction;
@@ -1712,10 +1755,11 @@ public sealed class PyroVolumeCore
                         temp = nextTemp;
                     }
 
-                    smoke = MathF.Min(1.80f, smoke * smokeDecay);
-                    float steamAltFade = y > 13 ? MathF.Exp(-1.6f * dt) : 1.0f;
+                    float smokeAltFade = y > 18 ? MathF.Exp(-0.045f * (y - 18) * dt) : 1.0f;
+                    smoke = MathF.Min(1.75f, smoke * smokeDecay * smokeAltFade);
+                    float steamAltFade = y > 14 ? MathF.Exp(-1.35f * dt) : 1.0f;
                     steam = MathF.Min(steamClamp, steam * steamDecay * steamAltFade);
-                    if (steam < 0.09f) steam *= 0.80f;
+                    if (steam < 0.06f) steam *= steamTailFade;
                     dust = MathF.Min(1.75f, dust * dustDecay);
 
                     float edgeFade = (x == 1 || x == maxXIdx || z == 1 || z == maxZIdx || y == maxYIdx) ? 0.55f : 1.0f;
@@ -1727,8 +1771,8 @@ public sealed class PyroVolumeCore
 
                     float ft = fuel < 0.002f ? 0f : fuel;
                     float tt = temp < 0.003f ? 0f : temp;
-                    float smt = smoke < 0.003f ? 0f : smoke;
-                    float stt = steam < 0.012f ? 0f : steam;
+                    float smt = smoke < 0.002f ? 0f : smoke;
+                    float stt = steam < 0.008f ? 0f : steam;
                     float dtVal = dust < 0.003f ? 0f : dust;
 
                     _fuelTmp[i] = ft;
