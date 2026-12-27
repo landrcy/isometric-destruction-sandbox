@@ -1816,6 +1816,11 @@ public sealed class StressGraphCore
                 float archBonus = horizSupportCount >= 2 ? 1.50f : 1.0f;
 
                 float momentFactor = 1.0f + 0.25f * Math.Max(0, effectiveSpanDist - 1);
+                // Heavy multi-story stack hanging off a single side connection suffers strong eccentric bending torque
+                if (horizSupportCount == 1 && totalLoad > n.Mass * 2.4f)
+                {
+                    momentFactor *= 1.45f;
+                }
                 float shearDemand = totalLoad * momentFactor;
                 float shearRatio = shearDemand / (effShearLimit * archBonus);
 
@@ -1834,8 +1839,9 @@ public sealed class StressGraphCore
             }
             else if (_shearBuf[nid] > 0.01f && myDist == 0)
             {
-                // Grounded/column anchor holding heavy cantilevered wings experiences anchor shear too
-                float anchorShearRatio = (_shearBuf[nid] * 0.65f) / (effShearLimit * 1.35f);
+                // Grounded/column anchor holding heavy cantilevered wings experiences overturning anchor shear
+                float shearScale = _shearBuf[nid] > n.Mass * 2.5f ? 0.85f : 0.65f;
+                float anchorShearRatio = (_shearBuf[nid] * shearScale) / (effShearLimit * 1.35f);
                 loadRatio = MathF.Max(loadRatio, anchorShearRatio);
             }
 

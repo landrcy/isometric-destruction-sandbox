@@ -2094,8 +2094,13 @@ public partial class FracturePool : Node3D
             Visible = false,
             ContactMonitor = true,
             MaxContactsReported = 2,
-            LinearDamp = 0.08f,
-            AngularDamp = 0.14f,
+            LinearDamp = 0.10f,
+            AngularDamp = 0.16f,
+            PhysicsMaterialOverride = new PhysicsMaterial
+            {
+                Friction = 0.88f,
+                Bounce = 0.04f
+            },
             CanSleep = true
         };
         body.AddToGroup("voronoi_shard");

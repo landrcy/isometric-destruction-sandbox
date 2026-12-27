@@ -70,6 +70,8 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
     private readonly List<int> _spawnedShardIdsScratch = new(16);
     private readonly List<int> _nearbyIdsScratch = new(16);
 
+    private const int MaxActiveIslands = 44;
+    private readonly List<(Vector3 Pos, float AgeSec)> _recentSupportVoids = new(24);
     private int _nextIslandBodyId = 50_000;
     private bool _stressOverlayEnabled;
     private bool _suppressRewindEvents;
@@ -138,6 +140,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         if (isRewinding)
         {
             _wasRewinding = true;
+            _recentSupportVoids.Clear();
             UpdateShatteredWindowGlassRewind(rewindDelta);
             return;
         }
@@ -146,6 +149,15 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         {
             _wasRewinding = false;
             HandleRewindCommitted();
+        }
+
+        for (int i = _recentSupportVoids.Count - 1; i >= 0; i--)
+        {
+            float nextAge = _recentSupportVoids[i].AgeSec + dt;
+            if (nextAge > 2.5f)
+                _recentSupportVoids.RemoveAt(i);
+            else
+                _recentSupportVoids[i] = (_recentSupportVoids[i].Pos, nextAge);
         }
 
         if (_shatteredGlassNodeIds.Count > 0)
@@ -482,6 +494,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         Core.ApplyBlast(blast, _breakScratch, _detachScratch, _glassShatterScratch);
 
         Vector3 blastPos = StructuralMeshFactory.ToGodot(blast.WorldOrigin);
+        RecordSupportVoid(blastPos);
 
         // Shatter outer-radius window glass panes whose frames survived
         for (int i = 0; i < _glassShatterScratch.Count; i++)
@@ -994,6 +1007,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
 
             bool emitDust = (i % dustStride) == 0;
             float dustBoost = breaks.Count >= 6 ? 1.15f : 0.95f;
+            RecordSupportVoid(StructuralMeshFactory.ToGodot(evt.GridPos.ToWorldCenter(Core.GridSizeMeters)));
             ShatterBreakEvent(evt, charAmt, sootAmt, wetness, glassIntact, emitDust, dustBoost);
         }
 
@@ -1071,6 +1085,35 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         ));
     }
 
+    private void RecordSupportVoid(Vector3 worldPos)
+    {
+        if (_recentSupportVoids.Count >= 32)
+            _recentSupportVoids.RemoveAt(0);
+        _recentSupportVoids.Add((worldPos, 0f));
+    }
+
+    private Vector3? FindNearestSupportVoid(Vector3 islandCom)
+    {
+        Vector3 accum = Vector3.Zero;
+        float weightSum = 0f;
+        const float maxDistSq = 18.0f * 18.0f;
+
+        for (int i = 0; i < _recentSupportVoids.Count; i++)
+        {
+            var entry = _recentSupportVoids[i];
+            if (entry.AgeSec > 2.2f) continue;
+            Vector3 d = entry.Pos - islandCom;
+            float horizDistSq = d.X * d.X + d.Z * d.Z;
+            if (horizDistSq > maxDistSq || horizDistSq < 0.04f) continue;
+
+            float w = 1.0f / (1.0f + horizDistSq * 0.08f + entry.AgeSec * 0.8f);
+            accum += entry.Pos * w;
+            weightSum += w;
+        }
+
+        return weightSum > 0.001f ? accum / weightSum : null;
+    }
+
     private void ProcessDetachEvents(List<IslandDetachEvent> detaches)
     {
         for (int i = 0; i < detaches.Count; i++)
@@ -1080,12 +1123,14 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             if (count == 0) continue;
 
             var initArr = new IslandPieceInit[count];
+            Vector3 comSum = Vector3.Zero;
             for (int k = 0; k < count; k++)
             {
                 int nid = evt.NodeIds[k];
                 var vis = DestroyStaticPieceVisual(nid);
                 var pieceSpec = _catalog.GetPiece(evt.PieceIds[k]);
                 var tmpl = _meshFactory.GetIntactTemplate(pieceSpec);
+                comSum += StructuralMeshFactory.ToGodot(evt.Positions[k].ToWorldCenter(Core.GridSizeMeters));
 
                 initArr[k] = new IslandPieceInit
                 {
@@ -1100,7 +1145,9 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
                 };
             }
 
-            SpawnCompoundIsland(initArr, StructuralMeshFactory.ToGodot(evt.InitialImpulse));
+            Vector3 islandCom = comSum / count;
+            Vector3? supportVoid = FindNearestSupportVoid(islandCom);
+            SpawnCompoundIsland(initArr, StructuralMeshFactory.ToGodot(evt.InitialImpulse), supportVoid);
 
             for (int k = 0; k < count; k++)
             {
@@ -1109,7 +1156,10 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         }
     }
 
-    private void SpawnCompoundIsland(ReadOnlySpan<IslandPieceInit> pieces, Vector3 initialImpulse)
+    private void SpawnCompoundIsland(
+        ReadOnlySpan<IslandPieceInit> pieces,
+        Vector3 initialImpulse,
+        Vector3? supportVoidWorldPos = null)
     {
         if (pieces.Length == 0) return;
 
@@ -1123,17 +1173,64 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             Core.GridSizeMeters,
             _catalog,
             _meshFactory,
-            FracturePool
+            FracturePool,
+            supportVoidWorldPos
         );
+        island.SpawnSplitSubIsland = HandleSpawnSplitSubIsland;
         island.IslandDisposed += OnIslandDisposed;
         _activeIslands.Add(island);
 
         RecordIslandDetachedEvent(islandId, pieces);
     }
 
+    private CompoundIslandBody? HandleSpawnSplitSubIsland(
+        CompoundIslandBody parent,
+        List<SplitPieceTransfer> transfers,
+        Transform3D worldTransform,
+        Vector3 linearVel,
+        Vector3 angularVel)
+    {
+        if (transfers.Count == 0 || _activeIslands.Count >= MaxActiveIslands)
+            return null;
+
+        Vector3 subComSum = Vector3.Zero;
+        float subMass = 0f;
+        for (int i = 0; i < transfers.Count; i++)
+        {
+            subComSum += transfers[i].ParentLocalCenterOffset * transfers[i].MassKg;
+            subMass += transfers[i].MassKg;
+        }
+        Vector3 parentLocalSubCom = subMass > 0.01f ? subComSum / subMass : Vector3.Zero;
+
+        int childId = _nextIslandBodyId++;
+        var child = new CompoundIslandBody();
+        _islandsRoot.AddChild(child);
+        child.InitializeFromSplit(
+            childId,
+            parent.SplitDepth + 1,
+            transfers,
+            worldTransform,
+            parentLocalSubCom,
+            linearVel,
+            angularVel,
+            _catalog,
+            _meshFactory,
+            FracturePool
+        );
+        child.SpawnSplitSubIsland = HandleSpawnSplitSubIsland;
+        child.IslandDisposed += OnIslandDisposed;
+        _activeIslands.Add(child);
+
+        // Record empty-piece IslandDetached event so Time Rewind hides the split child cleanly
+        // while the parent island re-enables its original constituent pieces at the exact same timestamp!
+        RecordIslandDetachedEvent(childId, ReadOnlySpan<IslandPieceInit>.Empty);
+        return child;
+    }
+
     private void OnIslandDisposed(CompoundIslandBody island)
     {
         island.IslandDisposed -= OnIslandDisposed;
+        island.SpawnSplitSubIsland = null;
         _activeIslands.Remove(island);
     }
 

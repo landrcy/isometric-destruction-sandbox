@@ -18,26 +18,59 @@ public readonly struct IslandPieceInit
     public bool GlassIntact { get; init; }
 }
 
+public readonly struct SplitPieceTransfer
+{
+    public GridPos GridPos { get; init; }
+    public int RotY { get; init; }
+    public string PieceId { get; init; }
+    public string MaterialId { get; init; }
+    public Transform3D ParentLocalPieceTransform { get; init; }
+    public Vector3 ParentLocalCenterOffset { get; init; }
+    public float MassKg { get; init; }
+    public float RelativeMass { get; init; }
+    public float Hp { get; init; }
+    public float CharAmount { get; init; }
+    public float SootAmount { get; init; }
+    public float Wetness { get; init; }
+    public bool GlassIntact { get; init; }
+}
+
 /// <summary>
 /// Dynamic compound Jolt RigidBody3D formed when an unanchored cluster detaches from the static
-/// structural stress graph (or when God-Hand rips a solid piece free).
-/// Reads contact impulse &amp; kinetic energy (0.5 * m * v^2) inside _IntegrateForces and shatters
-/// bottom/struck constituent pieces into Voronoi shards on heavy ground or building impacts.
+/// structural stress graph (or splits off an existing collapsing island).
+/// Reads contact impulse &amp; kinetic energy (0.5 * m * v^2) inside _IntegrateForces, shatters
+/// crushed pieces, snaps weak 1-connection joints on heavy slam, and splits disconnected
+/// sub-clusters into independent tilting/tumbling RigidBody3D sub-islands.
 /// </summary>
 public partial class CompoundIslandBody : RigidBody3D
 {
     public const float VoidParkY = -40.0f;
     private const float ContactPieceRadiusSq = 2.65f * 2.65f;
+    private const float HeavyContactPieceRadiusSq = 3.35f * 3.35f;
     private const float ImpactAudioCooldownSec = 0.14f;
+
+    private static readonly GridPos[] NeighborOffsets =
+    [
+        new(1, 0, 0),  // 0: +X
+        new(-1, 0, 0), // 1: -X
+        new(0, 1, 0),  // 2: +Y
+        new(0, -1, 0), // 3: -Y
+        new(0, 0, 1),  // 4: +Z
+        new(0, 0, -1)  // 5: -Z
+    ];
+
+    private static readonly int[] OppositeDir = [1, 0, 3, 2, 5, 4];
 
     private sealed class ConstituentPiece
     {
+        public GridPos GridPos;
+        public byte BrokenBondMask;
         public string PieceId = "wall";
         public string MaterialId = "concrete";
         public string AudioBankId = "concrete";
         public int RotY;
-        public Transform3D LocalPieceTransform; // Piece bottom-center transform relative to island COM
-        public Vector3 LocalCenterOffset;       // Visual center relative to island COM
+        public Transform3D LocalPieceTransform; // Piece bottom-center transform relative to island origin
+        public Vector3 LocalCenterOffset;       // Visual center relative to island origin
         public float MassKg;
         public float RelativeMass;
         public float FractureEnergyThreshold;
@@ -72,6 +105,13 @@ public partial class CompoundIslandBody : RigidBody3D
     public int RewindBodyId { get; private set; }
     public bool IsVoidParked { get; private set; }
     public int RemainingPieceCount => _remainingCount;
+    public int SplitDepth { get; private set; }
+
+    /// <summary>
+    /// Callback wired by StructuralEngine to spawn a newly separated connected component as an
+    /// independent rewind-tracked CompoundIslandBody (returns null if island budget is full).
+    /// </summary>
+    public Func<CompoundIslandBody, List<SplitPieceTransfer>, Transform3D, Vector3, Vector3, CompoundIslandBody?>? SpawnSplitSubIsland;
 
     private SandboxDataCatalog _catalog = null!;
     private StructuralMeshFactory _meshFactory = null!;
@@ -83,6 +123,9 @@ public partial class CompoundIslandBody : RigidBody3D
     private int _remainingCount;
     private Vector3 _prevLinearVelocity;
     private Vector3 _prevAngularVelocity;
+    private Vector3 _lastImpactWorldPos;
+    private float _lastImpactSpeed;
+    private bool _pendingSplitCheck;
     private float _audioCooldown;
     private float _spawnGraceSec = 0.08f;
     private float _prevRewindBufferedSec;
@@ -102,29 +145,24 @@ public partial class CompoundIslandBody : RigidBody3D
         float gridSizeMeters,
         SandboxDataCatalog catalog,
         StructuralMeshFactory meshFactory,
-        FracturePool fracturePool)
+        FracturePool fracturePool,
+        Vector3? supportVoidWorldPos = null)
     {
         RewindBodyId = rewindBodyId;
+        SplitDepth = 0;
         _catalog = catalog;
         _meshFactory = meshFactory;
         _fracturePool = fracturePool;
 
-        Name = $"CompoundIsland_{rewindBodyId}";
-        CollisionLayer = StructuralLayers.CompoundIsland;
-        CollisionMask = StructuralLayers.IslandMask;
-        ContactMonitor = true;
-        MaxContactsReported = 12;
-        LinearDamp = 0.05f;
-        AngularDamp = 0.08f;
-        CanSleep = true;
-        AddToGroup("compound_island");
-        SetMeta("is_compound_island", true);
+        SetupCommonBodyProperties();
 
-        // Pass 1: Compute true mass-weighted center of mass so multi-story chunks tip & topple realistically
+        // Pass 1: Compute true mass-weighted center of mass & spatial bounds for realistic overturning torque
         Vector3 weightedSum = Vector3.Zero;
         float totalMassKg = 0f;
         var pieceMasses = new float[pieces.Length];
         var pieceCenters = new Vector3[pieces.Length];
+        Vector3 minB = new(float.MaxValue, float.MaxValue, float.MaxValue);
+        Vector3 maxB = new(float.MinValue, float.MinValue, float.MinValue);
 
         for (int i = 0; i < pieces.Length; i++)
         {
@@ -132,7 +170,7 @@ public partial class CompoundIslandBody : RigidBody3D
             var spec = catalog.GetPiece(p.PieceId);
             var mat = catalog.GetMaterial(p.MaterialId);
             float relMass = Mathf.Max(0.15f, mat.MassMultiplier * spec.MassScale);
-            float massKg = Mathf.Max(12f, relMass * 120f);
+            float massKg = Mathf.Max(14f, relMass * 135f);
             float halfH = (spec.SizeMeters.Length > 1 ? spec.SizeMeters[1] : gridSizeMeters) * 0.5f;
 
             Vector3 basePos = StructuralMeshFactory.ToGodot(p.GridPos.ToWorldBase(gridSizeMeters));
@@ -142,6 +180,8 @@ public partial class CompoundIslandBody : RigidBody3D
             pieceCenters[i] = center;
             weightedSum += center * massKg;
             totalMassKg += massKg;
+            minB = minB.Min(center);
+            maxB = maxB.Max(center);
         }
 
         Vector3 centerOfMass = totalMassKg > 0.01f ? weightedSum / totalMassKg : Vector3.Zero;
@@ -155,99 +195,291 @@ public partial class CompoundIslandBody : RigidBody3D
             var p = pieces[i];
             var spec = catalog.GetPiece(p.PieceId);
             var mat = catalog.GetMaterial(p.MaterialId);
-            var tmpl = meshFactory.GetIntactTemplate(spec);
-
             Vector3 baseWorld = StructuralMeshFactory.ToGodot(p.GridPos.ToWorldBase(gridSizeMeters));
             Basis rotBasis = Basis.FromEuler(new Vector3(0f, StructuralMeshFactory.RotYToRadians(p.RotY), 0f));
             Transform3D localPieceXform = new(rotBasis, baseWorld - centerOfMass);
 
-            var meshInst = new MeshInstance3D
-            {
-                Name = $"PieceMesh_{i}",
-                Mesh = tmpl.MainMesh,
-                Transform = localPieceXform * tmpl.MainTransform,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.On
-            };
-            StructuralMeshFactory.ApplySurfaceMaterials(meshInst, tmpl.MainSurfaceRoles, mat, isGlassPane: false);
-            AddChild(meshInst);
-            StructuralMeshFactory.ApplyInstanceThermalStress(meshInst, p.CharAmount, p.SootAmount, p.Wetness, 0f, localTriplanar: true);
-
-            bool pieceHasGlass = (spec.HasGlassPane || tmpl.GlassPaneMesh != null) && tmpl.GlassPaneMesh != null;
-            MeshInstance3D? glassInst = null;
-            if (pieceHasGlass && p.GlassIntact)
-            {
-                glassInst = new MeshInstance3D
-                {
-                    Name = $"GlassPane_{i}",
-                    Mesh = tmpl.GlassPaneMesh,
-                    Transform = localPieceXform * tmpl.GlassTransform,
-                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
-                };
-                StructuralMeshFactory.ApplySurfaceMaterials(glassInst, null, mat, isGlassPane: true);
-                AddChild(glassInst);
-                StructuralMeshFactory.ApplyInstanceThermalStress(glassInst, 0f, p.SootAmount * 0.5f, p.Wetness, 0f, localTriplanar: true);
-            }
-
-            var shapeNode = new CollisionShape3D
-            {
-                Name = $"PieceShape_{i}",
-                Shape = tmpl.CollisionShape,
-                Transform = localPieceXform * tmpl.ShapeTransform
-            };
-            AddChild(shapeNode);
-
             float relMass = Mathf.Max(0.15f, mat.MassMultiplier * spec.MassScale);
             float charWeakening = Mathf.Clamp(1.0f - 0.55f * p.CharAmount, 0.25f, 1.0f);
+            float hp = Mathf.Max(10f, mat.BaseHp * charWeakening);
 
-            _pieces.Add(new ConstituentPiece
-            {
-                PieceId = spec.Id,
-                MaterialId = mat.Id,
-                AudioBankId = mat.AudioBankId,
-                RotY = p.RotY,
-                LocalPieceTransform = localPieceXform,
-                LocalCenterOffset = pieceCenters[i] - centerOfMass,
-                MassKg = pieceMasses[i],
-                RelativeMass = relMass,
-                FractureEnergyThreshold = Mathf.Max(4f, mat.FractureEnergyThreshold * charWeakening),
-                Hp = Mathf.Max(10f, mat.BaseHp * charWeakening),
-                CharAmount = p.CharAmount,
-                SootAmount = p.SootAmount,
-                Wetness = p.Wetness,
-                HasGlassPane = pieceHasGlass,
-                GlassIntact = pieceHasGlass && p.GlassIntact,
-                MainSurfaceRoles = tmpl.MainSurfaceRoles,
-                MainMesh = meshInst,
-                GlassMesh = glassInst,
-                ShapeNode = shapeNode
-            });
+            AddConstituentPiece(
+                i,
+                p.GridPos,
+                p.RotY,
+                spec,
+                mat,
+                localPieceXform,
+                pieceCenters[i] - centerOfMass,
+                pieceMasses[i],
+                relMass,
+                hp,
+                p.CharAmount,
+                p.SootAmount,
+                p.Wetness,
+                p.GlassIntact
+            );
         }
 
         _remainingCount = _pieces.Count;
+        ApplyDominantMaterialPhysics();
 
-        // Apply initial detachment velocity & gentle tipping angular kick so towers lean dramatically
+        // Apply physically-calibrated detachment velocity & eccentric overturning torque toward the failed-support void
+        Vector3 initLin = Vector3.Zero;
+        Vector3 initAng = Vector3.Zero;
+
         if (initialImpulse.LengthSquared() > 0.001f)
         {
-            Vector3 clampedVel = initialImpulse.Length() > 28f
+            initLin = initialImpulse.Length() > 28f
                 ? initialImpulse.Normalized() * 28f
                 : initialImpulse;
-            LinearVelocity = clampedVel;
-            Vector3 tipAxis = Vector3.Up.Cross(clampedVel);
+            Vector3 tipAxis = Vector3.Up.Cross(initLin);
             if (tipAxis.LengthSquared() > 0.01f)
             {
-                AngularVelocity = tipAxis.Normalized() * Mathf.Clamp(clampedVel.Length() * 0.14f, 0.2f, 2.2f);
+                initAng = tipAxis.Normalized() * Mathf.Clamp(initLin.Length() * 0.14f, 0.25f, 2.2f);
             }
         }
-        else if (_pieces.Count >= 2)
+
+        if (supportVoidWorldPos.HasValue && _pieces.Count >= 2)
         {
-            // Subtle organic lean on pure gravity detachment
-            AngularVelocity = new Vector3(0.18f, 0f, -0.14f);
+            Vector3 toVoid = new(supportVoidWorldPos.Value.X - centerOfMass.X, 0f, supportVoidWorldPos.Value.Z - centerOfMass.Z);
+            float horizDist = toVoid.Length();
+            if (horizDist > 0.25f)
+            {
+                Vector3 tipDir = toVoid / horizDist;
+                // Right-hand rule: Vector3.Up.Cross(tipDir) tilts the TOP of the building directly toward tipDir!
+                Vector3 tipAxis = Vector3.Up.Cross(tipDir).Normalized();
+                float hSpan = Mathf.Max(1.0f, maxB.Y - minB.Y);
+                float wSpan = Mathf.Max(2.0f, Mathf.Max(maxB.X - minB.X, maxB.Z - minB.Z));
+                float eccentricity = Mathf.Clamp(horizDist / wSpan, 0.20f, 1.4f);
+                float tipSpeed = Mathf.Clamp(0.48f + eccentricity * 0.62f + (hSpan / 18.0f) * 0.35f, 0.50f, 1.55f);
+
+                initAng += tipAxis * tipSpeed;
+                initLin += tipDir * Mathf.Clamp(0.45f + eccentricity * 0.75f, 0.45f, 1.45f);
+            }
+        }
+        else if (initAng.LengthSquared() < 0.01f && _pieces.Count >= 2)
+        {
+            initAng = new Vector3(0.32f, 0f, -0.24f);
         }
 
+        LinearVelocity = initLin;
+        AngularVelocity = initAng;
         _prevLinearVelocity = LinearVelocity;
         _prevAngularVelocity = AngularVelocity;
 
         SandboxServices.Instance?.TimeRewind?.RegisterTrackedBody(RewindBodyId, this, "island");
+    }
+
+    /// <summary>
+    /// Initializes a newly split-off connected sub-cluster directly from a parent island's
+    /// live world transform and velocity so disconnected parts immediately tilt &amp; fall independently.
+    /// </summary>
+    public void InitializeFromSplit(
+        int rewindBodyId,
+        int splitDepth,
+        List<SplitPieceTransfer> pieces,
+        Transform3D worldTransform,
+        Vector3 parentLocalSubCom,
+        Vector3 initialLinearVel,
+        Vector3 initialAngularVel,
+        SandboxDataCatalog catalog,
+        StructuralMeshFactory meshFactory,
+        FracturePool fracturePool)
+    {
+        RewindBodyId = rewindBodyId;
+        SplitDepth = splitDepth;
+        _catalog = catalog;
+        _meshFactory = meshFactory;
+        _fracturePool = fracturePool;
+
+        SetupCommonBodyProperties();
+        _spawnGraceSec = 0.06f;
+
+        GlobalTransform = worldTransform;
+        ResetPhysicsInterpolation();
+
+        float totalMassKg = 0f;
+        for (int i = 0; i < pieces.Count; i++)
+        {
+            var p = pieces[i];
+            var spec = catalog.GetPiece(p.PieceId);
+            var mat = catalog.GetMaterial(p.MaterialId);
+            Transform3D localPieceXform = new(
+                p.ParentLocalPieceTransform.Basis,
+                p.ParentLocalPieceTransform.Origin - parentLocalSubCom
+            );
+            Vector3 localCenter = p.ParentLocalCenterOffset - parentLocalSubCom;
+
+            AddConstituentPiece(
+                i,
+                p.GridPos,
+                p.RotY,
+                spec,
+                mat,
+                localPieceXform,
+                localCenter,
+                p.MassKg,
+                p.RelativeMass,
+                p.Hp,
+                p.CharAmount,
+                p.SootAmount,
+                p.Wetness,
+                p.GlassIntact
+            );
+            totalMassKg += p.MassKg;
+        }
+
+        Mass = Mathf.Max(12f, totalMassKg);
+        _remainingCount = _pieces.Count;
+        ApplyDominantMaterialPhysics();
+
+        LinearVelocity = initialLinearVel;
+        AngularVelocity = initialAngularVel;
+        _prevLinearVelocity = LinearVelocity;
+        _prevAngularVelocity = AngularVelocity;
+
+        SandboxServices.Instance?.TimeRewind?.RegisterTrackedBody(RewindBodyId, this, "island");
+    }
+
+    private void SetupCommonBodyProperties()
+    {
+        Name = $"CompoundIsland_{RewindBodyId}";
+        CollisionLayer = StructuralLayers.CompoundIsland;
+        CollisionMask = StructuralLayers.IslandMask;
+        ContactMonitor = true;
+        MaxContactsReported = 14;
+        CanSleep = true;
+        AddToGroup("compound_island");
+        SetMeta("is_compound_island", true);
+    }
+
+    private void ApplyDominantMaterialPhysics()
+    {
+        float masonryMass = 0f;
+        float steelMass = 0f;
+        float woodMass = 0f;
+
+        for (int i = 0; i < _pieces.Count; i++)
+        {
+            var p = _pieces[i];
+            if (p.Shattered) continue;
+            if (p.MaterialId is "concrete" or "brick") masonryMass += p.MassKg;
+            else if (p.MaterialId == "steel") steelMass += p.MassKg;
+            else woodMass += p.MassKg;
+        }
+
+        float friction;
+        float bounce;
+        if (masonryMass >= steelMass && masonryMass >= woodMass)
+        {
+            // Heavy dead-weight concrete/brick masonry: high friction, near-zero bounce, solid settle
+            friction = 0.90f;
+            bounce = 0.02f;
+            LinearDamp = 0.09f;
+            AngularDamp = 0.14f;
+        }
+        else if (steelMass >= woodMass)
+        {
+            friction = 0.68f;
+            bounce = 0.05f;
+            LinearDamp = 0.07f;
+            AngularDamp = 0.11f;
+        }
+        else
+        {
+            friction = 0.72f;
+            bounce = 0.08f;
+            LinearDamp = 0.05f;
+            AngularDamp = 0.09f;
+        }
+
+        PhysicsMaterialOverride = new PhysicsMaterial
+        {
+            Friction = friction,
+            Bounce = bounce
+        };
+    }
+
+    private void AddConstituentPiece(
+        int idx,
+        GridPos gridPos,
+        int rotY,
+        PieceSpec spec,
+        MaterialSpec mat,
+        Transform3D localPieceXform,
+        Vector3 localCenterOffset,
+        float massKg,
+        float relMass,
+        float hp,
+        float charAmount,
+        float sootAmount,
+        float wetness,
+        bool glassIntact)
+    {
+        var tmpl = _meshFactory.GetIntactTemplate(spec);
+
+        var meshInst = new MeshInstance3D
+        {
+            Name = $"PieceMesh_{idx}",
+            Mesh = tmpl.MainMesh,
+            Transform = localPieceXform * tmpl.MainTransform,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.On
+        };
+        StructuralMeshFactory.ApplySurfaceMaterials(meshInst, tmpl.MainSurfaceRoles, mat, isGlassPane: false);
+        AddChild(meshInst);
+        StructuralMeshFactory.ApplyInstanceThermalStress(meshInst, charAmount, sootAmount, wetness, 0f, localTriplanar: true);
+
+        bool pieceHasGlass = (spec.HasGlassPane || tmpl.GlassPaneMesh != null) && tmpl.GlassPaneMesh != null;
+        MeshInstance3D? glassInst = null;
+        if (pieceHasGlass && glassIntact)
+        {
+            glassInst = new MeshInstance3D
+            {
+                Name = $"GlassPane_{idx}",
+                Mesh = tmpl.GlassPaneMesh,
+                Transform = localPieceXform * tmpl.GlassTransform,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            };
+            StructuralMeshFactory.ApplySurfaceMaterials(glassInst, null, mat, isGlassPane: true);
+            AddChild(glassInst);
+            StructuralMeshFactory.ApplyInstanceThermalStress(glassInst, 0f, sootAmount * 0.5f, wetness, 0f, localTriplanar: true);
+        }
+
+        var shapeNode = new CollisionShape3D
+        {
+            Name = $"PieceShape_{idx}",
+            Shape = tmpl.CollisionShape,
+            Transform = localPieceXform * tmpl.ShapeTransform
+        };
+        AddChild(shapeNode);
+
+        float charWeakening = Mathf.Clamp(1.0f - 0.55f * charAmount, 0.25f, 1.0f);
+
+        _pieces.Add(new ConstituentPiece
+        {
+            GridPos = gridPos,
+            BrokenBondMask = 0,
+            PieceId = spec.Id,
+            MaterialId = mat.Id,
+            AudioBankId = mat.AudioBankId,
+            RotY = rotY,
+            LocalPieceTransform = localPieceXform,
+            LocalCenterOffset = localCenterOffset,
+            MassKg = massKg,
+            RelativeMass = relMass,
+            FractureEnergyThreshold = Mathf.Max(4f, mat.FractureEnergyThreshold * charWeakening),
+            Hp = hp,
+            CharAmount = charAmount,
+            SootAmount = sootAmount,
+            Wetness = wetness,
+            HasGlassPane = pieceHasGlass,
+            GlassIntact = pieceHasGlass && glassIntact,
+            MainSurfaceRoles = tmpl.MainSurfaceRoles,
+            MainMesh = meshInst,
+            GlassMesh = glassInst,
+            ShapeNode = shapeNode
+        });
     }
 
     public override void _IntegrateForces(PhysicsDirectBodyState3D state)
@@ -259,8 +491,11 @@ public partial class CompoundIslandBody : RigidBody3D
         if (contactCount > 0 && _spawnGraceSec <= 0f)
         {
             Transform3D bodyXform = state.Transform;
-            float islandWeightScale = Mathf.Clamp(1.0f + (_remainingCount - 1) * 0.08f, 1.0f, 1.85f);
+            // Multi-story dead weight crushes struck lower concrete/brick floors realistically instead of bouncing like toy wood
+            float islandWeightScale = Mathf.Clamp(1.0f + Mathf.Sqrt(Mathf.Max(0f, _remainingCount - 1)) * 0.55f, 1.0f, 3.8f);
+            float crushRadiusSq = _remainingCount >= 8 ? HeavyContactPieceRadiusSq : ContactPieceRadiusSq;
             float maxEnergyThisTick = 0f;
+            float maxSpeedThisTick = 0f;
             Vector3 maxEnergyPos = bodyXform.Origin;
             string loudestBank = "concrete";
             bool anyShattered = false;
@@ -279,7 +514,13 @@ public partial class CompoundIslandBody : RigidBody3D
                 float impulseSpeed = contactImpulse.Length() / Mathf.Max(1f, Mass);
                 float impactSpeed = Mathf.Max(approachSpeed, impulseSpeed * 1.15f);
 
-                if (impactSpeed < 2.2f) continue;
+                if (impactSpeed < 2.0f) continue;
+
+                if (impactSpeed > maxSpeedThisTick)
+                {
+                    maxSpeedThisTick = impactSpeed;
+                    maxEnergyPos = contactWorld;
+                }
 
                 // Evaluate struck constituent pieces closest to this contact point
                 int closestIdx = -1;
@@ -299,10 +540,12 @@ public partial class CompoundIslandBody : RigidBody3D
                         closestIdx = pIdx;
                     }
 
-                    if (distSq <= ContactPieceRadiusSq)
+                    if (distSq <= crushRadiusSq)
                     {
-                        // Kinetic impact energy: 0.5 * m * v^2 calibrated against MaterialSpec.FractureEnergyThreshold
-                        float kineticEnergy = 0.5f * piece.RelativeMass * impactSpeed * impactSpeed * islandWeightScale;
+                        float matCrushFactor = piece.MaterialId is "concrete" or "brick"
+                            ? 1.32f
+                            : (piece.MaterialId == "wood" ? 1.12f : 0.85f);
+                        float kineticEnergy = 0.5f * piece.RelativeMass * impactSpeed * impactSpeed * islandWeightScale * matCrushFactor;
                         if (kineticEnergy > maxEnergyThisTick)
                         {
                             maxEnergyThisTick = kineticEnergy;
@@ -312,7 +555,7 @@ public partial class CompoundIslandBody : RigidBody3D
 
                         if (kineticEnergy >= piece.FractureEnergyThreshold)
                         {
-                            Vector3 scatter = contactNormal * Mathf.Clamp(impactSpeed * 0.25f, 0.8f, 5.0f);
+                            Vector3 scatter = contactNormal * Mathf.Clamp(impactSpeed * 0.22f, 0.6f, 4.2f);
                             _queuedIndices.Add(pIdx);
                             _pendingShatters.Add(new PendingShatter(pIdx, scatter));
                             anyShattered = true;
@@ -324,7 +567,10 @@ public partial class CompoundIslandBody : RigidBody3D
                 if (!anyShattered && closestIdx >= 0 && !_queuedIndices.Contains(closestIdx))
                 {
                     var piece = _pieces[closestIdx];
-                    float kineticEnergy = 0.5f * piece.RelativeMass * impactSpeed * impactSpeed * islandWeightScale;
+                    float matCrushFactor = piece.MaterialId is "concrete" or "brick"
+                        ? 1.32f
+                        : (piece.MaterialId == "wood" ? 1.12f : 0.85f);
+                    float kineticEnergy = 0.5f * piece.RelativeMass * impactSpeed * impactSpeed * islandWeightScale * matCrushFactor;
                     if (kineticEnergy > maxEnergyThisTick)
                     {
                         maxEnergyThisTick = kineticEnergy;
@@ -333,11 +579,21 @@ public partial class CompoundIslandBody : RigidBody3D
                     }
                     if (kineticEnergy >= piece.FractureEnergyThreshold)
                     {
-                        Vector3 scatter = contactNormal * Mathf.Clamp(impactSpeed * 0.25f, 0.8f, 5.0f);
+                        Vector3 scatter = contactNormal * Mathf.Clamp(impactSpeed * 0.22f, 0.6f, 4.2f);
                         _queuedIndices.Add(closestIdx);
                         _pendingShatters.Add(new PendingShatter(closestIdx, scatter));
                         anyShattered = true;
                     }
+                }
+            }
+
+            if (maxSpeedThisTick >= 2.6f)
+            {
+                _lastImpactSpeed = Mathf.Max(_lastImpactSpeed, maxSpeedThisTick);
+                _lastImpactWorldPos = maxEnergyPos;
+                if (_remainingCount >= 2 && (anyShattered || maxSpeedThisTick >= 3.4f))
+                {
+                    _pendingSplitCheck = true;
                 }
             }
 
@@ -383,11 +639,15 @@ public partial class CompoundIslandBody : RigidBody3D
         {
             _pendingShatters.Clear();
             _queuedIndices.Clear();
+            _pendingSplitCheck = false;
+            _lastImpactSpeed = 0f;
 
-            // Reassemble constituent pieces whose shatter timestamp is crossed backwards during rewind!
+            bool restoredAny = false;
+            // Reassemble constituent pieces whose shatter or split timestamp is crossed backwards during rewind!
             for (int i = 0; i < _pieces.Count; i++)
             {
                 var piece = _pieces[i];
+                piece.BrokenBondMask = 0;
                 if (!piece.Shattered) continue;
 
                 piece.AgeSinceShatterSec -= rewindDelta;
@@ -396,6 +656,7 @@ public partial class CompoundIslandBody : RigidBody3D
                     piece.Shattered = false;
                     piece.AgeSinceShatterSec = 0f;
                     _remainingCount++;
+                    restoredAny = true;
 
                     if (GodotObject.IsInstanceValid(piece.MainMesh)) piece.MainMesh.Visible = true;
                     if (piece.HadGlassBeforeShatter)
@@ -409,6 +670,11 @@ public partial class CompoundIslandBody : RigidBody3D
                 }
             }
 
+            if (restoredAny)
+            {
+                RecomputeDynamicCenterOfMass();
+            }
+
             if (_parkedEmptyForRewind && _remainingCount > 0)
             {
                 _parkedEmptyForRewind = false;
@@ -417,7 +683,7 @@ public partial class CompoundIslandBody : RigidBody3D
             return;
         }
 
-        // Advance shatter ages during live play so rewind knows exact elapsed time since each shatter
+        // Advance shatter/split ages during live play so rewind knows exact elapsed time since each event
         for (int i = 0; i < _pieces.Count; i++)
         {
             if (_pieces[i].Shattered) _pieces[i].AgeSinceShatterSec += dt;
@@ -433,11 +699,20 @@ public partial class CompoundIslandBody : RigidBody3D
             return;
         }
 
-        // Flush deferred piece shatters outside _IntegrateForces (100% Jolt-safe shape mutation!)
+        // Flush deferred piece shatters & connected-component splits outside _IntegrateForces (100% Jolt-safe!)
         if (_pendingShatters.Count > 0)
         {
             ProcessPendingShatters();
             if (_disposed) return;
+        }
+        else if (_pendingSplitCheck)
+        {
+            _pendingSplitCheck = false;
+            if (_remainingCount >= 2)
+            {
+                SnapWeakImpactBondsAndSplit(shatteredNow: 0);
+            }
+            _lastImpactSpeed = 0f;
         }
 
         if (_edgeDigitizeCooldown > 0f) _edgeDigitizeCooldown -= dt;
@@ -492,11 +767,14 @@ public partial class CompoundIslandBody : RigidBody3D
         _prevLinearVelocity = LinearVelocity;
         _prevAngularVelocity = AngularVelocity;
         _spawnGraceSec = 0.10f;
+        _pendingSplitCheck = false;
+        _lastImpactSpeed = 0f;
 
         if (!_parkedEmptyForRewind && _remainingCount > 0 && Visible && !IsVoidParked)
         {
             CollisionLayer = StructuralLayers.CompoundIsland;
             CollisionMask = StructuralLayers.IslandMask;
+            RecomputeDynamicCenterOfMass();
         }
     }
 
@@ -582,26 +860,324 @@ public partial class CompoundIslandBody : RigidBody3D
 
         _pendingShatters.Clear();
         _queuedIndices.Clear();
+        _pendingSplitCheck = false;
 
         if (_remainingCount <= 0)
         {
-            if (SandboxServices.Instance?.TimeRewind != null)
+            ParkEmptyOrDispose();
+            return;
+        }
+
+        // Immediately split any newly disconnected sub-clusters & snap weak 1-connection joints on impact!
+        if (shatteredNow > 0)
+        {
+            SnapWeakImpactBondsAndSplit(shatteredNow);
+        }
+        _lastImpactSpeed = 0f;
+    }
+
+    /// <summary>
+    /// Snaps weak 1-connection limb/neck bonds under heavy impact shock, then runs an exact
+    /// 6-neighbor BFS over remaining pieces so separated parts NEVER stay rigidly welded across empty air.
+    /// Each separated sub-cluster spawns as its own tilting/falling CompoundIslandBody (or shatters if over budget).
+    /// </summary>
+    private void SnapWeakImpactBondsAndSplit(int shatteredNow)
+    {
+        if (_remainingCount <= 1)
+        {
+            RecomputeDynamicCenterOfMass();
+            return;
+        }
+
+        var posToIdx = new Dictionary<GridPos, int>(_remainingCount);
+        for (int i = 0; i < _pieces.Count; i++)
+        {
+            if (!_pieces[i].Shattered)
+                posToIdx[_pieces[i].GridPos] = i;
+        }
+
+        Transform3D bodyXform = GlobalTransform;
+
+        // 1. On hard impact or multi-piece crush, snap weak 1-connection appendages & thin high-shear necks
+        // so sticking-out columns, corner walls, and overhanging floor slabs detach & tilt naturally!
+        bool heavyImpact = _lastImpactSpeed >= 3.4f || shatteredNow >= 2;
+        if (heavyImpact && SplitDepth < 3)
+        {
+            var deg = new int[_pieces.Count];
+            foreach (var kv in posToIdx)
             {
-                // Keep hidden & frozen for the 15s rewind grace window before final cleanup
-                _parkedEmptyForRewind = true;
-                _emptyAgeSec = 0f;
-                CollisionLayer = 0;
-                CollisionMask = 0;
-                FreezeMode = FreezeModeEnum.Kinematic;
-                Freeze = true;
-                LinearVelocity = Vector3.Zero;
-                AngularVelocity = Vector3.Zero;
-                Visible = false;
+                int idx = kv.Value;
+                var p = _pieces[idx];
+                int d = 0;
+                for (int dir = 0; dir < 6; dir++)
+                {
+                    if ((p.BrokenBondMask & (1 << dir)) != 0) continue;
+                    GridPos nbPos = new(
+                        p.GridPos.X + NeighborOffsets[dir].X,
+                        p.GridPos.Y + NeighborOffsets[dir].Y,
+                        p.GridPos.Z + NeighborOffsets[dir].Z);
+                    if (posToIdx.ContainsKey(nbPos)) d++;
+                }
+                deg[idx] = d;
             }
-            else
+
+            float snapRadiusSq = _lastImpactSpeed >= 5.2f ? (7.5f * 7.5f) : (5.2f * 5.2f);
+            foreach (var kv in posToIdx)
             {
-                DisposeIsland();
+                int idx = kv.Value;
+                var p = _pieces[idx];
+                Vector3 pWorld = bodyXform * p.LocalCenterOffset;
+                float distToImpactSq = _lastImpactSpeed > 0.1f
+                    ? pWorld.DistanceSquaredTo(_lastImpactWorldPos)
+                    : 0f;
+
+                // Single-connection appendages (deg == 1) snap free on hard ground slam so they tilt & fall independently
+                if (deg[idx] == 1 && (distToImpactSq <= snapRadiusSq || _lastImpactSpeed >= 5.5f || shatteredNow >= 3))
+                {
+                    for (int dir = 0; dir < 6; dir++)
+                    {
+                        if ((p.BrokenBondMask & (1 << dir)) != 0) continue;
+                        GridPos nbPos = new(
+                            p.GridPos.X + NeighborOffsets[dir].X,
+                            p.GridPos.Y + NeighborOffsets[dir].Y,
+                            p.GridPos.Z + NeighborOffsets[dir].Z);
+                        if (posToIdx.TryGetValue(nbPos, out int nbIdx))
+                        {
+                            // Keep intact only if both pieces are strong steel on a gentle impact
+                            bool toughSteel = p.MaterialId == "steel" && _pieces[nbIdx].MaterialId == "steel" && _lastImpactSpeed < 6.5f;
+                            if (!toughSteel)
+                            {
+                                p.BrokenBondMask |= (byte)(1 << dir);
+                                _pieces[nbIdx].BrokenBondMask |= (byte)(1 << OppositeDir[dir]);
+                            }
+                            break;
+                        }
+                    }
+                }
+                // On massive multi-story slams, also crack brittle horizontal concrete/brick seams near impact
+                else if (_remainingCount >= 10 && _lastImpactSpeed >= 5.6f && distToImpactSq <= 4.2f * 4.2f
+                         && p.MaterialId is "concrete" or "brick" && deg[idx] <= 2)
+                {
+                    for (int dir = 0; dir < 6; dir++)
+                    {
+                        if (dir == 2 || dir == 3) continue; // keep vertical column stack initially, crack horizontal shear seam
+                        if ((p.BrokenBondMask & (1 << dir)) != 0) continue;
+                        GridPos nbPos = new(
+                            p.GridPos.X + NeighborOffsets[dir].X,
+                            p.GridPos.Y + NeighborOffsets[dir].Y,
+                            p.GridPos.Z + NeighborOffsets[dir].Z);
+                        if (posToIdx.TryGetValue(nbPos, out int nbIdx))
+                        {
+                            p.BrokenBondMask |= (byte)(1 << dir);
+                            _pieces[nbIdx].BrokenBondMask |= (byte)(1 << OppositeDir[dir]);
+                        }
+                    }
+                }
             }
+        }
+
+        // 2. Flood-fill remaining pieces into true connected components via intact bonds
+        var visited = new bool[_pieces.Count];
+        var components = new List<List<int>>(4);
+        var queue = new Queue<int>(16);
+
+        foreach (var kv in posToIdx)
+        {
+            int start = kv.Value;
+            if (visited[start]) continue;
+
+            var comp = new List<int>(8);
+            visited[start] = true;
+            queue.Enqueue(start);
+
+            while (queue.Count > 0)
+            {
+                int u = queue.Dequeue();
+                comp.Add(u);
+                var pu = _pieces[u];
+                for (int dir = 0; dir < 6; dir++)
+                {
+                    if ((pu.BrokenBondMask & (1 << dir)) != 0) continue;
+                    GridPos nbPos = new(
+                        pu.GridPos.X + NeighborOffsets[dir].X,
+                        pu.GridPos.Y + NeighborOffsets[dir].Y,
+                        pu.GridPos.Z + NeighborOffsets[dir].Z);
+                    if (posToIdx.TryGetValue(nbPos, out int v) && !visited[v])
+                    {
+                        if ((_pieces[v].BrokenBondMask & (1 << OppositeDir[dir])) != 0) continue;
+                        visited[v] = true;
+                        queue.Enqueue(v);
+                    }
+                }
+            }
+
+            components.Add(comp);
+        }
+
+        if (components.Count <= 1)
+        {
+            RecomputeDynamicCenterOfMass();
+            return;
+        }
+
+        // Keep the largest component in this parent island; split every smaller separated cluster into its own RigidBody3D!
+        int keepIdx = 0;
+        for (int c = 1; c < components.Count; c++)
+        {
+            if (components[c].Count > components[keepIdx].Count)
+                keepIdx = c;
+        }
+
+        // Compute parent's kept-component local COM so separated chunks get a realistic outward tipping kick
+        Vector3 keptComSum = Vector3.Zero;
+        float keptMass = 0f;
+        var keptComp = components[keepIdx];
+        for (int k = 0; k < keptComp.Count; k++)
+        {
+            var pk = _pieces[keptComp[k]];
+            keptComSum += pk.LocalCenterOffset * pk.MassKg;
+            keptMass += pk.MassKg;
+        }
+        Vector3 keptLocalCom = keptMass > 0.01f ? keptComSum / keptMass : Vector3.Zero;
+        Vector3 keptWorldCom = bodyXform * keptLocalCom;
+
+        Vector3 curLinVel = LinearVelocity.LengthSquared() > 0.01f ? LinearVelocity : _prevLinearVelocity;
+        Vector3 curAngVel = AngularVelocity.LengthSquared() > 0.01f ? AngularVelocity : _prevAngularVelocity;
+
+        for (int c = 0; c < components.Count; c++)
+        {
+            if (c == keepIdx) continue;
+            var comp = components[c];
+            if (comp.Count == 0) continue;
+
+            // Compute exact sub-island COM in parent-local & world space
+            Vector3 subComSum = Vector3.Zero;
+            float subMass = 0f;
+            var transfers = new List<SplitPieceTransfer>(comp.Count);
+
+            for (int k = 0; k < comp.Count; k++)
+            {
+                int pIdx = comp[k];
+                var piece = _pieces[pIdx];
+                subComSum += piece.LocalCenterOffset * piece.MassKg;
+                subMass += piece.MassKg;
+
+                transfers.Add(new SplitPieceTransfer
+                {
+                    GridPos = piece.GridPos,
+                    RotY = piece.RotY,
+                    PieceId = piece.PieceId,
+                    MaterialId = piece.MaterialId,
+                    ParentLocalPieceTransform = piece.LocalPieceTransform,
+                    ParentLocalCenterOffset = piece.LocalCenterOffset,
+                    MassKg = piece.MassKg,
+                    RelativeMass = piece.RelativeMass,
+                    Hp = piece.Hp,
+                    CharAmount = piece.CharAmount,
+                    SootAmount = piece.SootAmount,
+                    Wetness = piece.Wetness,
+                    GlassIntact = piece.GlassIntact
+                });
+
+                // Mark transferred pieces hidden & disabled on parent (exact rewind parity!)
+                piece.Shattered = true;
+                piece.AgeSinceShatterSec = 0f;
+                piece.HadGlassBeforeShatter = piece.HasGlassPane && piece.GlassIntact;
+                _remainingCount--;
+
+                if (GodotObject.IsInstanceValid(piece.MainMesh)) piece.MainMesh.Visible = false;
+                if (piece.GlassMesh != null && GodotObject.IsInstanceValid(piece.GlassMesh)) piece.GlassMesh.Visible = false;
+                if (GodotObject.IsInstanceValid(piece.ShapeNode)) piece.ShapeNode.Disabled = true;
+                Mass = Mathf.Max(8f, Mass - piece.MassKg);
+            }
+
+            Vector3 subLocalCom = subMass > 0.01f ? subComSum / subMass : Vector3.Zero;
+            Vector3 subWorldCom = bodyXform * subLocalCom;
+            Vector3 leverWorld = bodyXform.Basis * (subLocalCom - CenterOfMass);
+
+            // Preserve exact rigid-body momentum at the sub-island COM + gentle outward separation & tilt
+            Vector3 away = subWorldCom - keptWorldCom;
+            Vector3 awayHoriz = new(away.X, 0f, away.Z);
+            Vector3 sepDir = awayHoriz.LengthSquared() > 0.04f ? awayHoriz.Normalized() : Vector3.Right;
+
+            Vector3 childLinVel = curLinVel + curAngVel.Cross(leverWorld) + sepDir * 0.85f;
+            Vector3 tiltAxis = Vector3.Up.Cross(sepDir).Normalized();
+            Vector3 childAngVel = curAngVel + tiltAxis * Mathf.Clamp(0.55f + _lastImpactSpeed * 0.08f, 0.55f, 1.35f);
+            Transform3D childWorldXform = new(bodyXform.Basis, subWorldCom);
+
+            var spawned = SpawnSplitSubIsland?.Invoke(this, transfers, childWorldXform, childLinVel, childAngVel);
+            if (spawned == null)
+            {
+                // Budget fallback: shatter the separated pieces cleanly into Voronoi shards instead of leaving them glued!
+                for (int k = 0; k < transfers.Count; k++)
+                {
+                    var tr = transfers[k];
+                    var spec = _catalog.GetPiece(tr.PieceId);
+                    var mat = _catalog.GetMaterial(tr.MaterialId);
+                    _fracturePool.SpawnPieceFracture(
+                        spec,
+                        mat,
+                        bodyXform * tr.ParentLocalPieceTransform,
+                        childLinVel,
+                        childAngVel,
+                        sepDir * 2.0f,
+                        tr.CharAmount,
+                        tr.SootAmount,
+                        tr.Wetness
+                    );
+                }
+            }
+        }
+
+        if (_remainingCount <= 0)
+        {
+            ParkEmptyOrDispose();
+            return;
+        }
+
+        RecomputeDynamicCenterOfMass();
+        ApplyDominantMaterialPhysics();
+        Sleeping = false;
+    }
+
+    private void RecomputeDynamicCenterOfMass()
+    {
+        Vector3 weightedSum = Vector3.Zero;
+        float totalMass = 0f;
+        for (int i = 0; i < _pieces.Count; i++)
+        {
+            var p = _pieces[i];
+            if (p.Shattered) continue;
+            weightedSum += p.LocalCenterOffset * p.MassKg;
+            totalMass += p.MassKg;
+        }
+
+        if (totalMass > 0.01f)
+        {
+            CenterOfMassMode = CenterOfMassModeEnum.Custom;
+            CenterOfMass = weightedSum / totalMass;
+            Mass = Mathf.Max(10f, totalMass);
+        }
+    }
+
+    private void ParkEmptyOrDispose()
+    {
+        if (SandboxServices.Instance?.TimeRewind != null)
+        {
+            // Keep hidden & frozen for the 15s rewind grace window before final cleanup
+            _parkedEmptyForRewind = true;
+            _emptyAgeSec = 0f;
+            CollisionLayer = 0;
+            CollisionMask = 0;
+            FreezeMode = FreezeModeEnum.Kinematic;
+            Freeze = true;
+            LinearVelocity = Vector3.Zero;
+            AngularVelocity = Vector3.Zero;
+            Visible = false;
+        }
+        else
+        {
+            DisposeIsland();
         }
     }
 
@@ -655,6 +1231,10 @@ public partial class CompoundIslandBody : RigidBody3D
         {
             Sleeping = false;
             ApplyCentralImpulse(totalPush / hitCount);
+            _lastImpactWorldPos = blastPos;
+            _lastImpactSpeed = Mathf.Max(_lastImpactSpeed, 5.8f);
+            if (_remainingCount >= 2)
+                _pendingSplitCheck = true;
         }
     }
 
