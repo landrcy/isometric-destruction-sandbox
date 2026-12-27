@@ -23,7 +23,7 @@ uniform vec3 u_ambient_color = vec3(0.62, 0.68, 0.78);
 uniform vec3 u_dust_tint = vec3(0.76, 0.71, 0.64);
 // Half-res per-voxel material dust tint (RGB8; black = untinted → fall back to u_dust_tint)
 uniform sampler3D u_dust_tint_tex : filter_linear, repeat_disable;
-uniform float u_smoke_density : hint_range(0.0, 3.0) = 1.25;
+uniform float u_smoke_density : hint_range(0.0, 3.0) = 0.92;
 uniform float u_steam_density : hint_range(0.0, 3.0) = 1.30;
 uniform float u_turbulence : hint_range(0.0, 3.0) = 1.25;
 uniform float u_fire_intensity : hint_range(0.5, 8.0) = 1.05;
@@ -232,9 +232,9 @@ void fragment() {
         float steam_val = smoothstep(0.10, 0.56, steam_raw) * (0.28 + 0.65 * clamp(steam_raw, 0.0, 1.25)) * steam_alt_fade * slice_mask;
 
         // MINERAL DEMOLITION DUST
-        float macro_d = clamp(vox.a * 1.25, 0.0, 1.75);
+        float macro_d = clamp(vox.a * 0.96, 0.0, 1.45);
         float dust_raw = macro_d - (1.0 - cloud_shape) * (0.64 * turb);
-        float dust_val = smoothstep(0.03, 0.34, dust_raw) * (0.30 + 0.80 * clamp(dust_raw, 0.0, 1.25)) * slice_mask;
+        float dust_val = smoothstep(0.04, 0.36, dust_raw) * (0.28 + 0.72 * clamp(dust_raw, 0.0, 1.20)) * slice_mask;
 
         float matter_density = smoke_val + steam_val + dust_val;
         if (matter_density + fire_active < 0.008) {
@@ -303,8 +303,8 @@ void fragment() {
             fire_sigma = clamp(smoothstep(0.72, 1.90, local_temp) * 1.55, 0.08, 1.65);
         }
 
-        // Softer translucent steam extinction (0.54 = ~0.42x previous 1.28) -> wispy vapor mist, zero cotton balls!
-        float matter_sigma = smoke_val * 1.85 + steam_val * 0.54 + dust_val * 0.96;
+        // Balanced smoke/dust extinction so plumes read rich and volumetric without blanketing the scene
+        float matter_sigma = smoke_val * 1.32 + steam_val * 0.54 + dust_val * 0.72;
         float sigma_t = matter_sigma + fire_sigma;
         float step_trans = exp(-sigma_t * step_size);
         float step_alpha = 1.0 - step_trans;

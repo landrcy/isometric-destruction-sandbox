@@ -472,12 +472,12 @@ public sealed class PyroVolumeCore
         float flameR = Math.Clamp(baseRadius, 0.85f, 1.90f);
         float flameH = Math.Clamp(columnHeight, 3.2f, 4.6f);
         float smokeStartY = flameH * 1.15f;
-        float smokeTopH = Math.Clamp(smokeStartY + 6.4f, 9.5f, 13.5f);
+        float smokeTopH = Math.Clamp(smokeStartY + 5.2f, 8.2f, 11.5f);
         float windLen = MathF.Sqrt(windVec.X * windVec.X + windVec.Z * windVec.Z);
         float windLeanX = windVec.X * 0.88f;
         float windLeanZ = windVec.Z * 0.88f;
 
-        float smokeMaxR = Math.Clamp(flameR * 1.25f + 0.85f, 1.55f, 2.65f);
+        float smokeMaxR = Math.Clamp(flameR * 1.05f + 0.55f, 1.25f, 2.15f);
         float maxH = injectSmoke ? smokeTopH : (flameH + 0.6f);
         float maxR = injectSmoke ? smokeMaxR : (flameR * 1.40f + 0.6f);
         float minWx = worldPos.X + MathF.Min(0f, windLeanX) - maxR - 0.6f;
@@ -679,10 +679,10 @@ public sealed class PyroVolumeCore
                         _fuel[idx] = MathF.Min(2.60f, MathF.Max(_fuel[idx], localF) + localF * 0.14f);
                     }
 
-                    // Thick pitch-black soot wrapping the outer fireball shell
+                    // Crisp dark soot wrapping the outer fireball shell without drowning out aftermath rubble
                     float shellW = MathF.Max(outerW * (0.35f + 0.65f * (1.0f - coreW * 0.72f)), stemW * 0.45f);
-                    float localSmoke = 1.40f * shellW;
-                    _smoke[idx] = MathF.Min(1.70f, MathF.Max(_smoke[idx], localSmoke) + localSmoke * 0.20f);
+                    float localSmoke = 1.05f * shellW;
+                    _smoke[idx] = MathF.Min(1.45f, MathF.Max(_smoke[idx], localSmoke) + localSmoke * 0.16f);
 
                     // Upward buoyant mushroom cap + vortex swirl
                     float invDist = dist > 0.05f ? 1.0f / dist : 0f;
@@ -1599,11 +1599,11 @@ public sealed class PyroVolumeCore
         float dt, float smokeDensityScale, float steamDensityScale,
         ref VoxelBox nextActiveBox)
     {
-        float smokeDecay = MathF.Exp(-0.28f * dt);
+        float smokeDecay = MathF.Exp(-0.40f * dt);
         float steamDecay = MathF.Exp(-0.56f * dt);
-        float dustDecay = MathF.Exp(-0.26f * dt);
+        float dustDecay = MathF.Exp(-0.38f * dt);
         float burnFraction = MathF.Min(1.0f, 4.4f * dt);
-        float smokeGenScale = 0.90f * Math.Clamp(smokeDensityScale, 0.25f, 2.0f);
+        float smokeGenScale = 0.72f * Math.Clamp(smokeDensityScale, 0.25f, 2.0f);
         float steamClamp = 1.85f * Math.Clamp(steamDensityScale, 0.25f, 1.8f);
 
         int maxXIdx = Nx - 2;

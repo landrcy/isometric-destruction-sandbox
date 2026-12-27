@@ -588,7 +588,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         if (_raymarchMaterial != null)
         {
             _raymarchMaterial.SetShaderParameter("u_turbulence", Math.Clamp(_atmosphere.CurlNoiseTurbulence, 0.1f, 3.0f));
-            _raymarchMaterial.SetShaderParameter("u_smoke_density", Math.Clamp(_atmosphere.SmokeDensity * 1.25f, 0.1f, 3.0f));
+            _raymarchMaterial.SetShaderParameter("u_smoke_density", Math.Clamp(_atmosphere.SmokeDensity * 0.92f, 0.1f, 3.0f));
             _raymarchMaterial.SetShaderParameter("u_steam_density", Math.Clamp(_atmosphere.SteamDensity * 1.30f, 0.1f, 3.0f));
         }
 
