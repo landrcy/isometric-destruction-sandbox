@@ -21,6 +21,8 @@ uniform vec3 u_sun_dir = vec3(0.49, 0.72, 0.49);
 uniform vec3 u_sun_color = vec3(1.22, 1.18, 1.10);
 uniform vec3 u_ambient_color = vec3(0.62, 0.68, 0.78);
 uniform vec3 u_dust_tint = vec3(0.76, 0.71, 0.64);
+// Half-res per-voxel material dust tint (RGB8; black = untinted → fall back to u_dust_tint)
+uniform sampler3D u_dust_tint_tex : filter_linear, repeat_disable;
 uniform float u_smoke_density : hint_range(0.0, 3.0) = 1.25;
 uniform float u_steam_density : hint_range(0.0, 3.0) = 1.30;
 uniform float u_turbulence : hint_range(0.0, 3.0) = 1.25;
@@ -270,7 +272,12 @@ void fragment() {
             vec3 smoke_albedo = vec3(0.045, 0.049, 0.058);
             // Natural misty translucent white-grey vapor (never glowing super-white!)
             vec3 steam_albedo = vec3(0.82, 0.85, 0.89);
-            vec3 dust_albedo = u_dust_tint * 0.88;
+            vec3 voxel_tint = texture(u_dust_tint_tex, uvw).rgb;
+            float tint_max = max(voxel_tint.r, max(voxel_tint.g, voxel_tint.b));
+            float tint_w = smoothstep(0.03, 0.30, tint_max);
+            // Filtering against black (untinted) neighbours darkens edges: keep hue, floor the brightness
+            vec3 voxel_albedo = (voxel_tint / max(0.0001, tint_max)) * max(tint_max, 0.42);
+            vec3 dust_albedo = mix(u_dust_tint, voxel_albedo, tint_w) * 0.88;
 
             vec3 smoke_lit = smoke_albedo * (u_sun_color * (direct_trans * phase_smoke * 0.85 + multi_trans * 0.38) * powder
                            + u_ambient_color * (0.36 * height_ao * (0.60 + 0.40 * billow)))

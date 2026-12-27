@@ -68,6 +68,27 @@ public sealed class PyroVolumeCore
     private float[] _dust;   // Packed to RGBAHalf A (mineral demolition dust)
     private float[] _dustTmp;
 
+    // Lightweight half-resolution (32x22x32) per-voxel material dust color field:
+    // lets terracotta brick dust, warm cedar sawdust, pale concrete powder, slate steel & glass mist
+    // billow simultaneously side-by-side in true distinct colors in a single raymarch pass!
+    public int TintNx { get; }
+    public int TintNy { get; }
+    public int TintNz { get; }
+    public int TintSliceSize { get; }
+    public int TotalTintVoxels { get; }
+
+    private float[] _tintR;
+    private float[] _tintG;
+    private float[] _tintB;
+    private float[] _tintW;
+    private float[] _tintRTmp;
+    private float[] _tintGTmp;
+    private float[] _tintBTmp;
+    private float[] _tintWTmp;
+    private int _prevPackedTintMinZ = int.MaxValue;
+    private int _prevPackedTintMaxZ = int.MinValue;
+    private bool _tintActive;
+
     // Solid obstacle voxel mask (0 = open air, 1 = solid structure)
     private readonly byte[] _solid;
 
@@ -128,6 +149,8 @@ public sealed class PyroVolumeCore
     public int ActiveVoxelEstimate => _activeVoxelEstimate;
     public int LastPackedMinZ { get; private set; }
     public int LastPackedMaxZ { get; private set; } = -1;
+    public int LastPackedTintMinZ { get; private set; }
+    public int LastPackedTintMaxZ { get; private set; } = -1;
     public int JacobiIterations { get; set; } = 5;
     public float FixedStepSec { get; set; } = 1.0f / DefaultSimHz;
 
@@ -143,6 +166,12 @@ public sealed class PyroVolumeCore
         Nz = Math.Max(16, nz);
         SliceSize = Nx * Ny;
         TotalVoxels = SliceSize * Nz;
+
+        TintNx = Math.Max(8, Nx / 2);
+        TintNy = Math.Max(8, Ny / 2);
+        TintNz = Math.Max(8, Nz / 2);
+        TintSliceSize = TintNx * TintNy;
+        TotalTintVoxels = TintSliceSize * TintNz;
 
         WorldMin = worldMin ?? new Vector3(-28.0f, 0.0f, -28.0f);
         WorldMax = worldMax ?? new Vector3(28.0f, 34.0f, 28.0f);
@@ -181,6 +210,15 @@ public sealed class PyroVolumeCore
         _steamTmp = new float[TotalVoxels];
         _dust = new float[TotalVoxels];
         _dustTmp = new float[TotalVoxels];
+
+        _tintR = new float[TotalTintVoxels];
+        _tintG = new float[TotalTintVoxels];
+        _tintB = new float[TotalTintVoxels];
+        _tintW = new float[TotalTintVoxels];
+        _tintRTmp = new float[TotalTintVoxels];
+        _tintGTmp = new float[TotalTintVoxels];
+        _tintBTmp = new float[TotalTintVoxels];
+        _tintWTmp = new float[TotalTintVoxels];
 
         _solid = new byte[TotalVoxels];
     }
@@ -255,12 +293,23 @@ public sealed class PyroVolumeCore
         Array.Clear(_steamTmp);
         Array.Clear(_dust);
         Array.Clear(_dustTmp);
+        Array.Clear(_tintR);
+        Array.Clear(_tintG);
+        Array.Clear(_tintB);
+        Array.Clear(_tintW);
+        Array.Clear(_tintRTmp);
+        Array.Clear(_tintGTmp);
+        Array.Clear(_tintBTmp);
+        Array.Clear(_tintWTmp);
         Array.Clear(_pressure);
         Array.Clear(_pressureTmp);
         _activeBox = VoxelBox.Empty;
         _prevDirtyBox = VoxelBox.Empty;
         _prevPackedMinZ = 0;
         _prevPackedMaxZ = Nz - 1;
+        _prevPackedTintMinZ = 0;
+        _prevPackedTintMaxZ = TintNz - 1;
+        _tintActive = false;
         _accumulatorSec = 0f;
         _activeVoxelEstimate = 0;
         _hasInjectedSinceLastStep = false;
@@ -702,6 +751,7 @@ public sealed class PyroVolumeCore
 
                     float localDust = intensity * 1.15f * w;
                     _dust[idx] = MathF.Min(1.75f, MathF.Max(_dust[idx], localDust) + localDust * 0.25f);
+                    StampDustTintAtVoxel(x, y, z, 0.745f, 0.725f, 0.690f, localDust * 0.65f);
 
                     float invH = hDist > 0.05f ? 1.0f / hDist : 0f;
                     float rush = 18.0f * w;
@@ -823,17 +873,23 @@ public sealed class PyroVolumeCore
     }
 
     /// <summary>
-    /// Injects warm mineral demolition dust clouds (A channel) from structural collapses,
-    /// shattering masonry/concrete, and blast ground impacts.
+    /// Injects warm mineral demolition dust clouds (A channel) + per-voxel material dust tint
+    /// from structural collapses, shattering masonry/concrete, and blast ground impacts.
     /// </summary>
-    public void InjectDustPlume(Vector3 worldPos, float radius, float intensity, float outwardVel = 4.2f)
+    public void InjectDustPlume(
+        Vector3 worldPos,
+        float radius,
+        float intensity,
+        float outwardVel = 4.2f,
+        Vector3? dustTintRgb = null)
     {
         float r = Math.Clamp(radius, 0.9f, 5.5f);
         ComputeVoxelBounds(worldPos, r, out int minX, out int maxX, out int minY, out int maxY, out int minZ, out int maxZ);
         if (minX > maxX || minY > maxY || minZ > maxZ) return;
 
         float invR = 1.0f / r;
-        float clampedInt = Math.Clamp(intensity, 0.15f, 2.0f);
+        float clampedInt = Math.Clamp(intensity, 0.15f, 2.2f);
+        var tint = dustTintRgb ?? new Vector3(0.745f, 0.725f, 0.690f);
         bool touched = false;
 
         for (int z = minZ; z <= maxZ; z++)
@@ -857,7 +913,9 @@ public sealed class PyroVolumeCore
                     float w2 = w * (0.40f + 0.60f * w);
 
                     float localDust = clampedInt * 0.85f * w2;
-                    _dust[idx] = MathF.Min(1.75f, MathF.Max(_dust[idx], localDust) + localDust * 0.22f);
+                    _dust[idx] = MathF.Min(1.95f, MathF.Max(_dust[idx], localDust) + localDust * 0.22f);
+                    StampDustTintAtVoxel(x, y, z, tint.X, tint.Y, tint.Z, localDust);
+
                     float horizDist = MathF.Sqrt(dx * dx + dz * dz);
                     float invH = horizDist > 0.05f ? 1.0f / horizDist : 0f;
                     _vx[idx] = Math.Clamp(_vx[idx] + dx * invH * outwardVel * w, -24f, 24f);
@@ -873,6 +931,122 @@ public sealed class PyroVolumeCore
             _activeBox.Encapsulate(minX, maxX, minY, maxY, minZ, maxZ);
             _hasInjectedSinceLastStep = true;
         }
+    }
+
+    /// <summary>
+    /// Injects a lush, billowing, material-tinted pulverization dust cloud (ground-hugging powder skirt
+    /// + rising turbulent cauliflower billows) when Stage 1/2/3 chunks shatter or dissolve into pure dust!
+    /// Stamps exact material RGB tint into the 32x22x32 tint field so terracotta brick dust, warm cedar
+    /// sawdust, and pale concrete powder visibly contrast side-by-side in the same 3D volume.
+    /// </summary>
+    public void InjectPulverizeDust(
+        Vector3 worldPos,
+        float radius,
+        float intensity,
+        Vector3 dustTintRgb)
+    {
+        float r = Math.Clamp(radius, 0.95f, 4.8f);
+        float heightSpan = Math.Clamp(r * 1.35f, 1.8f, 5.2f);
+        Vector3 center = new(worldPos.X, MathF.Max(0.45f, worldPos.Y + r * 0.28f), worldPos.Z);
+
+        int minX = Math.Clamp((int)MathF.Floor((center.X - r * 1.18f - WorldMin.X) * InvCellX), 1, Nx - 2);
+        int maxX = Math.Clamp((int)MathF.Ceiling((center.X + r * 1.18f - WorldMin.X) * InvCellX), 1, Nx - 2);
+        int minY = Math.Clamp((int)MathF.Floor((MathF.Max(0f, worldPos.Y - 0.4f) - WorldMin.Y) * InvCellY), 0, Ny - 2);
+        int maxY = Math.Clamp((int)MathF.Ceiling((worldPos.Y + heightSpan - WorldMin.Y) * InvCellY), 0, Ny - 2);
+        int minZ = Math.Clamp((int)MathF.Floor((center.Z - r * 1.18f - WorldMin.Z) * InvCellZ), 1, Nz - 2);
+        int maxZ = Math.Clamp((int)MathF.Ceiling((center.Z + r * 1.18f - WorldMin.Z) * InvCellZ), 1, Nz - 2);
+        if (minX > maxX || minY > maxY || minZ > maxZ) return;
+
+        float invR = 1.0f / r;
+        float clampedInt = Math.Clamp(intensity, 0.25f, 2.4f);
+        bool touched = false;
+
+        for (int z = minZ; z <= maxZ; z++)
+        {
+            float wz = WorldMin.Z + (z + 0.5f) * CellSizeZ;
+            float dz = wz - center.Z;
+            int zOff = z * SliceSize;
+            for (int y = minY; y <= maxY; y++)
+            {
+                float wy = WorldMin.Y + (y + 0.5f) * CellSizeY;
+                float relY = MathF.Max(0f, wy - MathF.Max(0f, worldPos.Y - 0.2f));
+                float yNorm = Math.Clamp(relY / heightSpan, 0f, 1f);
+                // Fuller low-to-mid billowing skirt tapering gently into rising vapor puffs
+                float localR = r * (1.15f - 0.35f * yNorm);
+                float invLocalR = 1.0f / MathF.Max(0.45f, localR);
+
+                int rowOff = zOff + y * Nx;
+                for (int x = minX; x <= maxX; x++)
+                {
+                    int idx = rowOff + x;
+                    if (_solid[idx] != 0) continue;
+
+                    float wx = WorldMin.X + (x + 0.5f) * CellSizeX;
+                    float dx = wx - center.X;
+                    float hDist = MathF.Sqrt(dx * dx + dz * dz);
+                    if (hDist >= localR) continue;
+
+                    // Organic billowing cauliflower asymmetry (never a smooth sphere!)
+                    float lump = 0.78f
+                               + 0.16f * MathF.Sin(dx * 2.1f + relY * 2.5f) * MathF.Cos(dz * 2.3f)
+                               + 0.10f * MathF.Cos((dx + dz) * 3.1f - relY * 1.8f);
+                    float effDist = hDist / MathF.Max(0.55f, lump);
+                    float radialW = Math.Clamp(1.0f - effDist * invLocalR, 0f, 1f);
+                    if (radialW <= 0.01f) continue;
+
+                    float vertW = 1.0f - yNorm * yNorm;
+                    float w = MathF.Sqrt(radialW) * (0.45f + 0.55f * vertW);
+                    float localDust = clampedInt * 1.18f * w;
+
+                    _dust[idx] = MathF.Min(2.05f, MathF.Max(_dust[idx], localDust) + localDust * 0.28f);
+                    // Stamp strong exact material RGB tint so adjacent brick & concrete pulverize clouds contrast crisply!
+                    StampDustTintAtVoxel(x, y, z, dustTintRgb.X, dustTintRgb.Y, dustTintRgb.Z, localDust * 1.65f);
+
+                    float invH = hDist > 0.05f ? 1.0f / hDist : 0f;
+                    float outward = (3.4f + clampedInt * 2.2f) * radialW * (1.0f - 0.45f * yNorm);
+                    float upward = (2.8f + clampedInt * 1.8f) * radialW * (0.45f + 0.55f * (1.0f - yNorm));
+                    _vx[idx] = Math.Clamp(_vx[idx] + dx * invH * outward, -24f, 24f);
+                    _vy[idx] = Math.Clamp(_vy[idx] + upward, -12f, 20f);
+                    _vz[idx] = Math.Clamp(_vz[idx] + dz * invH * outward, -24f, 24f);
+                    touched = true;
+                }
+            }
+        }
+
+        if (touched)
+        {
+            _activeBox.Encapsulate(minX, maxX, minY, maxY, minZ, maxZ);
+            _hasInjectedSinceLastStep = true;
+        }
+    }
+
+    private void StampDustTintAtVoxel(int x, int y, int z, float r, float g, float b, float weight)
+    {
+        if (weight <= 0.001f) return;
+        int tx = Math.Clamp(x >> 1, 0, TintNx - 1);
+        int ty = Math.Clamp(y >> 1, 0, TintNy - 1);
+        int tz = Math.Clamp(z >> 1, 0, TintNz - 1);
+        int ti = (tz * TintNy + ty) * TintNx + tx;
+
+        float prevW = _tintW[ti];
+        float addW = weight;
+        float nextW = MathF.Min(6.0f, prevW + addW);
+        float blend = addW / MathF.Max(0.0001f, prevW * 0.65f + addW);
+
+        if (prevW <= 0.001f)
+        {
+            _tintR[ti] = r;
+            _tintG[ti] = g;
+            _tintB[ti] = b;
+        }
+        else
+        {
+            _tintR[ti] += (r - _tintR[ti]) * blend;
+            _tintG[ti] += (g - _tintG[ti]) * blend;
+            _tintB[ti] += (b - _tintB[ti]) * blend;
+        }
+        _tintW[ti] = nextW;
+        _tintActive = true;
     }
 
     /// <summary>
@@ -1059,9 +1233,115 @@ public sealed class PyroVolumeCore
         var nextActiveBox = VoxelBox.Empty;
         int activeCount = AdvectAndCombust(minX, maxX, minY, maxY, minZ, maxZ, dt, smokeDensityScale, steamDensityScale, ref nextActiveBox);
 
+        // 5. Advect lightweight 32x22x32 per-voxel material dust tint field (only when dust tint is active!)
+        if (_tintActive)
+            AdvectDustTint(minX, maxX, minY, maxY, minZ, maxZ, dt);
+
         _prevDirtyBox = _activeBox;
         _activeBox = nextActiveBox;
         _activeVoxelEstimate = activeCount;
+    }
+
+    private void AdvectDustTint(int minX, int maxX, int minY, int maxY, int minZ, int maxZ, float dt)
+    {
+        int tMinX = Math.Clamp(minX >> 1, 0, TintNx - 1);
+        int tMaxX = Math.Clamp((maxX >> 1) + 1, 0, TintNx - 1);
+        int tMinY = Math.Clamp(minY >> 1, 0, TintNy - 1);
+        int tMaxY = Math.Clamp((maxY >> 1) + 1, 0, TintNy - 1);
+        int tMinZ = Math.Clamp(minZ >> 1, 0, TintNz - 1);
+        int tMaxZ = Math.Clamp((maxZ >> 1) + 1, 0, TintNz - 1);
+
+        float tintDecay = MathF.Exp(-0.20f * dt);
+        float invTintCellX = InvCellX * 0.5f;
+        float invTintCellY = InvCellY * 0.5f;
+        float invTintCellZ = InvCellZ * 0.5f;
+        int anyTint = 0;
+
+        Parallel.For(tMinZ, tMaxZ + 1, () => 0, (tz, _, localAny) =>
+        {
+            int fz = Math.Clamp((tz << 1) + 1, 0, Nz - 1);
+            int tzOff = tz * TintSliceSize;
+            for (int ty = tMinY; ty <= tMaxY; ty++)
+            {
+                int fy = Math.Clamp((ty << 1) + 1, 0, Ny - 1);
+                int rowOff = tzOff + ty * TintNx;
+                int fineRowOff = (fz * Ny + fy) * Nx;
+                for (int tx = tMinX; tx <= tMaxX; tx++)
+                {
+                    int ti = rowOff + tx;
+                    int fx = Math.Clamp((tx << 1) + 1, 0, Nx - 1);
+                    int fi = fineRowOff + fx;
+
+                    float bx = Math.Clamp(tx - _vx[fi] * dt * invTintCellX, 0f, TintNx - 1.001f);
+                    float by = Math.Clamp(ty - _vy[fi] * dt * invTintCellY, 0f, TintNy - 1.001f);
+                    float bz = Math.Clamp(tz - _vz[fi] * dt * invTintCellZ, 0f, TintNz - 1.001f);
+
+                    int x0 = (int)bx;
+                    int y0 = (int)by;
+                    int z0 = (int)bz;
+                    int x1 = Math.Min(x0 + 1, TintNx - 1);
+                    int y1 = Math.Min(y0 + 1, TintNy - 1);
+                    int z1 = Math.Min(z0 + 1, TintNz - 1);
+
+                    float fxT = bx - x0;
+                    float fyT = by - y0;
+                    float fzT = bz - z0;
+                    float ifx = 1.0f - fxT;
+                    float ify = 1.0f - fyT;
+                    float ifz = 1.0f - fzT;
+
+                    int i000 = (z0 * TintNy + y0) * TintNx + x0;
+                    int i100 = (z0 * TintNy + y0) * TintNx + x1;
+                    int i010 = (z0 * TintNy + y1) * TintNx + x0;
+                    int i110 = (z0 * TintNy + y1) * TintNx + x1;
+                    int i001 = (z1 * TintNy + y0) * TintNx + x0;
+                    int i101 = (z1 * TintNy + y0) * TintNx + x1;
+                    int i011 = (z1 * TintNy + y1) * TintNx + x0;
+                    int i111 = (z1 * TintNy + y1) * TintNx + x1;
+
+                    // Weight-preserving trilinear advection so colors stay vivid & never fade to dark gray near air!
+                    float w000 = ifx * ify * ifz * _tintW[i000];
+                    float w100 = fxT * ify * ifz * _tintW[i100];
+                    float w010 = ifx * fyT * ifz * _tintW[i010];
+                    float w110 = fxT * fyT * ifz * _tintW[i110];
+                    float w001 = ifx * ify * fzT * _tintW[i001];
+                    float w101 = fxT * ify * fzT * _tintW[i101];
+                    float w011 = ifx * fyT * fzT * _tintW[i011];
+                    float w111 = fxT * fyT * fzT * _tintW[i111];
+
+                    float sumW = w000 + w100 + w010 + w110 + w001 + w101 + w011 + w111;
+                    if (sumW > 0.002f)
+                    {
+                        float invSum = 1.0f / sumW;
+                        _tintRTmp[ti] = (_tintR[i000] * w000 + _tintR[i100] * w100 + _tintR[i010] * w010 + _tintR[i110] * w110
+                                       + _tintR[i001] * w001 + _tintR[i101] * w101 + _tintR[i011] * w011 + _tintR[i111] * w111) * invSum;
+                        _tintGTmp[ti] = (_tintG[i000] * w000 + _tintG[i100] * w100 + _tintG[i010] * w010 + _tintG[i110] * w110
+                                       + _tintG[i001] * w001 + _tintG[i101] * w101 + _tintG[i011] * w011 + _tintG[i111] * w111) * invSum;
+                        _tintBTmp[ti] = (_tintB[i000] * w000 + _tintB[i100] * w100 + _tintB[i010] * w010 + _tintB[i110] * w110
+                                       + _tintB[i001] * w001 + _tintB[i101] * w101 + _tintB[i011] * w011 + _tintB[i111] * w111) * invSum;
+                        _tintWTmp[ti] = sumW * tintDecay;
+                        localAny = 1;
+                    }
+                    else
+                    {
+                        _tintRTmp[ti] = 0f;
+                        _tintGTmp[ti] = 0f;
+                        _tintBTmp[ti] = 0f;
+                        _tintWTmp[ti] = 0f;
+                    }
+                }
+            }
+            return localAny;
+        }, localAny =>
+        {
+            if (localAny != 0) Interlocked.Exchange(ref anyTint, 1);
+        });
+
+        (_tintR, _tintRTmp) = (_tintRTmp, _tintR);
+        (_tintG, _tintGTmp) = (_tintGTmp, _tintG);
+        (_tintB, _tintBTmp) = (_tintBTmp, _tintB);
+        (_tintW, _tintWTmp) = (_tintWTmp, _tintW);
+        _tintActive = anyTint != 0;
     }
 
     /// <summary>
@@ -1132,6 +1412,66 @@ public sealed class PyroVolumeCore
 
         _prevPackedMinZ = curMinZ;
         _prevPackedMaxZ = curMaxZ;
+    }
+
+    /// <summary>
+    /// Packs the lightweight 32x22x32 per-voxel material dust tint field into pre-allocated
+    /// <c>Image.Format.Rgb8</c> Z-slice byte arrays (2,112 bytes/slice) with zero GC allocations.
+    /// </summary>
+    public void PackDustTintToRgb8Slices(byte[][] tintSliceBuffers)
+    {
+        if (tintSliceBuffers.Length != TintNz)
+            throw new ArgumentException($"Expected {TintNz} tint slice buffers, got {tintSliceBuffers.Length}.");
+
+        int curMinZ = (_activeBox.IsEmpty || !_tintActive) ? TintNz : Math.Clamp(_activeBox.MinZ >> 1, 0, TintNz - 1);
+        int curMaxZ = (_activeBox.IsEmpty || !_tintActive) ? -1 : Math.Clamp((_activeBox.MaxZ >> 1) + 1, 0, TintNz - 1);
+        int packMinZ = Math.Min(curMinZ, _prevPackedTintMinZ);
+        int packMaxZ = Math.Max(curMaxZ, _prevPackedTintMaxZ);
+
+        if (packMinZ <= packMaxZ)
+        {
+            packMinZ = Math.Clamp(packMinZ, 0, TintNz - 1);
+            packMaxZ = Math.Clamp(packMaxZ, 0, TintNz - 1);
+            LastPackedTintMinZ = packMinZ;
+            LastPackedTintMaxZ = packMaxZ;
+
+            Parallel.For(packMinZ, packMaxZ + 1, z =>
+            {
+                byte[] dst = tintSliceBuffers[z];
+                if (z < curMinZ || z > curMaxZ)
+                {
+                    Array.Clear(dst, 0, dst.Length);
+                    return;
+                }
+
+                int srcBase = z * TintSliceSize;
+                for (int i = 0; i < TintSliceSize; i++)
+                {
+                    int idx = srcBase + i;
+                    int o = i * 3;
+                    if (_tintW[idx] <= 0.002f)
+                    {
+                        dst[o] = 0;
+                        dst[o + 1] = 0;
+                        dst[o + 2] = 0;
+                    }
+                    else
+                    {
+                        dst[o] = (byte)Math.Clamp((int)MathF.Round(_tintR[idx] * 255.0f), 1, 255);
+                        dst[o + 1] = (byte)Math.Clamp((int)MathF.Round(_tintG[idx] * 255.0f), 1, 255);
+                        dst[o + 2] = (byte)Math.Clamp((int)MathF.Round(_tintB[idx] * 255.0f), 1, 255);
+                    }
+                }
+            });
+        }
+        else
+        {
+            LastPackedTintMinZ = 0;
+            LastPackedTintMaxZ = -1;
+        }
+
+        _prevPackedTintMinZ = curMinZ;
+        _prevPackedTintMaxZ = curMaxZ;
     }
 
     public Vector4 SampleAtWorld(Vector3 worldPos)

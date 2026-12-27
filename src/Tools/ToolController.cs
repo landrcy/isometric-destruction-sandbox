@@ -146,6 +146,85 @@ public partial class ToolController : Node3D
             tool.ClearActiveState();
     }
 
+    /// <summary>
+    /// Direct raycast smash against any broken Stage 1/2/3 shard (Layer 4) OR resting static
+    /// rubble chunk lying on the baseplate/structures, letting players recursively break chunks
+    /// down until nothing remains except billowing material dust.
+    /// </summary>
+    public bool TrySmashDebrisAtCursor(
+        Camera3D camera,
+        Vector2 screenPos,
+        float damage = 95f,
+        float impulseForce = 42f,
+        float splashRadius = 1.35f,
+        bool allowInstantPulverize = false)
+    {
+        if (SandboxServices.Instance?.TimeRewind?.IsRewinding ?? false)
+            return false;
+
+        if (!ToolRaycastUtil.TryAimWorldPoint(camera, screenPos, PhysicsLayers.SolidWorld, out Vector3 hitPos, out _, out GodotObject? collider))
+            return false;
+
+        int affected = ApplyToolDebrisImpact(
+            collider as Node,
+            hitPos,
+            splashRadius,
+            damage,
+            impulseForce,
+            allowInstantPulverize
+        );
+
+        if (affected > 0)
+        {
+            SandboxServices.Instance?.Camera?.AddTrauma(Math.Clamp(0.08f + affected * 0.025f, 0.08f, 0.24f));
+            SandboxServices.Instance?.Audio?.PlayImpact(
+                new ImpactAudioEvent("concrete", PropPhysicsUtil.ToSys(hitPos), Math.Clamp(damage * 0.7f, 28f, 110f), true)
+            );
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Unified debris-shatter dispatcher shared across Cannon, C4, Wrecking Ball, and God-Hand:
+    /// damages an explicitly struck shard body first, then sweeps resting rubble & nearby crumbs.
+    /// </summary>
+    public int ApplyToolDebrisImpact(
+        Node? hitBody,
+        Vector3 hitWorldPos,
+        float splashRadius,
+        float damage,
+        float impulseForce,
+        bool allowInstantPulverize = false)
+    {
+        var structural = SandboxServices.Instance?.Structural;
+        if (structural == null || damage <= 0f)
+            return 0;
+
+        int total = 0;
+        bool hitShardDirectly = false;
+
+        if (hitBody != null && PropPhysicsUtil.IsVoronoiShardCollider(hitBody))
+        {
+            if (structural.ApplyDamageToShardBody(hitBody, hitWorldPos, damage, impulseForce))
+            {
+                total++;
+                hitShardDirectly = true;
+            }
+        }
+
+        if (splashRadius > 0.05f)
+        {
+            float rad = hitShardDirectly ? splashRadius * 0.65f : splashRadius;
+            float areaDmg = hitShardDirectly ? damage * 0.55f : damage;
+            float areaImp = hitShardDirectly ? impulseForce * 0.55f : impulseForce;
+            total += structural.ApplyDamageToDebrisAt(hitWorldPos, rad, areaDmg, areaImp, allowInstantPulverize);
+        }
+
+        return total;
+    }
+
     public override void _UnhandledInput(InputEvent @event)
     {
         var services = SandboxServices.Instance;

@@ -348,7 +348,7 @@ public partial class FuelTankBody : InteractivePropBody
 
             PlayMetalImpactAudio("steel", pos, energy * 0.06f, false);
 
-            // If skittering at rocket speed into a building wall, smash that wall and destabilize!
+            // If skittering at rocket speed into a building wall or debris chunk, smash it!
             if (_isSkittering && energy >= 450f && PropPhysicsUtil.HasPhysicsLayer(collider, PhysicsLayers.StaticStructure))
             {
                 int nodeId = PropPhysicsUtil.TryResolveStructuralNodeId(collider, pos, normal);
@@ -357,6 +357,11 @@ public partial class FuelTankBody : InteractivePropBody
                     float wallDmg = Math.Clamp(energy * 0.012f, 25f, 165f);
                     SandboxServices.Instance?.Structural?.ApplyDamage(nodeId, wallDmg, pos, -normal * 120f);
                 }
+            }
+            else if (_isSkittering && energy >= 260f && collider is Node shardNode && PropPhysicsUtil.IsVoronoiShardCollider(collider))
+            {
+                float shardDmg = Math.Clamp(energy * 0.016f, 32f, 175f);
+                SandboxServices.Instance?.Structural?.ApplyDamageToShardBody(shardNode, pos, shardDmg, 85f);
             }
             else if (!_isSkittering && energy >= 620f)
             {

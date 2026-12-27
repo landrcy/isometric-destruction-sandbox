@@ -558,6 +558,12 @@ public partial class WreckingBallBody : RigidBody3D
                     }
                 }
             }
+            else if (structural != null && s.Collider is Node shardNode && PropPhysicsUtil.IsVoronoiShardCollider(s.Collider))
+            {
+                float shardImpulse = Math.Clamp(s.Speed * Mass * 0.035f, 35f, 260f);
+                if (structural.ApplyDamageToShardBody(shardNode, s.Position, damage * 1.15f, shardImpulse))
+                    smashedBuilding = true;
+            }
             else if (s.Collider is InteractivePropBody prop)
             {
                 prop.ApplyDamage(damage, swingImpulse, s.Position);
@@ -569,6 +575,22 @@ public partial class WreckingBallBody : RigidBody3D
 
         if (maxSpeed >= 2.8f)
         {
+            // Sweeping the 650 kg wrecking ball through broken debris & resting rubble grinds chunks down to dust
+            if (structural != null)
+            {
+                float sweepDmg = MathF.Max(42f, (maxEnergy / 1000.0f) * _impactDamageScale * 3.2f);
+                float sweepImp = Math.Clamp(maxSpeed * Mass * 0.035f, 32f, 260f);
+                int crushed = structural.ApplyDamageToDebrisAt(
+                    maxPos,
+                    BallRadius * 1.65f,
+                    sweepDmg,
+                    sweepImp,
+                    allowInstantPulverize: maxSpeed >= 13.5f
+                );
+                if (crushed > 0)
+                    smashedBuilding = true;
+            }
+
             if (smashedBuilding && maxSpeed >= 7.0f)
             {
                 // Preserve momentum when crashing through walls instead of bouncing dead

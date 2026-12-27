@@ -433,6 +433,16 @@ public partial class PlantedC4Charge : Node3D
         var cfg = _detonateCfg ?? SandboxServices.Instance?.Catalog?.Tools?.C4 ?? new C4Config();
         Vector3 pos = GlobalPosition;
 
+        if (_hostNode != null && GodotObject.IsInstanceValid(_hostNode) && PropPhysicsUtil.IsVoronoiShardCollider(_hostNode))
+        {
+            SandboxServices.Instance?.Structural?.ApplyDamageToShardBody(
+                _hostNode,
+                pos,
+                cfg.StructuralDamage * 1.4f,
+                Math.Clamp(cfg.BlastImpulse * 0.45f, 55f, 300f)
+            );
+        }
+
         if (_vfxParent != null && GodotObject.IsInstanceValid(_vfxParent))
             PropPhysicsUtil.SpawnBlastFlashVfx(_vfxParent, pos, cfg.BlastRadius, new Color(1.0f, 0.76f, 0.28f));
 

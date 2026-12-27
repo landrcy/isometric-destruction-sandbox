@@ -6,7 +6,7 @@
   "bounds": [
     4,
     3,
-    2
+    3
   ],
   "pieces": [
     {
@@ -15,18 +15,8 @@
         0,
         0
       ],
-      "rot_y": 1,
-      "piece": "wall",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        0,
-        0,
-        1
-      ],
-      "rot_y": 1,
-      "piece": "wall",
+      "rot_y": 0,
+      "piece": "pillar",
       "mat": "wood"
     },
     {
@@ -35,45 +25,35 @@
         0,
         0
       ],
-      "rot_y": 3,
-      "piece": "wall",
+      "rot_y": 0,
+      "piece": "pillar",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        0,
+        0,
+        2
+      ],
+      "rot_y": 0,
+      "piece": "pillar",
       "mat": "wood"
     },
     {
       "pos": [
         3,
         0,
-        1
+        2
       ],
-      "rot_y": 3,
-      "piece": "window_wall",
+      "rot_y": 0,
+      "piece": "pillar",
       "mat": "wood"
     },
     {
       "pos": [
         1,
         0,
-        0
-      ],
-      "rot_y": 2,
-      "piece": "wall",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        2,
-        0,
-        0
-      ],
-      "rot_y": 2,
-      "piece": "window_wall",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        1,
-        0,
-        1
+        2
       ],
       "rot_y": 0,
       "piece": "door_wall",
@@ -83,7 +63,7 @@
       "pos": [
         2,
         0,
-        1
+        2
       ],
       "rot_y": 0,
       "piece": "window_wall",
@@ -91,11 +71,121 @@
     },
     {
       "pos": [
-        0,
         1,
+        0,
         0
+      ],
+      "rot_y": 2,
+      "piece": "wall",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        2,
+        0,
+        0
+      ],
+      "rot_y": 2,
+      "piece": "window_wall",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        0,
+        0,
+        1
       ],
       "rot_y": 1,
+      "piece": "window_wall",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        3,
+        0,
+        1
+      ],
+      "rot_y": 3,
+      "piece": "window_wall",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        0,
+        1,
+        0
+      ],
+      "rot_y": 0,
+      "piece": "pillar",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        3,
+        1,
+        0
+      ],
+      "rot_y": 0,
+      "piece": "pillar",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        0,
+        1,
+        2
+      ],
+      "rot_y": 0,
+      "piece": "pillar",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        3,
+        1,
+        2
+      ],
+      "rot_y": 0,
+      "piece": "pillar",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        1,
+        1,
+        2
+      ],
+      "rot_y": 0,
+      "piece": "window_wall",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        2,
+        1,
+        2
+      ],
+      "rot_y": 0,
+      "piece": "window_wall",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        1,
+        1,
+        0
+      ],
+      "rot_y": 2,
+      "piece": "window_wall",
+      "mat": "wood"
+    },
+    {
+      "pos": [
+        2,
+        1,
+        0
+      ],
+      "rot_y": 2,
       "piece": "wall",
       "mat": "wood"
     },
@@ -113,59 +203,9 @@
       "pos": [
         3,
         1,
-        0
-      ],
-      "rot_y": 3,
-      "piece": "wall",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        3,
-        1,
         1
       ],
       "rot_y": 3,
-      "piece": "window_wall",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        1,
-        1,
-        0
-      ],
-      "rot_y": 2,
-      "piece": "window_wall",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        2,
-        1,
-        0
-      ],
-      "rot_y": 2,
-      "piece": "wall",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        1,
-        1,
-        1
-      ],
-      "rot_y": 0,
-      "piece": "window_wall",
-      "mat": "wood"
-    },
-    {
-      "pos": [
-        2,
-        1,
-        1
-      ],
-      "rot_y": 0,
       "piece": "window_wall",
       "mat": "wood"
     },
@@ -183,7 +223,7 @@
       "pos": [
         0,
         2,
-        1
+        2
       ],
       "rot_y": 0,
       "piece": "sloped_roof",
@@ -203,7 +243,7 @@
       "pos": [
         1,
         2,
-        1
+        2
       ],
       "rot_y": 0,
       "piece": "sloped_roof",
@@ -223,7 +263,7 @@
       "pos": [
         2,
         2,
-        1
+        2
       ],
       "rot_y": 0,
       "piece": "sloped_roof",
@@ -243,7 +283,7 @@
       "pos": [
         3,
         2,
-        1
+        2
       ],
       "rot_y": 0,
       "piece": "sloped_roof",
@@ -253,9 +293,9 @@
   "props": [
     {
       "pos": [
-        3.8,
+        4.2,
         0,
-        3.3
+        5.1
       ],
       "rot_deg": 25,
       "prop": "explosive_barrel"

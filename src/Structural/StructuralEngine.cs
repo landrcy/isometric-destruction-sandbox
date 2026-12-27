@@ -88,6 +88,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
     public int StaticPieceCount => Core?.ActiveNodeCount ?? 0;
     public int ActiveShardCount => FracturePool?.ActiveShardCount ?? 0;
     public int StaticRubbleCount => FracturePool?.StaticRubbleCount ?? 0;
+    public int ActivePulverizedCount => FracturePool?.ActivePulverizedCount ?? 0;
 
     public override void _Ready()
     {
@@ -101,7 +102,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         AddChild(_islandsRoot);
 
         FracturePool = new FracturePool { Name = "VoronoiFracturePool" };
-        FracturePool.Initialize(_meshFactory);
+        FracturePool.Initialize(_meshFactory, _catalog);
         AddChild(FracturePool);
 
         if (SandboxServices.Instance != null)
@@ -448,6 +449,25 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             ProcessDetachEvents(_detachScratch);
         }
         SyncLastSolvedStressVisuals();
+    }
+
+    public int ApplyDamageToDebrisAt(
+        Vector3 worldPos,
+        float radius,
+        float damage,
+        float impulseForce,
+        bool allowInstantPulverize = false)
+    {
+        EnsureInitialized();
+        if (FracturePool == null) return 0;
+        return FracturePool.ApplyDamageToDebrisAt(worldPos, radius, damage, impulseForce, allowInstantPulverize);
+    }
+
+    public bool ApplyDamageToShardBody(Node hitBody, Vector3 hitWorldPos, float damage, float impulseForce)
+    {
+        EnsureInitialized();
+        if (FracturePool == null) return false;
+        return FracturePool.ApplyDamageToShardBody(hitBody, hitWorldPos, damage, impulseForce);
     }
 
     public void ApplyBlast(BlastEvent blast)
@@ -1110,6 +1130,10 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             {
                 SyncFloorSlabPerimeterTrimForVisual(vis);
             }
+            else if (vis.PieceId.Equals("sloped_roof", StringComparison.OrdinalIgnoreCase))
+            {
+                SyncSlopedRoofPairSpanForVisual(vis);
+            }
         }
     }
 
@@ -1120,6 +1144,11 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         SyncArchitecturalSeamAt(new GridPos(center.X - 1, center.Y, center.Z));
         SyncArchitecturalSeamAt(new GridPos(center.X, center.Y, center.Z + 1));
         SyncArchitecturalSeamAt(new GridPos(center.X, center.Y, center.Z - 1));
+        // Opposing sloped_roof rows sit 2 cells apart across the empty attic cell
+        SyncSlopedRoofPairSpanAt(new GridPos(center.X + 2, center.Y, center.Z));
+        SyncSlopedRoofPairSpanAt(new GridPos(center.X - 2, center.Y, center.Z));
+        SyncSlopedRoofPairSpanAt(new GridPos(center.X, center.Y, center.Z + 2));
+        SyncSlopedRoofPairSpanAt(new GridPos(center.X, center.Y, center.Z - 2));
         // Vertical neighbors affect roof/floor slab perimeter trimming and parapet eligibility
         SyncFloorSlabPerimeterTrimAt(new GridPos(center.X, center.Y + 1, center.Z));
         if (center.Y > 0)
@@ -1140,6 +1169,100 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         {
             SyncFloorSlabPerimeterTrimForVisual(vis);
         }
+        else if (vis.PieceId.Equals("sloped_roof", StringComparison.OrdinalIgnoreCase))
+        {
+            SyncSlopedRoofPairSpanForVisual(vis);
+        }
+    }
+
+    private void SyncSlopedRoofPairSpanAt(GridPos pos)
+    {
+        if (!Core.TryGetNodeAt(pos, out int nid)) return;
+        if (!_staticVisuals.TryGetValue(nid, out var vis)) return;
+        if (vis.PieceId.Equals("sloped_roof", StringComparison.OrdinalIgnoreCase))
+        {
+            SyncSlopedRoofPairSpanForVisual(vis);
+        }
+    }
+
+    private bool HasSlopedRoofAt(GridPos pos)
+    {
+        if (!Core.TryGetNodeAt(pos, out int nid) || !Core.TryGetNode(nid, out StructNode n))
+            return false;
+        return n.PieceId.Equals("sloped_roof", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void SyncSlopedRoofPairSpanForVisual(StaticPieceVisual vis)
+    {
+        if (!GodotObject.IsInstanceValid(vis.Body) || !GodotObject.IsInstanceValid(vis.MainMesh))
+            return;
+
+        // Detect opposing sloped_roof 2 cells behind across an empty center attic cell!
+        GridPos localBack = BlueprintIO.RotateGridOffset(new GridPos(0, 0, -1), vis.RotY);
+        GridPos atticPos = vis.Pos + localBack;
+        GridPos oppositePos = atticPos + localBack;
+
+        bool isSpannedPair = false;
+        if (!Core.TryGetNodeAt(atticPos, out _)
+            && Core.TryGetNodeAt(oppositePos, out int oppId)
+            && Core.TryGetNode(oppId, out StructNode opp)
+            && opp.PieceId.Equals("sloped_roof", StringComparison.OrdinalIgnoreCase)
+            && (((opp.RotY + 2) & 3) == (vis.RotY & 3)))
+        {
+            isSpannedPair = true;
+        }
+
+        int targetKey = 0;
+        bool trimNegX = false;
+        bool trimPosX = false;
+        if (isSpannedPair)
+        {
+            GridPos localNegX = BlueprintIO.RotateGridOffset(new GridPos(-1, 0, 0), vis.RotY);
+            GridPos localPosX = BlueprintIO.RotateGridOffset(new GridPos(+1, 0, 0), vis.RotY);
+            trimNegX = !HasSlopedRoofAt(vis.Pos + localNegX);
+            trimPosX = !HasSlopedRoofAt(vis.Pos + localPosX);
+            targetKey = 0x100 | (trimNegX ? 1 : 0) | (trimPosX ? 2 : 0);
+        }
+
+        if (vis.CachedSlabTrimKey == targetKey)
+            return;
+
+        vis.CachedSlabTrimKey = targetKey;
+        var matSpec = _catalog.GetMaterial(vis.MaterialId);
+        float stressRatio = 0f;
+        if (Core.TryGetNode(vis.NodeId, out var node))
+        {
+            stressRatio = node.LoadRatio;
+            vis.DamageRatio = ComputeVisualDamageRatio(in node);
+        }
+
+        if (targetKey == 0)
+        {
+            var intactTmpl = _meshFactory.GetIntactTemplate(_catalog.GetPiece(vis.PieceId));
+            vis.MainMesh.Mesh = intactTmpl.MainMesh;
+            vis.MainMesh.Transform = intactTmpl.MainTransform;
+            vis.MainSurfaceRoles = intactTmpl.MainSurfaceRoles;
+            if (GodotObject.IsInstanceValid(vis.MainShape))
+            {
+                vis.MainShape.Shape = intactTmpl.CollisionShape;
+                vis.MainShape.Transform = intactTmpl.ShapeTransform;
+            }
+        }
+        else
+        {
+            var spanned = _meshFactory.GetSpannedSlopedRoofTemplate(trimNegX, trimPosX);
+            vis.MainMesh.Mesh = spanned.MainMesh;
+            vis.MainMesh.Transform = Transform3D.Identity;
+            vis.MainSurfaceRoles = spanned.SurfaceRoles;
+            if (GodotObject.IsInstanceValid(vis.MainShape))
+            {
+                vis.MainShape.Shape = spanned.CollisionShape;
+                vis.MainShape.Transform = spanned.ShapeTransform;
+            }
+        }
+
+        StructuralMeshFactory.ApplySurfaceMaterials(vis.MainMesh, vis.MainSurfaceRoles, matSpec, isGlassPane: false);
+        ApplyThermalStressToVisual(vis, stressRatio);
     }
 
     private void SyncFloorSlabPerimeterTrimAt(GridPos pos)

@@ -14,6 +14,7 @@
     <Compile Include="../src/Core/BlueprintIO.cs" LinkBase="Engine/Core" />
     <Compile Include="../src/Core/QualityGovernor.cs" LinkBase="Engine/Core" />
     <Compile Include="../src/Structural/StressGraphCore.cs" LinkBase="Engine/Structural" />
+    <Compile Include="../src/Structural/RecursiveFractureCore.cs" LinkBase="Engine/Structural" />
     <Compile Include="../src/Fluid/FluidSpatialCore.cs" LinkBase="Engine/Fluid" />
     <Compile Include="../src/Elemental/ThermalHeatCore.cs" LinkBase="Engine/Elemental" />
     <Compile Include="../src/Rewind/TimeRewindCore.cs" LinkBase="Engine/Rewind" />

@@ -29,6 +29,8 @@ public interface IStructuralEngine
     float GetPieceRipThreshold(int nodeId);
     bool RipPiece(int nodeId, Vector3 pullImpulse);
     void ApplyDamage(int nodeId, float damage, Vector3 impactPos, Vector3 impactImpulse);
+    int ApplyDamageToDebrisAt(Vector3 worldPos, float radius, float damage, float impulseForce, bool allowInstantPulverize = false);
+    bool ApplyDamageToShardBody(Node hitBody, Vector3 hitWorldPos, float damage, float impulseForce);
     void ApplyBlast(BlastEvent blast);
     void ApplyFluidImpulseAt(Vector3 worldPos, Vector3 velocity, float strength);
     void SetNodeThermalVisuals(int nodeId, float charAmount, float sootAmount, float wetness);
@@ -44,6 +46,7 @@ public interface IStructuralEngine
     int StaticPieceCount { get; }
     int ActiveShardCount { get; }
     int StaticRubbleCount { get; }
+    int ActivePulverizedCount { get; }
     IEnumerable<int> GetAllActiveNodeIds();
 }
 
@@ -69,6 +72,7 @@ public interface IElementalFireEngine
     void InjectExplosionVolume(Vector3 worldPos, float radius, float temperature, float fuel, float radialVelocity);
     void SpawnExplosionBoom(Vector3 worldPos, float radius, float impulse);
     void SpawnDustPlume(Vector3 worldPos, float radius, float intensity, Color dustTint);
+    void InjectPulverizeDust(Vector3 worldPos, float radius, string materialId, float intensity = 1.0f);
     void SpawnGroundScorch(Vector3 worldPos, float radius);
     void ExtinguishAll();
     void ApplyQualityPreset(QualityPreset preset, bool governorThrottled);

@@ -260,6 +260,12 @@ public partial class DropWeightBody : InteractivePropBody
                     }
                 }
             }
+            else if (structural != null && strike.Collider is Node shardNode && PropPhysicsUtil.IsVoronoiShardCollider(strike.Collider))
+            {
+                float shardForce = Math.Clamp(strike.ImpactSpeed * Mass * 0.035f, 35f, 320f);
+                if (structural.ApplyDamageToShardBody(shardNode, strike.Position, structuralDamage * 1.15f, shardForce))
+                    crushedStructure = true;
+            }
             else if (strike.Collider is InteractivePropBody otherProp && otherProp != this)
             {
                 otherProp.ApplyDamage(structuralDamage, crushImpulse, strike.Position);
@@ -271,6 +277,20 @@ public partial class DropWeightBody : InteractivePropBody
 
         if (strongestSpeed >= 3.2f)
         {
+            // Crush any Stage 1/2/3 shards and settled rubble piles underneath the 1400 kg footprint into crumbs & dust
+            Vector3 footCenter = new Vector3(GlobalPosition.X, GlobalPosition.Y - Spec.Height * 0.45f, GlobalPosition.Z);
+            float crushRadius = Math.Clamp(_widthMeters * 0.95f, 1.8f, 4.5f);
+            float footDamage = (strongestEnergy / 1000.0f) * dmgScale;
+            float footImpulse = Math.Clamp(strongestSpeed * Mass * 0.038f, 32f, 340f);
+            bool instantPulverize = strongestSpeed >= 13.5f;
+
+            int crushedDebris = OwnerManager != null
+                ? OwnerManager.CrushDebrisUnderFootprint(footCenter, crushRadius, footDamage, footImpulse, instantPulverize)
+                : (structural?.ApplyDamageToDebrisAt(footCenter, crushRadius, footDamage, footImpulse, instantPulverize) ?? 0);
+
+            if (crushedDebris > 0)
+                crushedStructure = true;
+
             // Keep heavy downward punch-through momentum when smashing a roof/bridge
             if (crushedStructure && strongestSpeed >= 8.0f && LinearVelocity.Y > -strongestSpeed * 0.45f)
             {

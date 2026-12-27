@@ -19,6 +19,7 @@ internal static class Program
 
         QualityAndBlueprintTests.Register(runner, repoRoot);
         StructuralStressTests.Register(runner, repoRoot);
+        RecursiveFractureTests.Register(runner);
         TimeRewindTests.Register(runner);
         ThermalHeatTests.Register(runner);
         FluidSpatialTests.Register(runner);

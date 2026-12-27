@@ -64,6 +64,14 @@ public sealed class TrimmedFloorSlabTemplate
     public Transform3D ShapeTransform { get; init; } = Transform3D.Identity;
 }
 
+public sealed class SpannedRoofTemplate
+{
+    public required Mesh MainMesh { get; init; }
+    public required SurfaceSlotRole[] SurfaceRoles { get; init; }
+    public required Shape3D CollisionShape { get; init; }
+    public Transform3D ShapeTransform { get; init; } = Transform3D.Identity;
+}
+
 public sealed class IntactPieceTemplate
 {
     public required Mesh MainMesh { get; init; }
@@ -91,9 +99,8 @@ public sealed class FractureChunkTemplate
 
 /// <summary>
 /// Loads and caches multi-surface intact, sharp triangular Voronoi-fractured .glb meshes,
-/// flush wall-to-pillar/corner seam-joiner extensions, and flush perimeter-trimmed roof slabs
-/// (preserving OuterFacade / FractureInterior / Rebar / FrameMetal / GlassPane / AsphaltRoad /
-/// RoofShingle / RoofMembrane slots) for all 13 pieces.
+/// flush wall-to-pillar/corner seam-joiner extensions, flush perimeter-trimmed roof slabs,
+/// ridge-bridging Craftsman gable roofs, and unit-scale Stage 2/3 recursive sub-shards.
 /// </summary>
 public sealed class StructuralMeshFactory
 {
@@ -104,6 +111,8 @@ public sealed class StructuralMeshFactory
     private readonly Dictionary<string, FractureChunkTemplate[]> _fractureCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<int, SeamJoinerTemplate> _seamJoinerCache = new();
     private readonly Dictionary<int, TrimmedFloorSlabTemplate> _trimmedSlabCache = new();
+    private readonly Dictionary<int, SpannedRoofTemplate> _spannedRoofCache = new();
+    private readonly Dictionary<string, FractureChunkTemplate[]> _subShardCache = new(StringComparer.OrdinalIgnoreCase);
 
     public static Vector3 ToGodot(NumVec3 v) => new(v.X, v.Y, v.Z);
     public static NumVec3 ToNum(Vector3 v) => new(v.X, v.Y, v.Z);
@@ -367,6 +376,8 @@ public sealed class StructuralMeshFactory
         _fractureCache.Clear();
         _seamJoinerCache.Clear();
         _trimmedSlabCache.Clear();
+        _spannedRoofCache.Clear();
+        _subShardCache.Clear();
     }
 
     /// <summary>
@@ -582,6 +593,251 @@ public sealed class StructuralMeshFactory
 
         _trimmedSlabCache[key] = tmpl;
         return tmpl;
+    }
+
+    /// <summary>
+    /// Returns a cached Craftsman pitched roof tile spanning seamlessly across a 3-cell-deep cabin
+    /// (front/back roof rows at z=2 and z=0 bridging over an empty center attic at z=1):
+    ///   - Eave edge at local z = +0.38m (modest 24cm overhang past the 0.14m outer wall face)
+    ///   - Ridge peak meeting opposing roof 100% flush at exact local z = -2.00m (2.38m horizontal span, ~33 deg pitch!)
+    ///   - Exposed gable ends (trimNegX / trimPosX) pull the rake eave cleanly to +-0.38m (24cm rake overhang)
+    ///     and close the triangular attic end completely with a flush solid OuterFacade gable wall at local x = 0.0m!
+    /// </summary>
+    public SpannedRoofTemplate GetSpannedSlopedRoofTemplate(bool trimNegX, bool trimPosX)
+    {
+        int key = (trimNegX ? 1 : 0) | (trimPosX ? 2 : 0);
+        if (_spannedRoofCache.TryGetValue(key, out var cached))
+            return cached;
+
+        float minX = trimNegX ? -0.380f : -1.000f;
+        float maxX = trimPosX ? +0.380f : +1.000f;
+        float widthX = Mathf.Max(0.40f, maxX - minX);
+        float centerX = (minX + maxX) * 0.5f;
+
+        // Slope geometry: local z = +0.38m (front eave) -> local z = -2.00m (center ridge)
+        const float zEave = 0.380f;
+        const float zRidge = -2.000f;
+        const float yEaveBottom = -0.060f;   // Gently overhangs below wall top plate (y=0.0m) along the 24cm eave
+        const float yRidgeBottom = 1.460f;   // Natural ~32.6 deg Craftsman gable pitch!
+        const float soffitThick = 0.095f;    // Timber rafter deck / soffit (OuterFacade)
+        const float shingleThick = 0.068f;   // Dark slate roof shingle plane (RoofShingle)
+
+        float dz = zEave - zRidge;           // 2.380m
+        float dy = yRidgeBottom - yEaveBottom; // 1.520m
+        float slopeLen = Mathf.Sqrt(dz * dz + dy * dy);
+        float pitchRad = Mathf.Atan2(dy, dz); // ~0.568 rad (~32.6 deg)
+
+        // Unit slope-normal pointing upward & forward (+Y, +Z)
+        Vector3 slopeNormal = new Vector3(0f, dz / slopeLen, dy / slopeLen);
+        Vector3 slopeMidBottom = new Vector3(centerX, (yEaveBottom + yRidgeBottom) * 0.5f, (zEave + zRidge) * 0.5f);
+        Basis slopeBasis = Basis.FromEuler(new Vector3(pitchRad, 0f, 0f));
+
+        var arrMesh = new ArrayMesh();
+        var hullMesh = new ArrayMesh();
+
+        // Surface 0: OuterFacade (timber underside soffit deck, exposed rafter tails, eaves fascia, solid triangular gable wall)
+        var stOuter = new SurfaceTool();
+        stOuter.Begin(Mesh.PrimitiveType.Triangles);
+
+        // Timber roof soffit deck (inset 2mm on interior X to prevent seam sparkle)
+        Vector3 soffitCenter = slopeMidBottom + slopeNormal * (soffitThick * 0.5f);
+        AppendRotatedBox(
+            stOuter,
+            new Vector3(widthX, soffitThick, slopeLen),
+            new Transform3D(slopeBasis, soffitCenter)
+        );
+
+        // Carved exposed underside timber rafter tails along the front eave (matching ref_cabin_flush_porch!)
+        int rafterCount = widthX >= 1.7f ? 4 : 3;
+        for (int r = 0; r < rafterCount; r++)
+        {
+            float t = (r + 0.5f) / rafterCount;
+            float rx = Mathf.Lerp(minX + 0.14f, maxX - 0.14f, t);
+            Vector3 rafterPos = new Vector3(rx, yEaveBottom + 0.04f, zEave - 0.19f);
+            AppendRotatedBox(
+                stOuter,
+                new Vector3(0.065f, 0.105f, 0.44f),
+                new Transform3D(slopeBasis, rafterPos)
+            );
+        }
+
+        // Front eaves fascia board tucked cleanly beneath the shingle drip edge
+        AppendBeveledBox(
+            stOuter,
+            new Vector3(widthX, 0.115f, 0.045f),
+            0.005f,
+            new Vector3(centerX, yEaveBottom + 0.065f, zEave - 0.015f)
+        );
+
+        // Exposed gable-end solid triangular clapboard/brick wall closing the attic completely!
+        // Placed at local x = 0.0m (exact centerline of the outer gable wall below!) from z = 0.0m -> -1.996m!
+        if (trimNegX || trimPosX)
+        {
+            const float gableHalfT = 0.136f; // 0.272m thick (4mm inset from 0.28m walls below -> zero Z-fight!)
+            float yAtWallZ0 = yEaveBottom + dy * (zEave - 0.000f) / dz + 0.03f;
+            float yAtRidge = yRidgeBottom + 0.03f;
+
+            // Triangular right-angle gable half-wall vertices in (Y, Z):
+            //   p0 = (0, 0.000)       bottom at outer wall corner
+            //   p1 = (0, -1.996)      bottom at center ridge
+            //   p2 = (yAtRidge, -1.996) peak under center ridge
+            //   p3 = (yAtWallZ0, 0.000) eaves knee height at outer wall corner
+            Vector3 l0 = new(-gableHalfT, 0.000f,  0.000f);
+            Vector3 l1 = new(-gableHalfT, 0.000f, -1.996f);
+            Vector3 l2 = new(-gableHalfT, yAtRidge, -1.996f);
+            Vector3 l3 = new(-gableHalfT, yAtWallZ0, 0.000f);
+
+            Vector3 r0 = new(+gableHalfT, 0.000f,  0.000f);
+            Vector3 r1 = new(+gableHalfT, 0.000f, -1.996f);
+            Vector3 r2 = new(+gableHalfT, yAtRidge, -1.996f);
+            Vector3 r3 = new(+gableHalfT, yAtWallZ0, 0.000f);
+
+            Vector3 gCenter = new(0f, yAtRidge * 0.35f, -1.0f);
+
+            // Outer & inner gable siding faces (quads since eave knee height yAtWallZ0 > 0)
+            AppendQuadOutward(stOuter, l0, l1, l2, l3, gCenter);
+            AppendQuadOutward(stOuter, r0, r3, r2, r1, gCenter);
+            // Bottom, ridge-butt, sloped-top, and front-corner caps
+            AppendQuadOutward(stOuter, l0, r0, r1, l1, gCenter);
+            AppendQuadOutward(stOuter, l1, r1, r2, l2, gCenter);
+            AppendQuadOutward(stOuter, l3, l2, r2, r3, gCenter);
+            AppendQuadOutward(stOuter, l0, l3, r3, r0, gCenter);
+        }
+
+        stOuter.Commit(arrMesh);
+        stOuter.Commit(hullMesh);
+
+        // Surface 1: RoofShingle (continuous dark charcoal-slate sloped upper plane + subtle course ribs + flush peak ridge cap)
+        var stShingle = new SurfaceTool();
+        stShingle.Begin(Mesh.PrimitiveType.Triangles);
+
+        Vector3 shingleCenter = slopeMidBottom + slopeNormal * (soffitThick + shingleThick * 0.5f - 0.004f);
+        AppendRotatedBox(
+            stShingle,
+            new Vector3(widthX, shingleThick, slopeLen + 0.03f),
+            new Transform3D(slopeBasis, shingleCenter)
+        );
+
+        // Molded dark charcoal-slate peak ridge cap meeting the opposite roof seamlessly at z = -2.00m
+        AppendBeveledBox(
+            stShingle,
+            new Vector3(widthX, 0.095f, 0.155f),
+            0.012f,
+            new Vector3(centerX, yRidgeBottom + soffitThick + shingleThick * 0.55f, zRidge + 0.072f)
+        );
+
+        stShingle.Commit(arrMesh);
+        stShingle.Commit(hullMesh);
+
+        // Surface 2: FrameMetal (sleek half-round dark anodized metal rain gutter along the front eave!)
+        var stMetal = new SurfaceTool();
+        stMetal.Begin(Mesh.PrimitiveType.Triangles);
+        AppendBeveledBox(
+            stMetal,
+            new Vector3(widthX, 0.068f, 0.078f),
+            0.014f,
+            new Vector3(centerX, yEaveBottom + 0.055f, zEave + 0.032f)
+        );
+        stMetal.Commit(arrMesh);
+
+        Shape3D colShape;
+        try
+        {
+            colShape = hullMesh.CreateConvexShape(clean: true, simplify: true);
+        }
+        catch
+        {
+            colShape = new BoxShape3D { Size = new Vector3(widthX, 1.45f, dz) };
+        }
+
+        var tmpl = new SpannedRoofTemplate
+        {
+            MainMesh = arrMesh,
+            SurfaceRoles = [SurfaceSlotRole.OuterFacade, SurfaceSlotRole.RoofShingle, SurfaceSlotRole.FrameMetal],
+            CollisionShape = colShape,
+            ShapeTransform = Transform3D.Identity
+        };
+
+        _spannedRoofCache[key] = tmpl;
+        return tmpl;
+    }
+
+    /// <summary>
+    /// Returns cached unit-scale (Scale = 1.0, Jolt-safe!) material-authentic sub-shard meshes &amp; convex hulls
+    /// for Stage 2 (SecondaryShard: half-bricks, short cedar splinters, concrete wedges, bent metal strips, glass chips)
+    /// and Stage 3 (MicroCrumb: tiny crumbling brick corners, wood slivers, gravel pebbles, metal/glass flecks).
+    /// </summary>
+    public FractureChunkTemplate[] GetSubShardTemplates(MaterialSpec mat, DebrisBreakStage stage)
+    {
+        string family = ResolveFractureMaterialFamily(mat);
+        int stageKey = stage == DebrisBreakStage.MicroCrumb ? 3 : 2;
+        string cacheKey = $"sub|{family}|s{stageKey}";
+
+        if (_subShardCache.TryGetValue(cacheKey, out var cached))
+            return cached;
+
+        const int variantCount = 4;
+        var results = new FractureChunkTemplate[variantCount];
+        bool isMicro = stageKey == 3;
+        var rng = new Random(family.GetHashCode() ^ (stageKey * 7919));
+
+        for (int i = 0; i < variantCount; i++)
+        {
+            Vector3 size = family switch
+            {
+                "brick" => isMicro
+                    ? new Vector3(0.085f + (float)rng.NextDouble() * 0.045f, 0.055f + (float)rng.NextDouble() * 0.03f, 0.075f + (float)rng.NextDouble() * 0.035f)
+                    : new Vector3(0.17f + (float)rng.NextDouble() * 0.08f, 0.085f + (float)rng.NextDouble() * 0.05f, 0.12f + (float)rng.NextDouble() * 0.06f),
+                "wood" => isMicro
+                    ? new Vector3(0.18f + (float)rng.NextDouble() * 0.10f, 0.035f + (float)rng.NextDouble() * 0.02f, 0.032f + (float)rng.NextDouble() * 0.018f)
+                    : new Vector3(0.38f + (float)rng.NextDouble() * 0.16f, 0.065f + (float)rng.NextDouble() * 0.035f, 0.055f + (float)rng.NextDouble() * 0.025f),
+                "steel" => isMicro
+                    ? new Vector3(0.12f + (float)rng.NextDouble() * 0.06f, 0.08f + (float)rng.NextDouble() * 0.04f, 0.028f)
+                    : new Vector3(0.26f + (float)rng.NextDouble() * 0.10f, 0.18f + (float)rng.NextDouble() * 0.07f, 0.042f),
+                "glass" => isMicro
+                    ? new Vector3(0.10f + (float)rng.NextDouble() * 0.06f, 0.08f + (float)rng.NextDouble() * 0.05f, 0.018f)
+                    : new Vector3(0.22f + (float)rng.NextDouble() * 0.09f, 0.16f + (float)rng.NextDouble() * 0.08f, 0.024f),
+                _ => isMicro // concrete gravel pebbles / crumbs
+                    ? new Vector3(0.095f + (float)rng.NextDouble() * 0.05f, 0.075f + (float)rng.NextDouble() * 0.04f, 0.085f + (float)rng.NextDouble() * 0.045f)
+                    : new Vector3(0.22f + (float)rng.NextDouble() * 0.09f, 0.16f + (float)rng.NextDouble() * 0.07f, 0.16f + (float)rng.NextDouble() * 0.07f)
+            };
+
+            ArrayMesh mesh = BuildTriangularWedgeShardMesh(
+                size,
+                upperHalf: (i & 1) == 0,
+                addRebar: false,
+                rng,
+                out ArrayMesh hullMesh,
+                out SurfaceSlotRole[] roles
+            );
+
+            Shape3D shape;
+            try
+            {
+                shape = hullMesh.CreateConvexShape(clean: true, simplify: true);
+                if (shape is ConvexPolygonShape3D convex)
+                {
+                    convex.Margin = 0.003f;
+                }
+            }
+            catch
+            {
+                shape = new BoxShape3D { Size = size * 0.8f };
+            }
+
+            results[i] = new FractureChunkTemplate
+            {
+                ChunkMesh = mesh,
+                SurfaceRoles = family == "glass" ? [SurfaceSlotRole.GlassPane, SurfaceSlotRole.GlassPane] : roles,
+                ChunkShape = shape,
+                LocalOffset = Vector3.Zero,
+                MassFraction = isMicro ? 0.15f : 0.35f,
+                BoundingRadius = Mathf.Max(0.045f, size.Length() * 0.45f)
+            };
+        }
+
+        _subShardCache[cacheKey] = results;
+        return results;
     }
 
     public IntactPieceTemplate GetIntactTemplate(PieceSpec piece)

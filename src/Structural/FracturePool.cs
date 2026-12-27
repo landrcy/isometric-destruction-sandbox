@@ -7,11 +7,13 @@ using Godot;
 namespace DestructionSandbox.Structural;
 
 /// <summary>
-/// Pre-warmed Voronoi shard RigidBody3D pool and persistent static rubble manager.
+/// Pre-warmed Voronoi shard RigidBody3D pool, persistent static rubble manager, and
+/// 3-Stage Recursive Shatter-To-Pure-Dust runtime engine (driven by pure-C# RecursiveFractureCore).
 /// Enforces QualityPreset.MaxActiveShards (200/350/500/800) and MaxStaticRubble (400/700/1000/1500),
 /// accelerated shrink-cull under the 33ms Emergency Frame Governor, strict Golden Rule shrink-cull
 /// (disable collision + freeze first, scale ONLY child MeshInstance3D), void-fall parking below Y = -40m
-/// for 15s Hold-Ctrl+Z rewind, and throttled impact audio.
+/// for 15s Hold-Ctrl+Z rewind (including dust -> crumbs -> sub-shards -> primary chunks un-pulverization!),
+/// hologram frontier digitize bursts, and throttled impact/crumble audio.
 /// </summary>
 public partial class FracturePool : Node3D
 {
@@ -19,15 +21,18 @@ public partial class FracturePool : Node3D
     public const float VoidUnparkY = -38.0f;
     private const int PrewarmShardCount = 160;
     private const float ImpactVelocityThreshold = 2.8f;
+    private const float CrushImpactVelocityThreshold = 11.5f;
     private const float ShardAudioCooldownSec = 0.16f;
     private const float TinyShardRadiusThreshold = 0.42f;
+    private const float PruneIntervalSec = 0.50f;
 
     private enum ShardState
     {
         Pooled = 0,
         Active = 1,
         Shrinking = 2,
-        VoidParked = 3
+        VoidParked = 3,
+        RetiredForRewind = 4
     }
 
     private sealed class ShardSlot
@@ -38,6 +43,8 @@ public partial class FracturePool : Node3D
 
         public ShardState State;
         public int RewindBodyId;
+        public int DebrisId;
+        public DebrisBreakStage BreakStage = DebrisBreakStage.PrimaryChunk;
         public bool RegisteredWithRewind;
         public string MaterialId = "concrete";
         public string AudioBankId = "concrete";
@@ -66,18 +73,43 @@ public partial class FracturePool : Node3D
     private sealed class RubbleSlot
     {
         public MeshInstance3D MeshNode = null!;
+        public int DebrisId;
+        public DebrisBreakStage BreakStage = DebrisBreakStage.PrimaryChunk;
         public string MaterialId = "concrete";
         public bool IsGlassPane;
         public SurfaceSlotRole[] SurfaceRoles = [SurfaceSlotRole.OuterFacade];
+        public Vector3 LocalOffset;
+        public float CharAmount;
+        public float SootAmount;
+        public float Wetness;
         public float BoundingRadius;
         public float AgeSinceConvertSec;
         public bool HiddenForRewind;
+        public bool RetiredByBreak;
         public bool Shrinking;
         public float ShrinkTimer;
         public float ShrinkDuration = 0.35f;
     }
 
+    private readonly struct PendingCrushHit
+    {
+        public readonly int DebrisId;
+        public readonly Vector3 HitPos;
+        public readonly float Damage;
+        public readonly float Impulse;
+
+        public PendingCrushHit(int debrisId, Vector3 hitPos, float damage, float impulse)
+        {
+            DebrisId = debrisId;
+            HitPos = hitPos;
+            Damage = damage;
+            Impulse = impulse;
+        }
+    }
+
     private StructuralMeshFactory _meshFactory = null!;
+    private SandboxDataCatalog _catalog = null!;
+    private RecursiveFractureCore _recursiveCore = null!;
     private Node3D _activeRoot = null!;
     private Node3D _rubbleRoot = null!;
 
@@ -85,13 +117,29 @@ public partial class FracturePool : Node3D
     private readonly List<ShardSlot> _activeShards = new(512);
     private readonly List<ShardSlot> _shrinkingShards = new(128);
     private readonly List<ShardSlot> _voidParkedShards = new(128);
+    private readonly List<ShardSlot> _retiredRewindShards = new(128);
     private readonly List<RubbleSlot> _staticRubble = new(1024);
+
+    // O(1) lookup tables for recursive hit routing & 15s rewind restoration
+    private readonly Dictionary<int, ShardSlot> _debrisToShard = new(512);
+    private readonly Dictionary<int, RubbleSlot> _debrisToRubble = new(512);
+    private readonly Dictionary<ulong, ShardSlot> _bodyIdToShard = new(512);
+
+    // Pre-allocated scratch buffers (zero per-frame allocations)
+    private readonly List<SubShardSpawnEvent> _childSpawnScratch = new(64);
+    private readonly List<PulverizeDustEvent> _dustScratch = new(64);
+    private readonly List<int> _restoredIdScratch = new(64);
+    private readonly List<int> _unbornIdScratch = new(64);
+    private readonly List<int> _expiredIdScratch = new(64);
+    private readonly List<PendingCrushHit> _pendingCrushScratch = new(16);
 
     private int _maxActiveShards = 500;
     private int _maxStaticRubble = 1000;
     private bool _governorThrottled;
     private int _variantCounter;
     private int _nextShardBodyId = 200_000;
+    private float _simTime;
+    private float _pruneTimer;
     private float _prevRewindBufferedSec;
     private readonly Random _rng = new(1337);
 
@@ -118,24 +166,36 @@ public partial class FracturePool : Node3D
             for (int i = 0; i < _staticRubble.Count; i++)
             {
                 var rub = _staticRubble[i];
-                if (!rub.HiddenForRewind && GodotObject.IsInstanceValid(rub.MeshNode) && rub.MeshNode.Visible)
+                if (!rub.HiddenForRewind && !rub.RetiredByBreak && GodotObject.IsInstanceValid(rub.MeshNode) && rub.MeshNode.Visible)
                     count++;
             }
             return count;
         }
     }
 
+    public int ActivePulverizedCount => _recursiveCore?.ActivePulverizedCount ?? 0;
     public int MaxActiveShards => _maxActiveShards;
     public int MaxStaticRubble => _maxStaticRubble;
+    public RecursiveFractureCore RecursiveCore => EnsureRecursiveCore();
 
-    public void Initialize(StructuralMeshFactory meshFactory)
+    public void Initialize(StructuralMeshFactory meshFactory, SandboxDataCatalog? catalog = null)
     {
         _meshFactory = meshFactory;
+        _catalog = catalog ?? SandboxServices.Instance?.Catalog ?? SandboxDataCatalog.CreateDefaults();
+        _recursiveCore = new RecursiveFractureCore(_catalog);
+    }
+
+    private RecursiveFractureCore EnsureRecursiveCore()
+    {
+        _catalog ??= SandboxServices.Instance?.Catalog ?? SandboxDataCatalog.CreateDefaults();
+        _recursiveCore ??= new RecursiveFractureCore(_catalog);
+        return _recursiveCore;
     }
 
     public override void _Ready()
     {
         _meshFactory ??= new StructuralMeshFactory();
+        EnsureRecursiveCore();
 
         _activeRoot = new Node3D { Name = "ActiveVoronoiShards" };
         _rubbleRoot = new Node3D { Name = "PersistentStaticRubble" };
@@ -156,7 +216,7 @@ public partial class FracturePool : Node3D
     }
 
     /// <summary>
-    /// Spawns Voronoi fracture chunks for a shattered architectural piece.
+    /// Spawns Stage 1 texture-aligned Voronoi fracture chunks for a shattered architectural piece.
     /// </summary>
     public void SpawnPieceFracture(
         PieceSpec piece,
@@ -224,6 +284,454 @@ public partial class FracturePool : Node3D
         );
     }
 
+    // -------------------------------------------------------------------------
+    // Wave 9 Recursive Shatter-To-Pure-Dust API (Stage 1 -> 2 -> 3 -> Pure Dust!)
+    // -------------------------------------------------------------------------
+
+    /// <summary>
+    /// Directly damages a specific active Voronoi shard RigidBody3D hit by a raycast / tool impact.
+    /// Splits Stage 1 -> Stage 2 -> Stage 3 -> Pulverized Pure Dust (0 solid pieces left!).
+    /// </summary>
+    public bool ApplyDamageToShardBody(Node hitBody, Vector3 hitWorldPos, float damage, float impulseForce)
+    {
+        if (hitBody == null || damage <= 0f) return false;
+        EnsureRecursiveCore();
+
+        ShardSlot? slot = ResolveShardFromNode(hitBody);
+        if (slot == null || slot.State != ShardState.Active || slot.DebrisId <= 0)
+            return false;
+
+        if (!GodotObject.IsInstanceValid(slot.Body) || slot.Body.IsQueuedForDeletion())
+            return false;
+
+        Vector3 shardPos = slot.Body.GlobalPosition;
+        _recursiveCore.UpdatePosition(slot.DebrisId, StructuralMeshFactory.ToNum(shardPos));
+
+        _childSpawnScratch.Clear();
+        _dustScratch.Clear();
+
+        var outcome = _recursiveCore.ApplyDamage(
+            slot.DebrisId,
+            damage,
+            StructuralMeshFactory.ToNum(hitWorldPos),
+            _simTime,
+            allowInstantPulverize: false,
+            _childSpawnScratch,
+            _dustScratch
+        );
+
+        if (outcome == DebrisOutcomeKind.Damaged)
+        {
+            // Survived hit: deepen texture-aligned crack mask & kick shard physically
+            if (_recursiveCore.TryGetRecord(slot.DebrisId, out var rec) && rec.MaxHp > 0.01f)
+            {
+                float dmgRatio = Mathf.Clamp(1.0f - rec.Hp / rec.MaxHp, 0.35f, 1.0f);
+                slot.MeshNode.SetInstanceShaderParameter("u_damage_ratio", dmgRatio);
+            }
+
+            if (impulseForce > 0.01f && !slot.Body.Freeze)
+            {
+                Vector3 dir = shardPos - hitWorldPos;
+                dir = dir.LengthSquared() > 0.001f ? dir.Normalized() : Vector3.Up;
+                dir = (dir + new Vector3(0f, 0.25f, 0f)).Normalized();
+                slot.Body.Sleeping = false;
+                slot.Body.ApplyCentralImpulse(dir * Mathf.Min(impulseForce * 0.45f, slot.Body.Mass * 26f));
+                slot.SettleTimer = 0f;
+            }
+            return false;
+        }
+
+        // Parent split to Stage+1 OR pulverized cleanly to pure dust!
+        RetireShardForBreak(slot);
+        EmitSubShardsAndDust(hitWorldPos, impulseForce);
+        return true;
+    }
+
+    /// <summary>
+    /// Applies damage across all active shards AND settled static rubble within radius.
+    /// Splits Stage 1 -> Stage 2 -> Stage 3 -> Pure Dust (0 solid pieces left!).
+    /// Low-impulse small ticks (impulseForce <= 0.001f && damage < 18f) act as thermal fire burn
+    /// targeting only flammable wood shards so wood splinters burn completely to ash/dust.
+    /// </summary>
+    public int ApplyDamageToDebrisAt(
+        Vector3 worldPos,
+        float radius,
+        float damage,
+        float impulseForce,
+        bool allowInstantPulverize = false)
+    {
+        if (radius <= 0.01f || damage <= 0f) return 0;
+        EnsureRecursiveCore();
+
+        // Keep live Jolt positions synced in RecursiveFractureCore before radius query
+        SyncActiveShardPositionsToCore();
+
+        _childSpawnScratch.Clear();
+        _dustScratch.Clear();
+
+        bool isThermalFireTick = !allowInstantPulverize && impulseForce <= 0.001f;
+        int brokenCount;
+
+        if (isThermalFireTick)
+        {
+            brokenCount = _recursiveCore.ApplyThermalBurn(
+                StructuralMeshFactory.ToNum(worldPos),
+                radius,
+                heatAmount: Mathf.Clamp(damage * 0.28f, 0.45f, 4.0f),
+                dt: 0.35f,
+                _simTime,
+                _childSpawnScratch,
+                _dustScratch
+            );
+
+            // Visually char flammable wood shards & rubble caught inside fire heat
+            float rSq = radius * radius;
+            for (int i = 0; i < _activeShards.Count; i++)
+            {
+                var s = _activeShards[i];
+                if (s.State != ShardState.Active || !GodotObject.IsInstanceValid(s.Body)) continue;
+                if (s.Body.GlobalPosition.DistanceSquaredTo(worldPos) > rSq) continue;
+                var m = _catalog.GetMaterial(s.MaterialId);
+                if (m.Flammability > 0.05f)
+                {
+                    s.CharAmount = Mathf.Clamp(s.CharAmount + 0.14f, 0f, 1f);
+                    s.MeshNode.SetInstanceShaderParameter("u_char", s.CharAmount);
+                }
+            }
+        }
+        else
+        {
+            brokenCount = _recursiveCore.ApplyRadiusDamage(
+                StructuralMeshFactory.ToNum(worldPos),
+                radius,
+                damage,
+                _simTime,
+                allowInstantPulverize,
+                _childSpawnScratch,
+                _dustScratch
+            );
+        }
+
+        // Retire any active shards or settled static rubble whose RecursiveFractureCore record just broke/pulverized
+        if (_dustScratch.Count > 0)
+        {
+            for (int i = 0; i < _dustScratch.Count; i++)
+            {
+                int brokenId = _dustScratch[i].DebrisId;
+                if (_debrisToShard.TryGetValue(brokenId, out var shardSlot) && shardSlot.State == ShardState.Active)
+                {
+                    RetireShardForBreak(shardSlot);
+                }
+                else if (_debrisToRubble.TryGetValue(brokenId, out var rubSlot) && !rubSlot.RetiredByBreak)
+                {
+                    RetireRubbleForBreak(rubSlot);
+                }
+            }
+
+            EmitSubShardsAndDust(worldPos, impulseForce);
+        }
+
+        // Push surviving active shards outward & update their visual pre-crack mask
+        if (!isThermalFireTick)
+        {
+            float rSq = radius * radius;
+            for (int i = 0; i < _activeShards.Count; i++)
+            {
+                var slot = _activeShards[i];
+                if (slot.State != ShardState.Active || !GodotObject.IsInstanceValid(slot.Body) || slot.Body.Freeze)
+                    continue;
+
+                Vector3 delta = slot.Body.GlobalPosition - worldPos;
+                float distSq = delta.LengthSquared();
+                if (distSq > rSq) continue;
+
+                if (slot.DebrisId > 0 && _recursiveCore.TryGetRecord(slot.DebrisId, out var rec) && rec.Active && rec.MaxHp > 0.01f)
+                {
+                    float dmgRatio = Mathf.Clamp(1.0f - rec.Hp / rec.MaxHp, 0.35f, 1.0f);
+                    slot.MeshNode.SetInstanceShaderParameter("u_damage_ratio", dmgRatio);
+                }
+
+                if (impulseForce > 0.01f)
+                {
+                    float dist = Mathf.Sqrt(distSq);
+                    float falloff = Mathf.Clamp(1.0f - dist / radius, 0.15f, 1f);
+                    Vector3 dir = dist > 0.01f ? delta / dist : Vector3.Up;
+                    dir = (dir + new Vector3(0f, 0.32f, 0f)).Normalized();
+                    slot.Body.Sleeping = false;
+                    slot.Body.ApplyCentralImpulse(dir * Mathf.Min(impulseForce * falloff * 0.45f, slot.Body.Mass * 28f));
+                    slot.SettleTimer = 0f;
+                }
+            }
+        }
+
+        return brokenCount;
+    }
+
+    private ShardSlot? ResolveShardFromNode(Node node)
+    {
+        Node? cur = node;
+        for (int depth = 0; depth < 3 && cur != null; depth++)
+        {
+            if (cur is RigidBody3D rb && _bodyIdToShard.TryGetValue(rb.GetInstanceId(), out var slot))
+                return slot;
+            if (cur.HasMeta("debris_id"))
+            {
+                int did = cur.GetMeta("debris_id").AsInt32();
+                if (_debrisToShard.TryGetValue(did, out var byId))
+                    return byId;
+            }
+            cur = cur.GetParent();
+        }
+        return null;
+    }
+
+    private void SyncActiveShardPositionsToCore()
+    {
+        for (int i = 0; i < _activeShards.Count; i++)
+        {
+            var slot = _activeShards[i];
+            if (slot.DebrisId > 0 && slot.State == ShardState.Active && GodotObject.IsInstanceValid(slot.Body))
+            {
+                _recursiveCore.UpdatePosition(slot.DebrisId, StructuralMeshFactory.ToNum(slot.Body.GlobalPosition));
+            }
+        }
+    }
+
+    private void RetireShardForBreak(ShardSlot slot)
+    {
+        if (slot.State != ShardState.Active) return;
+
+        _activeShards.Remove(slot);
+
+        if (GodotObject.IsInstanceValid(slot.Body) && !slot.Body.IsQueuedForDeletion())
+        {
+            slot.Body.CollisionLayer = 0;
+            slot.Body.CollisionMask = 0;
+            slot.Body.FreezeMode = RigidBody3D.FreezeModeEnum.Kinematic;
+            slot.Body.Freeze = true;
+            slot.Body.LinearVelocity = Vector3.Zero;
+            slot.Body.AngularVelocity = Vector3.Zero;
+            slot.Body.Sleeping = true;
+            slot.Body.Visible = false;
+        }
+
+        slot.State = ShardState.RetiredForRewind;
+        _retiredRewindShards.Add(slot);
+    }
+
+    private static void RetireRubbleForBreak(RubbleSlot rub)
+    {
+        rub.RetiredByBreak = true;
+        if (GodotObject.IsInstanceValid(rub.MeshNode))
+        {
+            rub.MeshNode.Visible = false;
+        }
+    }
+
+    private void EmitSubShardsAndDust(Vector3 sourceWorldPos, float impulseForce)
+    {
+        // 1. Spawn Stage 2 & Stage 3 smaller sub-shards (unit-scale Jolt-safe meshes!)
+        if (_childSpawnScratch.Count > 0)
+        {
+            // Under heavy throttling, cap recursive burst cleanly to keep >= 30 FPS
+            int maxSpawn = _governorThrottled ? Math.Min(_childSpawnScratch.Count, 24) : Math.Min(_childSpawnScratch.Count, 72);
+            EnforceActiveBudget(maxSpawn);
+
+            ITimeRewindEngine? rewind = SandboxServices.Instance?.TimeRewind;
+            bool rewinding = rewind is { IsRewinding: true };
+
+            for (int i = 0; i < maxSpawn; i++)
+            {
+                var child = _childSpawnScratch[i];
+                SpawnRecursiveSubShard(child, sourceWorldPos, impulseForce, rewind, rewinding);
+            }
+        }
+
+        // 2. Emit rich material-colored pulverization dust clouds + powdery crumble audio
+        if (_dustScratch.Count > 0)
+        {
+            IElementalFireEngine? fire = SandboxServices.Instance?.ElementalFire;
+            IAudioEngine? audio = SandboxServices.Instance?.Audio;
+
+            // Coalesce huge dust bursts cleanly while ensuring every pure pulverize reads dramatically!
+            int dustStride = Math.Max(1, _dustScratch.Count / 10);
+            int audioCap = 3;
+
+            for (int i = 0; i < _dustScratch.Count; i++)
+            {
+                var d = _dustScratch[i];
+                bool emitDust = d.WasPurePulverize ? (i % Math.Max(1, _dustScratch.Count / 12) == 0) : (i % dustStride == 0);
+                Vector3 dPos = StructuralMeshFactory.ToGodot(d.WorldPos);
+
+                if (emitDust && fire != null)
+                {
+                    fire.InjectPulverizeDust(dPos, d.Radius, d.MaterialId, d.Intensity);
+                }
+
+                if (audioCap > 0 && audio != null)
+                {
+                    var mat = _catalog.GetMaterial(d.MaterialId);
+                    audio.PlayImpact(new ImpactAudioEvent(
+                        mat.AudioBankId,
+                        d.WorldPos,
+                        d.WasPurePulverize ? 18.0f : 12.5f,
+                        IsShatter: true
+                    ));
+                    audioCap--;
+                }
+            }
+        }
+    }
+
+    private void SpawnRecursiveSubShard(
+        SubShardSpawnEvent child,
+        Vector3 sourceWorldPos,
+        float impulseForce,
+        ITimeRewindEngine? rewind,
+        bool rewinding)
+    {
+        var mat = _catalog.GetMaterial(child.MaterialId);
+        bool isGlass = mat.Id.Equals("glass", StringComparison.OrdinalIgnoreCase);
+        var templates = _meshFactory.GetSubShardTemplates(mat, child.Stage);
+        if (templates.Length == 0) return;
+
+        var tmpl = templates[(child.ChildId + child.ChildIndex) % templates.Length];
+        ShardSlot slot = AcquireShardSlot();
+        if (slot == null) return;
+
+        // Inherit thermal charring/soot/wetness and local triplanar offset from parent if available
+        float charAmt = 0f, sootAmt = 0f, wetness = 0f;
+        Vector3 parentVel = Vector3.Zero;
+        Vector3 triplanarOffset = new(
+            ((child.ChildId * 37) % 100) * 0.015f,
+            ((child.ChildId * 53) % 100) * 0.015f,
+            ((child.ChildId * 19) % 100) * 0.015f
+        );
+
+        if (_debrisToShard.TryGetValue(child.ParentId, out var parentShard))
+        {
+            charAmt = parentShard.CharAmount;
+            sootAmt = parentShard.SootAmount;
+            wetness = parentShard.Wetness;
+            parentVel = parentShard.PrevVelocity * 0.55f;
+            triplanarOffset = parentShard.LocalOffset + new Vector3(
+                (child.ChildIndex - 1) * 0.14f,
+                (child.ChildIndex % 2) * 0.09f,
+                0f
+            );
+        }
+        else if (_debrisToRubble.TryGetValue(child.ParentId, out var parentRub))
+        {
+            charAmt = parentRub.CharAmount;
+            sootAmt = parentRub.SootAmount;
+            wetness = parentRub.Wetness;
+            triplanarOffset = parentRub.LocalOffset + new Vector3((child.ChildIndex - 1) * 0.14f, 0.06f, 0f);
+        }
+
+        Vector3 spawnPos = StructuralMeshFactory.ToGodot(child.WorldPos);
+        Basis randBasis = Basis.FromEuler(new Vector3(
+            ((float)_rng.NextDouble() - 0.5f) * Mathf.Pi * 1.4f,
+            ((float)_rng.NextDouble() - 0.5f) * Mathf.Pi * 2.0f,
+            ((float)_rng.NextDouble() - 0.5f) * Mathf.Pi * 1.4f
+        ));
+
+        slot.State = ShardState.Active;
+        slot.RewindBodyId = _nextShardBodyId++;
+        slot.DebrisId = child.ChildId;
+        slot.BreakStage = child.Stage;
+        slot.MaterialId = mat.Id;
+        slot.AudioBankId = isGlass ? "glass" : mat.AudioBankId;
+        slot.IsGlassPane = isGlass;
+        slot.SurfaceRoles = tmpl.SurfaceRoles;
+        slot.DustTint = StructuralMeshFactory.GetMaterialDustTint(mat);
+        slot.DustIntensityScale = StructuralMeshFactory.GetMaterialDustIntensityScale(mat);
+        slot.RelativeMass = Mathf.Max(0.03f, child.Stage == DebrisBreakStage.MicroCrumb ? 0.08f : 0.22f);
+        slot.BoundingRadius = Mathf.Max(0.05f, tmpl.BoundingRadius);
+        slot.LocalOffset = triplanarOffset;
+        slot.CharAmount = charAmt;
+        slot.SootAmount = sootAmt;
+        slot.Wetness = wetness;
+        slot.AgeSec = 0f;
+        slot.SettleTimer = 0f;
+        slot.ShrinkTimer = 0f;
+        slot.AudioCooldown = 0.10f;
+        slot.TriggeredEdgeDigitize = false;
+        slot.EdgeDigitizeCooldown = 0f;
+        slot.EdgeDigitizePulses = 0;
+
+        slot.MeshNode.Mesh = tmpl.ChunkMesh;
+        StructuralMeshFactory.ApplySurfaceMaterials(slot.MeshNode, tmpl.SurfaceRoles, mat, isGlass);
+        slot.MeshNode.Scale = Vector3.One;
+        StructuralMeshFactory.ApplyInstanceThermalStress(
+            slot.MeshNode,
+            charAmt,
+            sootAmt,
+            wetness,
+            stressRatio: 0f,
+            localTriplanar: true,
+            damageRatio: child.Stage == DebrisBreakStage.MicroCrumb ? 0.80f : 0.55f,
+            localTriplanarOffset: triplanarOffset
+        );
+
+        slot.ShapeNode.Shape = tmpl.ChunkShape;
+        slot.ShapeNode.Scale = Vector3.One;
+
+        float massKg = child.Stage == DebrisBreakStage.MicroCrumb ? 1.2f : 4.2f;
+        slot.Body.Mass = Mathf.Max(0.8f, massKg * Mathf.Clamp(mat.MassMultiplier, 0.35f, 3.0f));
+        slot.Body.LinearDamp = child.Stage == DebrisBreakStage.MicroCrumb ? 0.16f : 0.10f;
+        slot.Body.AngularDamp = child.Stage == DebrisBreakStage.MicroCrumb ? 0.22f : 0.14f;
+        slot.Body.GlobalTransform = new Transform3D(randBasis, spawnPos);
+        slot.Body.Scale = Vector3.One;
+        slot.Body.ResetPhysicsInterpolation();
+        slot.Body.CollisionLayer = StructuralLayers.VoronoiShard;
+        slot.Body.CollisionMask = StructuralLayers.ShardMask;
+        slot.Body.Freeze = false;
+        slot.Body.Sleeping = false;
+        slot.Body.Visible = true;
+        slot.Body.SetMeta("material_id", mat.Id);
+        slot.Body.SetMeta("is_voronoi_shard", true);
+        slot.Body.SetMeta("debris_id", slot.DebrisId);
+        slot.Body.SetMeta("break_stage", (int)slot.BreakStage);
+
+        // Brisk outward scatter + modest upward pop so crumbling piles visibly shower into sub-shards & crumbs!
+        Vector3 radialOut = spawnPos - sourceWorldPos;
+        if (radialOut.LengthSquared() < 0.002f)
+        {
+            radialOut = new Vector3((float)_rng.NextDouble() - 0.5f, 0.45f, (float)_rng.NextDouble() - 0.5f);
+        }
+        radialOut = (radialOut.Normalized() + new Vector3(0f, 0.42f, 0f)).Normalized();
+
+        float kickMag = Mathf.Clamp(1.8f + impulseForce * 0.022f + (float)_rng.NextDouble() * 2.2f, 1.8f, 16.0f);
+        Vector3 finalVel = parentVel + radialOut * kickMag;
+        if (finalVel.Length() > 38f) finalVel = finalVel.Normalized() * 38f;
+
+        float spinMag = child.Stage == DebrisBreakStage.MicroCrumb ? 14.0f : 10.5f;
+        Vector3 angSpin = new(
+            ((float)_rng.NextDouble() - 0.5f) * spinMag,
+            ((float)_rng.NextDouble() - 0.5f) * spinMag,
+            ((float)_rng.NextDouble() - 0.5f) * spinMag
+        );
+
+        slot.Body.LinearVelocity = finalVel;
+        slot.Body.AngularVelocity = angSpin;
+        slot.PrevVelocity = finalVel;
+
+        _debrisToShard[slot.DebrisId] = slot;
+        _bodyIdToShard[slot.Body.GetInstanceId()] = slot;
+
+        if (rewind != null && !rewinding)
+        {
+            rewind.RegisterTrackedBody(slot.RewindBodyId, slot.Body, child.Stage == DebrisBreakStage.MicroCrumb ? "crumb" : "sub_shard");
+            slot.RegisteredWithRewind = true;
+        }
+        else
+        {
+            slot.RegisteredWithRewind = false;
+        }
+
+        _activeShards.Add(slot);
+    }
+
     private void SpawnChunksInternal(
         FractureChunkTemplate[] chunks,
         MaterialSpec mat,
@@ -240,6 +748,8 @@ public partial class FracturePool : Node3D
         List<int>? outSpawnedBodyIds,
         Aabb? glassBounds = null)
     {
+        EnsureRecursiveCore();
+
         // Under heavy governor throttling, spawn slightly fewer tiny chunks per shatter to preserve 30+ FPS
         int step = _governorThrottled && chunks.Length > 6 ? 2 : 1;
         int spawnCount = (chunks.Length + step - 1) / step;
@@ -284,9 +794,18 @@ public partial class FracturePool : Node3D
             Vector3 worldPos = pieceWorldXform * localPos;
             Basis worldBasis = pieceWorldXform.Basis.Orthonormalized();
 
+            int debrisId = _recursiveCore.RegisterPrimaryChunk(
+                StructuralMeshFactory.ToNum(worldPos),
+                tmpl.BoundingRadius,
+                isGlassPane ? "glass" : mat.Id,
+                _simTime
+            );
+
             slot.State = ShardState.Active;
             slot.RewindBodyId = _nextShardBodyId++;
-            slot.MaterialId = mat.Id;
+            slot.DebrisId = debrisId;
+            slot.BreakStage = DebrisBreakStage.PrimaryChunk;
+            slot.MaterialId = isGlassPane ? "glass" : mat.Id;
             slot.AudioBankId = isGlassPane ? "glass" : mat.AudioBankId;
             slot.IsGlassPane = isGlassPane;
             slot.SurfaceRoles = tmpl.SurfaceRoles;
@@ -394,8 +913,10 @@ public partial class FracturePool : Node3D
             slot.Body.Freeze = false;
             slot.Body.Sleeping = false;
             slot.Body.Visible = true;
-            slot.Body.SetMeta("material_id", mat.Id);
+            slot.Body.SetMeta("material_id", slot.MaterialId);
             slot.Body.SetMeta("is_voronoi_shard", true);
+            slot.Body.SetMeta("debris_id", slot.DebrisId);
+            slot.Body.SetMeta("break_stage", (int)slot.BreakStage);
 
             // Compute physically authentic shard velocity: base body velocity + angular lever arm + material break scatter
             Vector3 radialOut = worldPos - pieceCenterWorld;
@@ -430,6 +951,9 @@ public partial class FracturePool : Node3D
             slot.Body.AngularVelocity = angSpin;
             slot.PrevVelocity = finalVel;
 
+            _debrisToShard[slot.DebrisId] = slot;
+            _bodyIdToShard[slot.Body.GetInstanceId()] = slot;
+
             if (rewind != null && !rewinding)
             {
                 rewind.RegisterTrackedBody(slot.RewindBodyId, slot.Body, isGlassPane ? "glass_shard" : "shard");
@@ -449,6 +973,7 @@ public partial class FracturePool : Node3D
     {
         float dt = (float)delta;
         if (dt <= 0f) return;
+        EnsureRecursiveCore();
 
         ITimeRewindEngine? rewind = SandboxServices.Instance?.TimeRewind;
         bool isRewinding = rewind is { IsRewinding: true };
@@ -458,18 +983,129 @@ public partial class FracturePool : Node3D
             : 0f;
         _prevRewindBufferedSec = curBuffered;
 
+        if (isRewinding)
+        {
+            _simTime = Mathf.Max(0f, _simTime - rewindDelta);
+            ApplyRecursiveRewindStep();
+        }
+        else
+        {
+            _simTime += dt;
+            _pruneTimer += dt;
+            if (_pruneTimer >= PruneIntervalSec)
+            {
+                _pruneTimer = 0f;
+                PruneExpiredRetiredDebris();
+            }
+        }
+
         UpdateActiveShards(dt, isRewinding);
         UpdateVoidParkedShards(isRewinding);
         UpdateShrinkingShards(dt);
         UpdateStaticRubble(dt, isRewinding, rewindDelta);
     }
 
+    private void ApplyRecursiveRewindStep()
+    {
+        _restoredIdScratch.Clear();
+        _unbornIdScratch.Clear();
+        _recursiveCore.RewindToTime(_simTime, _restoredIdScratch, _unbornIdScratch);
+
+        // Hide sub-shards that haven't been born yet at _simTime
+        for (int i = 0; i < _unbornIdScratch.Count; i++)
+        {
+            int did = _unbornIdScratch[i];
+            if (_debrisToShard.TryGetValue(did, out var slot) && GodotObject.IsInstanceValid(slot.Body))
+            {
+                slot.Body.Visible = false;
+                slot.Body.CollisionLayer = 0;
+                slot.Body.CollisionMask = 0;
+                slot.Body.Freeze = true;
+            }
+            else if (_debrisToRubble.TryGetValue(did, out var rub) && GodotObject.IsInstanceValid(rub.MeshNode))
+            {
+                rub.HiddenForRewind = true;
+                rub.MeshNode.Visible = false;
+            }
+        }
+
+        // Restore parent chunks that were split or pulverized AFTER _simTime (dust -> crumbs -> sub-shards -> primary!)
+        for (int i = 0; i < _restoredIdScratch.Count; i++)
+        {
+            int did = _restoredIdScratch[i];
+            if (_debrisToShard.TryGetValue(did, out var slot) && slot.State == ShardState.RetiredForRewind)
+            {
+                _retiredRewindShards.Remove(slot);
+                slot.State = ShardState.Active;
+                if (GodotObject.IsInstanceValid(slot.Body))
+                {
+                    slot.Body.Visible = true;
+                }
+                _activeShards.Add(slot);
+            }
+            else if (_debrisToRubble.TryGetValue(did, out var rub) && rub.RetiredByBreak)
+            {
+                rub.RetiredByBreak = false;
+                if (!rub.HiddenForRewind && GodotObject.IsInstanceValid(rub.MeshNode))
+                {
+                    rub.MeshNode.Visible = true;
+                }
+            }
+        }
+    }
+
+    private void PruneExpiredRetiredDebris()
+    {
+        _expiredIdScratch.Clear();
+        int expired = _recursiveCore.PruneExpiredHistory(_simTime, _expiredIdScratch);
+        if (expired <= 0) return;
+
+        for (int i = 0; i < _expiredIdScratch.Count; i++)
+        {
+            int did = _expiredIdScratch[i];
+            if (_debrisToShard.Remove(did, out var slot) && slot.State == ShardState.RetiredForRewind)
+            {
+                _retiredRewindShards.Remove(slot);
+                ReturnSlotToPool(slot);
+            }
+            else if (_debrisToRubble.Remove(did, out var rub) && rub.RetiredByBreak)
+            {
+                _staticRubble.Remove(rub);
+                if (GodotObject.IsInstanceValid(rub.MeshNode))
+                {
+                    rub.MeshNode.QueueFree();
+                }
+            }
+        }
+    }
+
     /// <summary>
     /// Called by StructuralEngine when Hold-Ctrl+Z releases so unborn shards/rubble are pruned immediately
-    /// and surviving active shards resume Jolt physics with clean velocity/audio state.
+    /// and surviving/un-pulverized active shards resume Jolt physics with clean velocity/audio state.
     /// </summary>
     public void OnRewindCommitted()
     {
+        EnsureRecursiveCore();
+        _expiredIdScratch.Clear();
+        _recursiveCore.CommitAtTime(_simTime, _expiredIdScratch);
+
+        for (int i = 0; i < _expiredIdScratch.Count; i++)
+        {
+            int did = _expiredIdScratch[i];
+            if (_debrisToShard.Remove(did, out var unbornSlot))
+            {
+                _activeShards.Remove(unbornSlot);
+                _retiredRewindShards.Remove(unbornSlot);
+                ReturnSlotToPool(unbornSlot);
+            }
+            else if (_debrisToRubble.Remove(did, out var unbornRub))
+            {
+                _staticRubble.Remove(unbornRub);
+                if (GodotObject.IsInstanceValid(unbornRub.MeshNode))
+                    unbornRub.MeshNode.QueueFree();
+            }
+        }
+
         for (int i = _activeShards.Count - 1; i >= 0; i--)
         {
             var slot = _activeShards[i];
@@ -486,6 +1122,10 @@ public partial class FracturePool : Node3D
                 continue;
             }
 
+            slot.Body.CollisionLayer = StructuralLayers.VoronoiShard;
+            slot.Body.CollisionMask = StructuralLayers.ShardMask;
+            slot.Body.Freeze = false;
+            slot.Body.Sleeping = false;
             slot.PrevVelocity = slot.Body.LinearVelocity;
             slot.AudioCooldown = 0.14f;
             slot.SettleTimer = 0f;
@@ -496,12 +1136,18 @@ public partial class FracturePool : Node3D
             var rub = _staticRubble[i];
             if (!GodotObject.IsInstanceValid(rub.MeshNode))
             {
+                if (rub.DebrisId > 0) _debrisToRubble.Remove(rub.DebrisId);
                 _staticRubble.RemoveAt(i);
                 continue;
             }
 
             if (rub.HiddenForRewind || rub.AgeSinceConvertSec < 0f)
             {
+                if (rub.DebrisId > 0)
+                {
+                    _debrisToRubble.Remove(rub.DebrisId);
+                    _recursiveCore.UnregisterPermanent(rub.DebrisId);
+                }
                 rub.MeshNode.QueueFree();
                 _staticRubble.RemoveAt(i);
             }
@@ -520,6 +1166,8 @@ public partial class FracturePool : Node3D
         float halfCore = StructuralMeshFactory.GetSolidCoreHalfExtent();
         int dustBudgetThisTick = 3;
         int digitizeBudgetThisTick = 3;
+
+        _pendingCrushScratch.Clear();
 
         for (int i = _activeShards.Count - 1; i >= 0; i--)
         {
@@ -582,12 +1230,18 @@ public partial class FracturePool : Node3D
                 continue;
             }
 
-            // Detect significant shard collision impact for throttled foley audio + impact dust puffs
+            // Detect significant shard collision impact for throttled foley audio, impact dust puffs & high-speed crush breaks!
             Vector3 curVel = slot.Body.LinearVelocity;
-            if (slot.AudioCooldown <= 0f && slot.Body.GetContactCount() > 0)
+            if (slot.Body.GetContactCount() > 0)
             {
                 float dv = (slot.PrevVelocity - curVel).Length();
-                if (dv >= ImpactVelocityThreshold)
+                if (slot.AgeSec >= 0.22f && dv >= CrushImpactVelocityThreshold && slot.DebrisId > 0 && _pendingCrushScratch.Count < 8)
+                {
+                    float crushDmg = (dv - 9.5f) * 4.2f * Mathf.Max(0.45f, slot.RelativeMass * 2.4f);
+                    _pendingCrushScratch.Add(new PendingCrushHit(slot.DebrisId, shardPos, crushDmg, dv * 0.55f));
+                }
+
+                if (slot.AudioCooldown <= 0f && dv >= ImpactVelocityThreshold)
                 {
                     float energy = 0.5f * slot.RelativeMass * dv * dv;
                     if (energy >= 2.2f)
@@ -619,9 +1273,7 @@ public partial class FracturePool : Node3D
             }
             slot.PrevVelocity = curVel;
 
-            // Convert settled shards into lightweight persistent static rubble (only on/above baseplate).
-            // Keeping fresh settled shards as sleeping tracked rigid bodies for a few seconds preserves
-            // smooth reverse trajectories when the player taps/holds Ctrl+Z shortly after a blast.
+            // Convert settled shards into lightweight persistent static rubble (still recursively breakable via DebrisId!)
             if (!slot.Body.Freeze && shardPos.Y > -4.0f)
             {
                 bool slowEnough = slot.Body.Sleeping ||
@@ -642,6 +1294,20 @@ public partial class FracturePool : Node3D
                 }
             }
         }
+
+        // Flush deferred high-velocity crush breaks cleanly outside the active shard loop!
+        if (!isRewinding && _pendingCrushScratch.Count > 0)
+        {
+            for (int c = 0; c < _pendingCrushScratch.Count; c++)
+            {
+                var hit = _pendingCrushScratch[c];
+                if (_debrisToShard.TryGetValue(hit.DebrisId, out var slot) && slot.State == ShardState.Active)
+                {
+                    ApplyDamageToShardBody(slot.Body, hit.HitPos, hit.Damage, hit.Impulse);
+                }
+            }
+            _pendingCrushScratch.Clear();
+        }
     }
 
     private void UpdateVoidParkedShards(bool isRewinding)
@@ -651,12 +1317,10 @@ public partial class FracturePool : Node3D
             var slot = _voidParkedShards[i];
             if (!GodotObject.IsInstanceValid(slot.Body) || slot.Body.IsQueuedForDeletion())
             {
-                // TimeRewind expired and freed this parked shard after 15s grace
                 _voidParkedShards.RemoveAt(i);
                 continue;
             }
 
-            // If TimeRewind restored this shard above Y = -38m and released rewind, resume live tracking!
             if (!isRewinding && slot.Body.Visible && !slot.Body.Freeze && slot.Body.GlobalPosition.Y > VoidUnparkY)
             {
                 _voidParkedShards.RemoveAt(i);
@@ -701,6 +1365,7 @@ public partial class FracturePool : Node3D
             var rub = _staticRubble[i];
             if (!GodotObject.IsInstanceValid(rub.MeshNode))
             {
+                if (rub.DebrisId > 0) _debrisToRubble.Remove(rub.DebrisId);
                 _staticRubble.RemoveAt(i);
                 continue;
             }
@@ -724,6 +1389,11 @@ public partial class FracturePool : Node3D
             float remaining = 1.0f - rub.ShrinkTimer / Mathf.Max(0.02f, rub.ShrinkDuration);
             if (remaining <= 0.02f)
             {
+                if (rub.DebrisId > 0)
+                {
+                    _debrisToRubble.Remove(rub.DebrisId);
+                    _recursiveCore.UnregisterPermanent(rub.DebrisId);
+                }
                 rub.MeshNode.QueueFree();
                 _staticRubble.RemoveAt(i);
             }
@@ -736,8 +1406,10 @@ public partial class FracturePool : Node3D
 
     private void ConvertShardToStaticRubble(ShardSlot slot)
     {
+        int transferredDebrisId = slot.DebrisId;
         if (GodotObject.IsInstanceValid(slot.Body) && slot.MeshNode.Mesh != null)
         {
+            Vector3 worldPos = slot.Body.GlobalPosition;
             var rubbleMesh = new MeshInstance3D
             {
                 Mesh = slot.MeshNode.Mesh,
@@ -761,16 +1433,33 @@ public partial class FracturePool : Node3D
                 localTriplanarOffset: slot.LocalOffset
             );
 
-            _staticRubble.Add(new RubbleSlot
+            var rub = new RubbleSlot
             {
                 MeshNode = rubbleMesh,
+                DebrisId = transferredDebrisId,
+                BreakStage = slot.BreakStage,
                 MaterialId = slot.MaterialId,
                 IsGlassPane = slot.IsGlassPane,
                 SurfaceRoles = slot.SurfaceRoles,
+                LocalOffset = slot.LocalOffset,
+                CharAmount = slot.CharAmount,
+                SootAmount = slot.SootAmount,
+                Wetness = slot.Wetness,
                 BoundingRadius = slot.BoundingRadius,
                 AgeSinceConvertSec = 0f,
-                HiddenForRewind = false
-            });
+                HiddenForRewind = false,
+                RetiredByBreak = false
+            };
+            _staticRubble.Add(rub);
+
+            // Transfer DebrisId ownership from active shard to resting rubble so explosions & tools can still shatter it!
+            if (transferredDebrisId > 0)
+            {
+                _debrisToShard.Remove(transferredDebrisId);
+                _debrisToRubble[transferredDebrisId] = rub;
+                _recursiveCore.UpdatePosition(transferredDebrisId, StructuralMeshFactory.ToNum(worldPos));
+                slot.DebrisId = 0;
+            }
 
             EnforceRubbleBudget();
         }
@@ -784,6 +1473,14 @@ public partial class FracturePool : Node3D
             return;
 
         UnregisterRewindIfNeeded(slot);
+
+        if (slot.DebrisId > 0)
+        {
+            _debrisToShard.Remove(slot.DebrisId);
+            _recursiveCore.UnregisterPermanent(slot.DebrisId);
+            slot.DebrisId = 0;
+        }
+        _bodyIdToShard.Remove(slot.Body.GetInstanceId());
 
         // GOLDEN RULE: disable collision layer/mask + freeze FIRST, then shrink ONLY child MeshInstance3D!
         slot.Body.CollisionLayer = 0;
@@ -808,7 +1505,6 @@ public partial class FracturePool : Node3D
         int toCull = Math.Min(overflow, _activeShards.Count);
         for (int i = 0; i < toCull; i++)
         {
-            // Cull oldest active shards first (FIFO order)
             var oldest = _activeShards[0];
             _activeShards.RemoveAt(0);
             BeginShardShrinkCull(oldest, accelerated: _governorThrottled);
@@ -820,7 +1516,7 @@ public partial class FracturePool : Node3D
         int nonShrinking = 0;
         for (int i = 0; i < _staticRubble.Count; i++)
         {
-            if (!_staticRubble[i].Shrinking) nonShrinking++;
+            if (!_staticRubble[i].Shrinking && !_staticRubble[i].RetiredByBreak) nonShrinking++;
         }
 
         int overflow = nonShrinking - _maxStaticRubble;
@@ -829,7 +1525,7 @@ public partial class FracturePool : Node3D
         for (int i = 0; i < _staticRubble.Count && overflow > 0; i++)
         {
             var rub = _staticRubble[i];
-            if (!rub.Shrinking)
+            if (!rub.Shrinking && !rub.RetiredByBreak)
             {
                 rub.Shrinking = true;
                 rub.ShrinkTimer = 0f;
@@ -843,8 +1539,20 @@ public partial class FracturePool : Node3D
     {
         Vector3 origin = StructuralMeshFactory.ToGodot(blast.WorldOrigin);
         float radius = Mathf.Max(0.5f, blast.Radius * 1.25f);
-        float radiusSq = radius * radius;
 
+        // First recursively shatter/pulverize existing rubble & chunks inside the blast wave!
+        if (blast.StructuralDamage > 1.0f)
+        {
+            ApplyDamageToDebrisAt(
+                origin,
+                blast.Radius * 1.15f,
+                blast.StructuralDamage * 0.65f,
+                blast.Impulse * 0.45f,
+                allowInstantPulverize: false
+            );
+        }
+
+        float radiusSq = radius * radius;
         for (int i = 0; i < _activeShards.Count; i++)
         {
             var slot = _activeShards[i];
@@ -931,6 +1639,15 @@ public partial class FracturePool : Node3D
         }
         _voidParkedShards.Clear();
 
+        for (int i = _retiredRewindShards.Count - 1; i >= 0; i--)
+        {
+            ReturnSlotToPool(_retiredRewindShards[i]);
+        }
+        _retiredRewindShards.Clear();
+
+        _debrisToShard.Clear();
+        _bodyIdToShard.Clear();
+
         if (clearRubble)
         {
             for (int i = 0; i < _staticRubble.Count; i++)
@@ -941,11 +1658,16 @@ public partial class FracturePool : Node3D
                 }
             }
             _staticRubble.Clear();
+            _debrisToRubble.Clear();
+            _recursiveCore?.ClearAll();
+            _simTime = 0f;
         }
     }
 
     public void RefreshMaterials(SandboxDataCatalog catalog)
     {
+        _catalog = catalog;
+
         for (int i = 0; i < _activeShards.Count; i++)
         {
             var slot = _activeShards[i];
@@ -1034,8 +1756,16 @@ public partial class FracturePool : Node3D
     {
         UnregisterRewindIfNeeded(slot);
 
+        if (slot.DebrisId > 0)
+        {
+            _debrisToShard.Remove(slot.DebrisId);
+            slot.DebrisId = 0;
+        }
+
         if (!GodotObject.IsInstanceValid(slot.Body) || slot.Body.IsQueuedForDeletion())
             return;
+
+        _bodyIdToShard.Remove(slot.Body.GetInstanceId());
 
         slot.Body.CollisionLayer = 0;
         slot.Body.CollisionMask = 0;

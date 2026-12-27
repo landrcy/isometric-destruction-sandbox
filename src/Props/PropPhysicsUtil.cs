@@ -24,7 +24,7 @@ public static class PhysicsLayers
     public const uint SolidWorld       = Baseplate | StaticStructure | CompoundIsland | VoronoiShard | InteractiveProp;
     public const uint Destructible     = StaticStructure | CompoundIsland | VoronoiShard | InteractiveProp;
     public const uint GrabbableDynamic = CompoundIsland | VoronoiShard | InteractiveProp;
-    public const uint C4Attachable     = Baseplate | StaticStructure | CompoundIsland | InteractiveProp;
+    public const uint C4Attachable     = Baseplate | StaticStructure | CompoundIsland | VoronoiShard | InteractiveProp;
     public const uint PropCollideMask  = Baseplate | StaticStructure | CompoundIsland | VoronoiShard | InteractiveProp | ToolProjectile;
 }
 
@@ -354,6 +354,16 @@ public static class PropPhysicsUtil
     public static bool HasPhysicsLayer(GodotObject? collider, uint layerMask)
     {
         return collider is CollisionObject3D co && (co.CollisionLayer & layerMask) != 0;
+    }
+
+    /// <summary>
+    /// Returns true if the collider is an active Stage 1/2/3 fractured debris shard.
+    /// </summary>
+    public static bool IsVoronoiShardCollider(GodotObject? collider)
+    {
+        if (HasPhysicsLayer(collider, PhysicsLayers.VoronoiShard))
+            return true;
+        return collider is Node n && n.HasMeta("is_voronoi_shard");
     }
 
     /// <summary>

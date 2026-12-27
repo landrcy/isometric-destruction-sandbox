@@ -34,6 +34,8 @@ public partial class GodHandTool : Node3D, IDemolitionTool
     private float _liftPlaneY = 2.5f;
     private Vector3 _dynamicTargetPos;
     private Vector3 _smoothedVelocity;
+    private Vector2 _grabStartMousePos;
+    private float _grabHeldSec;
 
     // Static building rip state (Layer 2)
     private int _ripNodeId = -1;
@@ -129,9 +131,29 @@ public partial class GodHandTool : Node3D, IDemolitionTool
 
         if (@event is InputEventMouseButton mb)
         {
-            if (mb.ButtonIndex == MouseButton.Right && mb.Pressed && _state != GrabState.Idle)
+            if (mb.ButtonIndex == MouseButton.Right && mb.Pressed)
             {
-                ResetInteraction(flingDynamic: false);
+                if (_state != GrabState.Idle)
+                {
+                    ResetInteraction(flingDynamic: false);
+                    return;
+                }
+
+                if (!pointerOverUi)
+                {
+                    // Right-Click when idle delivers a focused Telekinetic Crush Strike onto any Stage 1/2/3 shard or resting rubble
+                    bool crushed = ToolController.Instance?.TrySmashDebrisAtCursor(
+                        camera,
+                        mb.Position,
+                        damage: 125f,
+                        impulseForce: 52f,
+                        splashRadius: 1.55f
+                    ) ?? false;
+                    if (crushed && ToolRaycastUtil.TryAimWorldPoint(camera, mb.Position, PhysicsLayers.SolidWorld, out Vector3 crushPos, out _, out _))
+                    {
+                        PropPhysicsUtil.SpawnBlastFlashVfx(this, crushPos, 1.5f, AmberCol);
+                    }
+                }
                 return;
             }
 
@@ -144,8 +166,40 @@ public partial class GodHandTool : Node3D, IDemolitionTool
                 }
                 else if (_state != GrabState.Idle)
                 {
-                    // Always release cleanly even if pointer moved over HUD
-                    ResetInteraction(flingDynamic: true);
+                    // Quick tap (< 0.22s and < 10px drag) on a broken VoronoiShard shatters it down a stage toward pure dust!
+                    bool isQuickShardTap = _state == GrabState.GrabbingDynamic
+                        && _grabbedBody != null
+                        && GodotObject.IsInstanceValid(_grabbedBody)
+                        && PropPhysicsUtil.IsVoronoiShardCollider(_grabbedBody)
+                        && _grabHeldSec < 0.22f
+                        && mb.Position.DistanceTo(_grabStartMousePos) < 10.0f;
+
+                    if (isQuickShardTap && _grabbedBody != null)
+                    {
+                        Vector3 hitPos = _grabbedBody.GlobalPosition;
+                        int hitCount = ToolController.Instance?.ApplyToolDebrisImpact(
+                            _grabbedBody,
+                            hitPos,
+                            splashRadius: 1.15f,
+                            damage: 98f,
+                            impulseForce: 40f
+                        ) ?? 0;
+
+                        if (hitCount > 0)
+                        {
+                            SandboxServices.Instance?.Camera?.AddTrauma(0.10f);
+                            SandboxServices.Instance?.Audio?.PlayImpact(
+                                new ImpactAudioEvent("concrete", PropPhysicsUtil.ToSys(hitPos), 65f, true)
+                            );
+                            PropPhysicsUtil.SpawnBlastFlashVfx(this, hitPos, 1.25f, AmberCol);
+                        }
+                        ResetInteraction(flingDynamic: false);
+                    }
+                    else
+                    {
+                        // Always release cleanly even if pointer moved over HUD
+                        ResetInteraction(flingDynamic: true);
+                    }
                 }
             }
         }
@@ -160,6 +214,7 @@ public partial class GodHandTool : Node3D, IDemolitionTool
         switch (_state)
         {
             case GrabState.GrabbingDynamic:
+                _grabHeldSec += dt;
                 UpdateDynamicDragTarget(camera, mousePos);
                 DrawDynamicGrabVisuals();
                 break;
@@ -218,7 +273,7 @@ public partial class GodHandTool : Node3D, IDemolitionTool
 
     private void TryBeginGrabOrRip(Camera3D camera, Vector2 screenPos)
     {
-        uint mask = PhysicsLayers.GrabbableDynamic | PhysicsLayers.StaticStructure;
+        uint mask = PhysicsLayers.GrabbableDynamic | PhysicsLayers.StaticStructure | PhysicsLayers.Baseplate;
         if (!ToolRaycastUtil.TryRaycast(camera, screenPos, mask, out RaycastHit hit))
             return;
 
@@ -227,6 +282,8 @@ public partial class GodHandTool : Node3D, IDemolitionTool
         {
             _state = GrabState.GrabbingDynamic;
             _grabbedBody = rb;
+            _grabStartMousePos = screenPos;
+            _grabHeldSec = 0f;
             _liftPlaneY = MathF.Max(rb.GlobalPosition.Y + 2.0f, 2.5f);
             _dynamicTargetPos = new Vector3(rb.GlobalPosition.X, _liftPlaneY, rb.GlobalPosition.Z);
             _smoothedVelocity = Vector3.Zero;
@@ -252,7 +309,14 @@ public partial class GodHandTool : Node3D, IDemolitionTool
                 _ripPullForce = 0f;
                 _ripElapsed = 0f;
                 SandboxServices.Instance?.Audio?.PlayUiClick(0.92f);
+                return;
             }
+        }
+
+        // Priority 3: Clicking settled static rubble resting on the baseplate -> crack/pulverize into crumbs & dust!
+        if (ToolController.Instance?.TrySmashDebrisAtCursor(camera, screenPos, damage: 98f, impulseForce: 38f, splashRadius: 1.45f) == true)
+        {
+            PropPhysicsUtil.SpawnBlastFlashVfx(this, hit.Position, 1.25f, AmberCol);
         }
     }
 

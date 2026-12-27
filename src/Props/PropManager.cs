@@ -151,6 +151,24 @@ public partial class PropManager : Node3D, IPropManager
         PropPhysicsUtil.SpawnBlastFlashVfx(_vfxContainer ?? this, worldPos, radius, coreColor);
     }
 
+    /// <summary>
+    /// Crushes active Stage 1/2/3 shards and settled static rubble directly underneath a heavy
+    /// prop impact footprint (e.g., 1400 kg Drop-Weight slam) down into crumbs and pure dust.
+    /// </summary>
+    public int CrushDebrisUnderFootprint(
+        Vector3 worldPos,
+        float radius,
+        float damage,
+        float impulseForce,
+        bool allowInstantPulverize = false)
+    {
+        var structural = SandboxServices.Instance?.Structural;
+        if (structural == null || radius <= 0.01f || damage <= 0f)
+            return 0;
+
+        return structural.ApplyDamageToDebrisAt(worldPos, radius, damage, impulseForce, allowInstantPulverize);
+    }
+
     private void PruneDeadProps()
     {
         for (int i = _props.Count - 1; i >= 0; i--)

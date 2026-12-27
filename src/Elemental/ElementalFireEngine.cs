@@ -47,6 +47,12 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
     private MeshInstance3D _volumeMesh = null!;
     private ShaderMaterial? _raymarchMaterial;
     private ImageTexture3D? _volumeTex;
+    // Half-resolution per-voxel material dust tint (RGB8) so brick/wood/concrete pulverize clouds keep their own colour
+    private ImageTexture3D? _tintTex;
+    private byte[][] _tintSliceBytes = Array.Empty<byte[]>();
+    private Godot.Collections.Array<Image> _tintSliceImages = new();
+    private const float DebrisBurnIntervalSec = 0.35f;
+    private float _lastDebrisBurnSimTime = -1000f;
     private Godot.Collections.Array<Image> _sliceImages = new();
     private byte[][] _sliceBytes = Array.Empty<byte[]>();
     private readonly byte[] _occupancyScratch = new byte[OccNx * OccNy * OccNz];
@@ -440,6 +446,37 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         _volumeDirty = true;
     }
 
+    /// <summary>
+    /// Final stage of recursive fracture: a chunk dissolves into pure material-tinted powder.
+    /// Brick → terracotta, wood → sawdust tan, concrete → pale grey, steel → dark grey grit, glass → pale blue-white.
+    /// </summary>
+    public void InjectPulverizeDust(Vector3 worldPos, float radius, string materialId, float intensity = 1.0f)
+    {
+        if (intensity <= 0.02f || _pyro == null) return;
+
+        Color tint = PulverizeTintFor(materialId);
+        float clampedInt = Math.Clamp(intensity, 0.25f, 2.4f);
+        float clampedRad = Math.Clamp(radius, 0.95f, 4.8f);
+
+        // Keep the global fallback albedo drifting toward recent debris so untinted voxels still read correctly
+        _currentDustTint = _currentDustTint.Lerp(tint, Math.Clamp(0.18f * clampedInt, 0.08f, 0.40f));
+        _raymarchMaterial?.SetShaderParameter("u_dust_tint", new Vector3(_currentDustTint.R, _currentDustTint.G, _currentDustTint.B));
+
+        _pyro.InjectPulverizeDust(ToSys(worldPos), clampedRad, clampedInt, new SysVec3(tint.R, tint.G, tint.B));
+        _volumeDirty = true;
+        _volumeMesh.Visible = true;
+    }
+
+    private static Color PulverizeTintFor(string? materialId)
+    {
+        string m = (materialId ?? string.Empty).ToLowerInvariant();
+        if (m.Contains("brick")) return Color.FromHtml("#C77A57");
+        if (m.Contains("wood") || m.Contains("timber")) return Color.FromHtml("#C9A474");
+        if (m.Contains("steel") || m.Contains("metal") || m.Contains("iron")) return Color.FromHtml("#6C737C");
+        if (m.Contains("glass")) return Color.FromHtml("#C8DCE6");
+        return Color.FromHtml("#B8B4AC"); // concrete / default masonry powder
+    }
+
     public void SpawnGroundScorch(Vector3 worldPos, float radius)
     {
         if (_scorchMeshes.Count == 0) return;
@@ -754,6 +791,26 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         }
 
         _volumeTex.Update(_sliceImages);
+
+        UploadDustTintTexture();
+    }
+
+    private void UploadDustTintTexture()
+    {
+        if (_tintTex == null || _tintSliceBytes.Length != _pyro.TintNz)
+            return;
+
+        _pyro.PackDustTintToRgb8Slices(_tintSliceBytes);
+        int minZ = _pyro.LastPackedTintMinZ;
+        int maxZ = _pyro.LastPackedTintMaxZ;
+        if (minZ > maxZ) return;
+
+        int tnx = _pyro.TintNx;
+        int tny = _pyro.TintNy;
+        for (int z = minZ; z <= maxZ; z++)
+            _tintSliceImages[z].SetData(tnx, tny, false, Image.Format.Rgb8, _tintSliceBytes[z]);
+
+        _tintTex.Update(_tintSliceImages);
     }
 
     private void ApplyStepOutput(ThermalStepOutput output, float simTime)
@@ -784,6 +841,19 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             {
                 var hz = output.PropHeatZones[i];
                 props.ApplyHeatToProps(ToGd(hz.WorldPos), hz.Radius, hz.HeatAmount);
+            }
+        }
+
+        // Fire keeps eating loose wood splinters & rubble: Stage 1 → 2 → 3 → ash dust (thermal tick: impulse 0)
+        if (structural != null && output.PropHeatZones.Count > 0
+            && (simTime - _lastDebrisBurnSimTime >= DebrisBurnIntervalSec || simTime < _lastDebrisBurnSimTime))
+        {
+            _lastDebrisBurnSimTime = simTime;
+            int zones = Math.Min(output.PropHeatZones.Count, 16);
+            for (int i = 0; i < zones; i++)
+            {
+                var hz = output.PropHeatZones[i];
+                structural.ApplyDamageToDebrisAt(ToGd(hz.WorldPos), MathF.Min(hz.Radius, 3.2f), 6.0f, 0f, false);
             }
         }
 
@@ -1007,6 +1077,21 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         if (err != Error.Ok)
             GD.PushWarning($"[ElementalFireEngine] ImageTexture3D.Create returned {err}");
 
+        int tnx = _pyro.TintNx;
+        int tny = _pyro.TintNy;
+        int tnz = _pyro.TintNz;
+        _tintSliceBytes = new byte[tnz][];
+        _tintSliceImages = new Godot.Collections.Array<Image>();
+        for (int z = 0; z < tnz; z++)
+        {
+            _tintSliceBytes[z] = new byte[tnx * tny * 3];
+            _tintSliceImages.Add(Image.CreateFromData(tnx, tny, false, Image.Format.Rgb8, _tintSliceBytes[z]));
+        }
+        _tintTex = new ImageTexture3D();
+        var tintErr = _tintTex.Create(Image.Format.Rgb8, tnx, tny, tnz, false, _tintSliceImages);
+        if (tintErr != Error.Ok)
+            GD.PushWarning($"[ElementalFireEngine] Dust tint ImageTexture3D.Create returned {tintErr}");
+
         var boxSize = ToGd(_pyro.WorldSize);
         var boxCenter = ToGd((_pyro.WorldMin + _pyro.WorldMax) * 0.5f);
 
@@ -1025,6 +1110,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
                 RenderPriority = 6 // Composite cleanly after opaque & SSFR water, behind micro-embers
             };
             _raymarchMaterial.SetShaderParameter("u_volume_tex", _volumeTex);
+            _raymarchMaterial.SetShaderParameter("u_dust_tint_tex", _tintTex);
             _raymarchMaterial.SetShaderParameter("u_vol_min", ToGd(_pyro.WorldMin));
             _raymarchMaterial.SetShaderParameter("u_vol_max", ToGd(_pyro.WorldMax));
             _raymarchMaterial.SetShaderParameter("u_dust_tint", new Vector3(_currentDustTint.R, _currentDustTint.G, _currentDustTint.B));

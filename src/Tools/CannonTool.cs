@@ -92,10 +92,25 @@ public partial class CannonTool : Node3D, IDemolitionTool
                 }
                 else if (_isDragging)
                 {
-                    // Release fires cannon even if cursor slid over UI
+                    // Release fires cannon even if cursor slid over UI; quick click without dragback directly smashes targeted shard/rubble
                     UpdateSlingshotAim(camera, mb.Position);
                     if (_hasValidAim)
+                    {
                         FireVolley();
+                    }
+                    else if (!pointerOverUi)
+                    {
+                        var cfg = SandboxServices.Instance?.Catalog?.Tools?.Cannon ?? new CannonConfig();
+                        bool smashed = ToolController.Instance?.TrySmashDebrisAtCursor(
+                            camera,
+                            mb.Position,
+                            damage: MathF.Max(75f, cfg.StructuralDamage * 0.55f),
+                            impulseForce: MathF.Max(35f, cfg.BlastImpulse * 0.22f),
+                            splashRadius: 1.45f
+                        ) ?? false;
+                        if (smashed)
+                            PropPhysicsUtil.SpawnBlastFlashVfx(_shellsContainer, _anchorSurfacePos, 1.4f, new Color(1.0f, 0.72f, 0.30f));
+                    }
 
                     _isDragging = false;
                     _gizmo.Clear();
@@ -444,7 +459,7 @@ public partial class CannonShellBody : RigidBody3D
         Vector3 hitNormal = _impactNormal;
         Vector3 impactDir = _prevVelocity.LengthSquared() > 0.1f ? _prevVelocity.Normalized() : -hitNormal;
 
-        // Direct shatter strike on hit static structural node
+        // Direct shatter strike on hit static structural node, debris shard, or interactive prop
         if (services?.Structural != null && PropPhysicsUtil.HasPhysicsLayer(_impactCollider, PhysicsLayers.StaticStructure))
         {
             int nodeId = PropPhysicsUtil.TryResolveStructuralNodeId(_impactCollider, hitPos, hitNormal);
@@ -457,6 +472,15 @@ public partial class CannonShellBody : RigidBody3D
                     impactDir * (_blastImpulse * 0.9f)
                 );
             }
+        }
+        else if (services?.Structural != null && _impactCollider is Node shardNode && PropPhysicsUtil.IsVoronoiShardCollider(_impactCollider))
+        {
+            services.Structural.ApplyDamageToShardBody(
+                shardNode,
+                hitPos,
+                _structuralDamage * 1.15f,
+                Math.Clamp(_blastImpulse * 0.45f, 40f, 260f)
+            );
         }
         else if (_impactCollider is InteractivePropBody prop)
         {
@@ -478,6 +502,14 @@ public partial class CannonShellBody : RigidBody3D
         }
         else
         {
+            // Pure kinetic iron shell (no blast): still crushes surrounding shards & settled rubble under impact!
+            services?.Structural?.ApplyDamageToDebrisAt(
+                hitPos,
+                MathF.Max(1.65f, _caliberRadius * 4.5f),
+                _structuralDamage,
+                Math.Clamp(_blastImpulse * 0.45f, 45f, 260f),
+                allowInstantPulverize: _structuralDamage >= 260f
+            );
             services?.Audio?.PlayImpact(new ImpactAudioEvent("concrete", PropPhysicsUtil.ToSys(hitPos), 140f, true));
             services?.Camera?.AddTrauma(0.26f);
         }

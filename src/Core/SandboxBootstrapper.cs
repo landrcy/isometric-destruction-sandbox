@@ -13,19 +13,20 @@ namespace DestructionSandbox.Core;
 /// Deterministic root scene bootstrapper for SandboxMain.tscn.
 /// Wires AgX filmic studio lighting (key sun, cool rim fill, WorldEnvironment), instantiates all 12 runtime
 /// engines &amp; UI layers deterministically in code (zero fragile .tscn script UID mismatches), applies startup
-/// DaylightPhotoStudio + TelephotoIsometric (16°) defaults, stamps the 4-building Houdini Architectural Showcase
-/// onto the infinite concrete-to-hologram baseplate, saves the F9 quick snapshot, and drives the 8-shot automated
-/// cinema verification pipeline via --verify-shots=&lt;output_dir&gt;.
+/// DaylightPhotoStudio + TelephotoIsometric (16°) defaults, stamps the 4-building Architectural Showcase
+/// onto the infinite concrete-to-hologram baseplate, saves the F9 quick snapshot, and drives both:
+///   - --verify-shots=&lt;output_dir&gt; : 11-shot cinema &amp; recursive-pulverization verification + 4-tier telemetry
+///   - --record-video=&lt;output_dir&gt; : 240-frame (10.0s @ 24 fps) live cinema video capture (frame_0000.jpg..frame_0239.jpg)
 /// </summary>
 public partial class SandboxBootstrapper : Node3D
 {
     private readonly record struct ShowcasePlacement(string BlueprintName, GridPos OriginOffset, int RotY);
 
     // Balanced architectural diorama across the 64m solid concrete core (grid [-16..+15]) framed cleanly at Yaw=45°:
-    // - Office Tower: center-left hero anchor
-    // - Truss Bridge: spanning across center-right with open 10m central gap
-    // - Timber Cottage: foreground-left with sweeping gable porch & barrel facing viewer
-    // - Brick Warehouse + Barrel/Fuel Depot: foreground-right with open loading dock facing viewer
+    // - Office Tower: center-left hero skyscraper (5x7x5)
+    // - Truss Bridge: clean single-deck riveted steel Warren through-truss highway bridge (9x3x3)
+    // - Timber Cottage: 100% flush 4-corner honey-cedar Craftsman cabin (4x3x3)
+    // - Brick Warehouse + Barrel/Fuel Depot: weathered red-brick factory with twin roll-up bays (6x3x5)
     private static readonly ShowcasePlacement[] DefaultShowcaseLayout =
     [
         new("office_tower", new GridPos(-11, 0, -5), 0),
@@ -60,6 +61,7 @@ public partial class SandboxBootstrapper : Node3D
         public int StaticPieces { get; set; }
         public int ActiveShards { get; set; }
         public int StaticRubble { get; set; }
+        public int ActivePulverizedCount { get; set; }
         public int ActiveWaterParticles { get; set; }
         public int BurningNodes { get; set; }
         public int RewindFramesBuffered { get; set; }
@@ -96,6 +98,7 @@ public partial class SandboxBootstrapper : Node3D
         public int InitialShowcasePieces { get; set; }
         public int InitialShowcaseProps { get; set; }
         public int RewindRestoredPieceDelta { get; set; }
+        public int PeakPulverizedCount { get; set; }
         public List<string> WiredEngines { get; set; } = new();
         public List<string> MissingEngines { get; set; } = new();
         public List<ShotRecord> Shots { get; set; } = new();
@@ -117,9 +120,14 @@ public partial class SandboxBootstrapper : Node3D
         Shot08RewindAndCustomizer,
         Shot09CloseupArchitectureSeams,
         Shot10TextureFractureCloseup,
+        Shot11RecursivePulverizeSetup,
+        Shot11RecursivePulverizeStep2,
+        Shot11RecursivePulverizeToDust,
         AuditQualityTiers,
         Done
     }
+
+    private const int VideoTotalFrames = 240; // 10.0s @ 24 fps
 
     private readonly List<string> _wiredEngines = new();
     private readonly List<string> _missingEngines = new();
@@ -133,9 +141,16 @@ public partial class SandboxBootstrapper : Node3D
     private float _preBlastBufferedSec;
     private int _preRewindStaticPieces;
     private int _rewindRestoredDelta;
+    private int _peakPulverizedCount;
     private float _rewindElapsedSec;
     private readonly List<ShotRecord> _shotRecords = new();
     private readonly List<QualityTierCheckRecord> _qualityTierChecks = new();
+
+    // --record-video=<dir> state (240 frames = 10.0s @ 24 fps)
+    private string? _recordVideoDir;
+    private bool _recordingVideo;
+    private int _videoFrame;
+    private int _videoSavedFrames;
 
     public override void _Ready()
     {
@@ -152,13 +167,13 @@ public partial class SandboxBootstrapper : Node3D
         // 2. Deterministically instantiate and add all 12 runtime engines & UI layers
         InstantiateAllEngines();
 
-        // 3. Apply Wave 4 startup defaults: DaylightPhotoStudio + TelephotoIsometric (16°) + Quality Budgets
+        // 3. Apply Wave 4/9 startup defaults: DaylightPhotoStudio + TelephotoIsometric (16°) + Quality Budgets
         services.ApplyLightingPreset(LightingPresetKind.DaylightPhotoStudio);
         services.SetCameraLensMode(CameraLensMode.TelephotoIsometric);
         services.NotifyCatalogEdited();
         services.BroadcastQualityBudget();
 
-        // 4. Stamp the iconic 4-building Houdini Architectural Showcase onto the solid concrete core
+        // 4. Stamp the iconic 4-building Architectural Showcase onto the solid concrete core
         StampArchitecturalShowcase(services);
 
         // 5. Frame the 16° telephoto isometric overview cleanly & save the F9 quick-restore snapshot
@@ -167,19 +182,41 @@ public partial class SandboxBootstrapper : Node3D
         services.Camera?.FocusOn(new Vector3(0f, 2.0f, 0f), 46.0f);
         services.QuickSaveSnapshot();
 
-        // 6. Check for automated CLI visual/telemetry verification flag (--verify-shots=<output_dir>)
-        _verifyShotsDir = ParseVerifyShotsArg();
+        // 6. Check for CLI cinema video capture (--record-video=<dir>) or 11-shot verification (--verify-shots=<dir>)
+        _recordVideoDir = ParseCliDirArg("--record-video");
+        if (!string.IsNullOrWhiteSpace(_recordVideoDir))
+        {
+            Directory.CreateDirectory(_recordVideoDir);
+            _recordingVideo = true;
+            _videoFrame = 0;
+            _videoSavedFrames = 0;
+            // Clean cinema presentation without HUD clutter during video capture
+            if (services.HudVisible)
+                services.ToggleHudVisible();
+            services.Governor.AutoGovernorEnabled = false;
+            services.ApplyQualityTier(QualityTier.High);
+            GD.Print($"[SandboxBootstrapper] Cinema video capture armed ({VideoTotalFrames} frames @ 24fps) -> {_recordVideoDir}");
+            return;
+        }
+
+        _verifyShotsDir = ParseCliDirArg("--verify-shots");
         if (!string.IsNullOrWhiteSpace(_verifyShotsDir))
         {
             Directory.CreateDirectory(_verifyShotsDir);
             _verifyPhase = VerifyPhase.Shot01DaylightShowcase;
             _phaseFrames = 0;
-            GD.Print($"[SandboxBootstrapper] Automated 8-shot cinema verification armed -> {_verifyShotsDir}");
+            GD.Print($"[SandboxBootstrapper] Automated 11-shot cinema verification armed -> {_verifyShotsDir}");
         }
     }
 
     public override void _Process(double delta)
     {
+        if (_recordingVideo)
+        {
+            StepCinemaVideoCapture();
+            return;
+        }
+
         if (_verifyPhase == VerifyPhase.None || _verifyPhase == VerifyPhase.Done)
             return;
 
@@ -391,7 +428,6 @@ public partial class SandboxBootstrapper : Node3D
         _initialPieces = structural.StaticPieceCount > 0 ? structural.StaticPieceCount : totalPieces;
         _initialProps = totalProps;
 
-        // Pre-select Office Tower in Build/Prebuilt stamp mode so users can immediately stamp more
         var towerDoc = BlueprintIO.LoadFile(Path.Combine(starterDir, "office_tower.json"));
         if (towerDoc != null)
             services.Builder?.SetPreviewBlueprint(towerDoc);
@@ -415,33 +451,177 @@ public partial class SandboxBootstrapper : Node3D
     }
 
     // -------------------------------------------------------------------------
-    // Automated 8-Shot Cinema Verification Mode (--verify-shots=<output_dir>)
+    // CLI Argument Parsing
     // -------------------------------------------------------------------------
 
-    private static string? ParseVerifyShotsArg()
+    private static string? ParseCliDirArg(string flagName)
     {
-        string? fromUser = ExtractVerifyShots(OS.GetCmdlineUserArgs());
+        string? fromUser = ExtractCliArg(OS.GetCmdlineUserArgs(), flagName);
         if (!string.IsNullOrWhiteSpace(fromUser)) return fromUser;
-        return ExtractVerifyShots(OS.GetCmdlineArgs());
+        return ExtractCliArg(OS.GetCmdlineArgs(), flagName);
     }
 
-    private static string? ExtractVerifyShots(string[] args)
+    private static string? ExtractCliArg(string[] args, string flagName)
     {
+        string prefix = flagName + "=";
         for (int i = 0; i < args.Length; i++)
         {
             string a = args[i];
-            const string prefix = "--verify-shots=";
             if (a.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             {
                 return a[prefix.Length..].Trim().Trim('"');
             }
-            if (string.Equals(a, "--verify-shots", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            if (string.Equals(a, flagName, StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
             {
                 return args[i + 1].Trim().Trim('"');
             }
         }
         return null;
     }
+
+    // -------------------------------------------------------------------------
+    // Live Cinema Video Capture Mode (--record-video=<dir>, 240 frames @ 24fps)
+    // -------------------------------------------------------------------------
+
+    private void StepCinemaVideoCapture()
+    {
+        var services = SandboxServices.Instance;
+        if (services == null || string.IsNullOrWhiteSpace(_recordVideoDir))
+        {
+            _recordingVideo = false;
+            return;
+        }
+
+        int f = _videoFrame;
+
+        // Act 1 (0..55): Smooth orbital reveal across the flush Craftsman Cabin, clean Steel Truss Bridge, Office Tower & Brick Factory
+        if (f <= 55)
+        {
+            float t = f / 55.0f;
+            float smooth = t * t * (3f - 2f * t);
+            // Sweep smoothly from foreground Cabin & Office Tower across the Steel Bridge toward the Brick Factory
+            Vector3 target = new Vector3(
+                Mathf.Lerp(-8.5f, 4.5f, smooth),
+                Mathf.Lerp(3.2f, 2.2f, smooth),
+                Mathf.Lerp(5.5f, -1.5f, smooth));
+            float size = Mathf.Lerp(34.0f, 44.0f, Mathf.Sin(smooth * Mathf.Pi));
+            services.Camera?.FocusOn(target, size);
+        }
+        // Act 2 (56..115): Dramatic Warehouse BOOM + burning flush Craftsman Cabin flames & black smoke
+        else if (f <= 115)
+        {
+            if (f == 56)
+            {
+                // Pre-ignite flush Craftsman Cabin + cut left bridge pier cleanly
+                PreIgniteTimberHouseAndBridge(services);
+            }
+            else if (f == 64)
+            {
+                services.ElementalFire?.IgniteAt(new Vector3(-11.0f, 1.8f, 13.0f), 4.6f, 2.3f);
+            }
+            else if (f == 68)
+            {
+                // Detonate the Brick Factory explosive yard for blinding HDR plasma core, refractive Mach shockwave & sparks!
+                TriggerWarehouseHollywoodBoom(services);
+            }
+
+            float t = (f - 56) / 59.0f;
+            float smooth = t * t * (3f - 2f * t);
+            Vector3 target = new Vector3(
+                Mathf.Lerp(4.5f, 2.0f, smooth),
+                Mathf.Lerp(2.2f, 2.6f, smooth),
+                Mathf.Lerp(-1.5f, 4.5f, smooth));
+            float size = Mathf.Lerp(42.0f, 38.0f, smooth);
+            services.Camera?.FocusOn(target, size);
+        }
+        // Act 3 (116..175): Recursive Shatter-To-Pure-Dust + Glossy SSFR Water Flood under the Clean Steel Truss Bridge
+        else if (f <= 175)
+        {
+            if (f == 116)
+            {
+                // Place brick + wood + concrete test cluster right in the sunlit central plaza
+                services.Structural?.PlacePiece(new GridPos(0, 0, 0), 0, "wall", "brick", runStressCheck: false);
+                services.Structural?.PlacePiece(new GridPos(1, 0, 0), 0, "wall", "wood", runStressCheck: false);
+                services.Structural?.PlacePiece(new GridPos(2, 0, 0), 0, "wall", "concrete", runStressCheck: false);
+            }
+            else if (f == 118)
+            {
+                // Primary Stage 1 shatter
+                services.Structural?.ApplyBlast(new BlastEvent(new NumVec3(2.0f, 1.0f, 0.0f), 4.2f, 220f, 460f, 0f));
+            }
+            else if (f == 134)
+            {
+                // Follow-up kinetic crush #1: Stage 1 -> Stage 2/3 half-bricks, wood chips & concrete crumbs!
+                services.Structural?.ApplyDamageToDebrisAt(new Vector3(2.0f, 0.6f, 0.5f), 5.5f, 110f, 75f, allowInstantPulverize: false);
+                // Begin glossy SSFR water flood pouring across the clean Steel Warren-Truss Bridge!
+                int bridgeBurst = IsHeadlessDummy() ? 240 : (IsSoftwareVulkan() ? 950 : 2800);
+                services.FluidWater?.EmitFloodBurst(new Vector3(8.0f, 5.8f, -16.0f), bridgeBurst, 2.1f);
+            }
+            else if (f == 150)
+            {
+                // Follow-up crush #2: Stage 2/3 -> PULVERIZED TO NOTHING + billowing terracotta, wood & concrete dust clouds!
+                services.Structural?.ApplyDamageToDebrisAt(new Vector3(2.0f, 0.6f, 0.5f), 6.5f, 440f, 110f, allowInstantPulverize: true);
+                services.ElementalFire?.InjectPulverizeDust(new Vector3(0.4f, 0.5f, 0.5f), 2.2f, "brick", 1.45f);
+                services.ElementalFire?.InjectPulverizeDust(new Vector3(2.0f, 0.5f, 0.5f), 2.0f, "wood", 1.35f);
+                services.ElementalFire?.InjectPulverizeDust(new Vector3(3.8f, 0.5f, 0.5f), 2.2f, "concrete", 1.45f);
+
+                int bridgeBurst2 = IsHeadlessDummy() ? 180 : (IsSoftwareVulkan() ? 700 : 2000);
+                services.FluidWater?.EmitFloodBurst(new Vector3(11.0f, 5.4f, -16.0f), bridgeBurst2, 1.9f);
+            }
+
+            float t = (f - 116) / 59.0f;
+            float smooth = t * t * (3f - 2f * t);
+            Vector3 target = new Vector3(
+                Mathf.Lerp(2.0f, 3.2f, smooth),
+                Mathf.Lerp(2.0f, 1.4f, smooth),
+                Mathf.Lerp(2.0f, -4.5f, smooth));
+            float size = Mathf.Lerp(26.0f, 34.0f, smooth);
+            services.Camera?.FocusOn(target, size);
+        }
+        // Act 4 (176..239): Continuous Time Rewind rebuilding dust -> crumbs -> shards -> intact showcase buildings!
+        else
+        {
+            if (f == 176)
+            {
+                services.TimeRewind?.SetRewindHeld(true);
+            }
+
+            float t = (f - 176) / 63.0f;
+            float smooth = t * t * (3f - 2f * t);
+            Vector3 target = new Vector3(
+                Mathf.Lerp(3.2f, 0.0f, smooth),
+                Mathf.Lerp(1.4f, 2.0f, smooth),
+                Mathf.Lerp(-4.5f, 0.0f, smooth));
+            float size = Mathf.Lerp(34.0f, 46.0f, smooth);
+            services.Camera?.FocusOn(target, size);
+        }
+
+        // Capture frame_0000.jpg .. frame_0239.jpg at JPG quality 0.92
+        Image? img = CaptureRawViewportImage();
+        if (img != null)
+        {
+            string framePath = Path.Combine(_recordVideoDir, $"frame_{f:D4}.jpg");
+            if (img.SaveJpg(framePath, 0.92f) == Error.Ok)
+                _videoSavedFrames++;
+        }
+
+        int currentPulv = services.Structural?.ActivePulverizedCount ?? 0;
+        if (currentPulv > _peakPulverizedCount)
+            _peakPulverizedCount = currentPulv;
+
+        _videoFrame++;
+        if (_videoFrame >= VideoTotalFrames)
+        {
+            services.TimeRewind?.SetRewindHeld(false);
+            _recordingVideo = false;
+            GD.Print($"[VIDEO_CAPTURE_DONE] frames={_videoFrame}, saved={_videoSavedFrames}, fps=24, peak_pulverized={_peakPulverizedCount}, static={services.Structural?.StaticPieceCount ?? 0}, water={services.FluidWater?.ActiveParticleCount ?? 0}");
+            GetTree().Quit(0);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Automated 11-Shot Cinema Verification Mode (--verify-shots=<output_dir>)
+    // -------------------------------------------------------------------------
 
     private void StepAutomatedVerification(float deltaSec)
     {
@@ -505,8 +685,8 @@ public partial class SandboxBootstrapper : Node3D
                     services.ApplyLightingPreset(LightingPresetKind.DaylightPhotoStudio);
                     _preBlastBufferedSec = services.TimeRewind?.BufferedSeconds ?? 0f;
 
-                    // Pre-ignite Timber House + structural bridge pier cut first so tall 3-6m 3D volumetric flames
-                    // & matte-black charring are ALREADY roaring on the Timber House when the Warehouse BOOM hits!
+                    // Pre-ignite flush Craftsman Cabin + cut left bridge pier first so matte-black charring +
+                    // fiery orange-amber flames & dark rising smoke are active when the Warehouse BOOM hits!
                     PreIgniteTimberHouseAndBridge(services);
 
                     _verifyPhase = VerifyPhase.Shot04PreIgniteCottage;
@@ -518,7 +698,7 @@ public partial class SandboxBootstrapper : Node3D
             case VerifyPhase.Shot04PreIgniteCottage:
                 if (_phaseFrames == Math.Max(2, preIgniteFrames / 2))
                 {
-                    services.ElementalFire?.IgniteAt(new Vector3(-10.0f, 1.5f, 11.2f), 4.6f, 2.2f);
+                    services.ElementalFire?.IgniteAt(new Vector3(-11.0f, 1.6f, 12.6f), 4.6f, 2.2f);
                 }
                 if (_phaseFrames >= preIgniteFrames || _phaseElapsedSec >= 0.85f)
                 {
@@ -534,16 +714,12 @@ public partial class SandboxBootstrapper : Node3D
                 break;
 
             case VerifyPhase.Shot04BlastVolumetricFireball:
-                // Capture right at ~0.18..0.24s post-BOOM when the refractive shockwave dome, plasma core,
-                // ballistic spark streaks, and dynamic blast light are ALL blazing at peak cinema intensity!
                 if ((_phaseFrames >= minBoomFrames && _phaseElapsedSec >= 0.17f) || _phaseFrames >= maxBoomFrames)
                 {
                     CaptureShot("04_blast_volumetric_fireball.png", services);
 
-                    // Stage an UNOBSCURED 11.5m telephoto hero close-up on the open sunlit concrete plaza just in front of
-                    // the Office Tower (4m clear of the skyscraper so the modern glass curtain-wall tower stays standing!).
-                    // Shatters concrete/brick/window_wall pieces into sharp triangular rebar wedges right beside a matte-black
-                    // charred timber wall & concrete pillar shooting tall 3-4m 3D volumetric flames straight upward!
+                    // Stage an UNOBSCURED 11.5m telephoto hero close-up on the open sunlit concrete plaza in front of
+                    // the Office Tower (4m clear so the glass curtain-wall skyscraper stays standing!).
                     StageHeroFractureRebarCloseup(services);
                     services.Camera?.FocusOn(new Vector3(-9.4f, 1.6f, -1.8f), 11.5f);
 
@@ -556,23 +732,22 @@ public partial class SandboxBootstrapper : Node3D
             case VerifyPhase.Shot05CloseupFractureRebarFire:
                 if (_phaseFrames == Math.Max(2, closeupFrames / 2))
                 {
-                    // Keep driving tall 3-4m 3D volumetric flames roaring off the matte-black charred rear wall & concrete pillar
                     services.ElementalFire?.IgniteAt(new Vector3(-9.8f, 1.2f, -4.0f), 2.8f, 2.4f);
                 }
                 if (_phaseFrames == closeupFrames)
                 {
                     CaptureShot("05_closeup_fracture_rebar_fire.png", services);
 
-                    // Frame cleanly on Steel Warren-Truss Asphalt Bridge + Blazing Timber House
+                    // Frame cleanly on Steel Warren-Truss Asphalt Bridge + Blazing Craftsman Cabin
                     services.Camera?.FocusOn(new Vector3(-1.5f, 2.0f, -3.0f), 40.0f);
                     bool cpuHeadless = IsHeadlessDummy();
                     int cottageFlood = cpuHeadless ? 320 : (softwareVulkan ? 1050 : 3400);
                     int bridgeMainFlood = cpuHeadless ? 380 : (softwareVulkan ? 1400 : 4200);
                     int bridgeSideFlood = cpuHeadless ? 220 : (softwareVulkan ? 850 : 2400);
 
-                    services.FluidWater?.EmitFloodBurst(new Vector3(-10.0f, 6.2f, 11.0f), cottageFlood, 2.4f);
-                    services.FluidWater?.EmitFloodBurst(new Vector3(8.0f, 6.2f, -16.0f), bridgeMainFlood, 2.2f);
-                    services.FluidWater?.EmitFloodBurst(new Vector3(11.2f, 5.8f, -16.0f), bridgeSideFlood, 2.0f);
+                    services.FluidWater?.EmitFloodBurst(new Vector3(-11.0f, 6.2f, 12.2f), cottageFlood, 2.4f);
+                    services.FluidWater?.EmitFloodBurst(new Vector3(8.0f, 5.8f, -16.0f), bridgeMainFlood, 2.2f);
+                    services.FluidWater?.EmitFloodBurst(new Vector3(11.2f, 5.4f, -16.0f), bridgeSideFlood, 2.0f);
 
                     _verifyPhase = VerifyPhase.Shot06SsfrWaterFloodSteam;
                     _phaseFrames = 0;
@@ -584,16 +759,14 @@ public partial class SandboxBootstrapper : Node3D
                 if (_phaseFrames <= Math.Max(4, waterFrames / 2))
                 {
                     int hoseBatch = IsHeadlessDummy() ? 35 : (softwareVulkan ? 95 : 250);
-                    // High-pressure Fire Hose arc onto the burning Timber House for billowing wispy white volumetric steam
-                    Vector3 hoseOrigin = new Vector3(-3.0f, 4.8f, 16.5f);
-                    Vector3 hoseDir = (new Vector3(-10.0f, 1.8f, 11.0f) - hoseOrigin).Normalized();
+                    Vector3 hoseOrigin = new Vector3(-3.0f, 4.8f, 17.5f);
+                    Vector3 hoseDir = (new Vector3(-11.0f, 1.8f, 12.2f) - hoseOrigin).Normalized();
                     services.FluidWater?.EmitHoseStream(hoseOrigin, hoseDir * 24.0f, hoseBatch);
                 }
                 if (_phaseFrames == Math.Max(3, waterFrames / 3))
                 {
-                    // Secondary deck surge onto the asphalt Warren-Truss Bridge so continuous glossy water cascades onto the concrete slab
                     int surge = IsHeadlessDummy() ? 180 : (softwareVulkan ? 700 : 1800);
-                    services.FluidWater?.EmitFloodBurst(new Vector3(6.5f, 5.2f, -15.4f), surge, 1.9f);
+                    services.FluidWater?.EmitFloodBurst(new Vector3(6.5f, 4.8f, -15.4f), surge, 1.9f);
                 }
                 if (_phaseFrames == waterFrames)
                 {
@@ -612,7 +785,6 @@ public partial class SandboxBootstrapper : Node3D
             case VerifyPhase.Shot07HologramEdgeDigitize:
                 if (_phaseFrames == 2 || _phaseFrames == Math.Max(3, edgeFrames - 2))
                 {
-                    // Trigger crisp luminous cyan digitize wireframe bursts right along the dissolving 32m NE boundary
                     services.TestbedPlate?.SpawnDigitizeEffect(new Vector3(32.1f, 1.0f, -16.0f), 1.25f);
                     services.TestbedPlate?.SpawnDigitizeEffect(new Vector3(32.8f, 0.7f, -14.6f), 1.40f);
                     services.TestbedPlate?.SpawnDigitizeEffect(new Vector3(32.0f, 1.2f, -13.4f), 1.15f);
@@ -643,7 +815,6 @@ public partial class SandboxBootstrapper : Node3D
                 int currentWater = services.FluidWater?.ActiveParticleCount ?? 0;
                 float bufferedSec = services.TimeRewind?.BufferedSeconds ?? 0f;
 
-                // Hold rewind until GPU water has completely evaporated (0 particles) AND buildings have visibly reconstructed!
                 bool evapComplete = _rewindElapsedSec >= 0.65f && currentWater == 0;
                 bool reconstructedEnough = (currentStatic - _preRewindStaticPieces) >= 80
                     || currentStatic >= _initialPieces - 25
@@ -664,9 +835,10 @@ public partial class SandboxBootstrapper : Node3D
                         services.ToggleCustomizer();
                     services.QuickLoadSnapshot();
                     services.ApplyLightingPreset(LightingPresetKind.DaylightPhotoStudio);
-                    // Zoom tight onto the Office Tower & Timber House corners proving ZERO wall/pillar gaps,
-                    // crisp charcoal-slate roof shingles, and weathered concrete skyscraper roof deck!
-                    services.Camera?.FocusOn(new Vector3(-12.5f, 4.5f, 1.5f), 22.0f);
+
+                    // Zoom tight onto the flush 4-corner Craftsman Cabin & Office Tower (proving zero wall/pillar gaps,
+                    // solid gable ends, flush ridge roof, fluted concrete pilasters, canopies & parapet coping!)
+                    services.Camera?.FocusOn(new Vector3(-12.5f, 4.2f, 2.4f), 23.0f);
 
                     _verifyPhase = VerifyPhase.Shot09CloseupArchitectureSeams;
                     _phaseFrames = 0;
@@ -680,10 +852,10 @@ public partial class SandboxBootstrapper : Node3D
                 {
                     CaptureShot("09_closeup_architecture_seams.png", services);
 
-                    // Stage the 5-Material Texture-Driven Fracture Showcase right in the wide-open sunlit central plaza
-                    // (diagonal row perpendicular to +45° camera sightline: brick | wood | concrete+rebar | steel | glass!)
+                    // Stage the 5-Material Texture-Driven Fracture Showcase on open central sunlit concrete
+                    // (shifted +2m clear of the Timber Cottage corner per #124/#125!)
                     StageFiveMaterialTextureFractureShowcase(services);
-                    services.Camera?.FocusOn(new Vector3(1.0f, 1.1f, 0.2f), 16.5f);
+                    services.Camera?.FocusOn(new Vector3(3.0f, 1.1f, 0.2f), 16.5f);
 
                     _verifyPhase = VerifyPhase.Shot10TextureFractureCloseup;
                     _phaseFrames = 0;
@@ -697,6 +869,59 @@ public partial class SandboxBootstrapper : Node3D
                 if (_phaseFrames >= shatterSettleFrames)
                 {
                     CaptureShot("10_texture_fracture_closeup.png", services);
+
+                    // Restore clean showcase before staging Shot 11 4-Stage Recursive Shatter-To-Pure-Dust Showcase!
+                    services.QuickLoadSnapshot();
+                    StageRecursivePulverizePhase1(services);
+                    services.Camera?.FocusOn(new Vector3(1.2f, 1.0f, 0.2f), 17.5f);
+
+                    _verifyPhase = VerifyPhase.Shot11RecursivePulverizeSetup;
+                    _phaseFrames = 0;
+                    _phaseElapsedSec = 0f;
+                }
+                break;
+            }
+
+            case VerifyPhase.Shot11RecursivePulverizeSetup:
+                // After 2 frames of Stage 1 shards separating, hit Panel 3 -> Stage 2/3 crumbs AND Panel 4 -> Stage 2/3
+                if (_phaseFrames >= 2)
+                {
+                    // Panel 3 (world +(2..4, 0, -2)): break Primary Stage 1 chunks down into small Stage 2/3 half-bricks & concrete crumbs!
+                    services.Structural?.ApplyDamageToDebrisAt(new Vector3(3.0f, 0.6f, -1.6f), 3.6f, 95f, 65f, allowInstantPulverize: false);
+                    // Panel 4 (world +(6..8, 0, -6)): first crush on the way to pure dust
+                    services.Structural?.ApplyDamageToDebrisAt(new Vector3(7.0f, 0.6f, -5.6f), 3.8f, 120f, 70f, allowInstantPulverize: false);
+
+                    _verifyPhase = VerifyPhase.Shot11RecursivePulverizeStep2;
+                    _phaseFrames = 0;
+                    _phaseElapsedSec = 0f;
+                }
+                break;
+
+            case VerifyPhase.Shot11RecursivePulverizeStep2:
+                // 2 frames later: finish crushing Panel 3 into fine micro-crumbs AND completely pulverize Panel 4 -> NOTHING + PURE DUST!
+                if (_phaseFrames >= 2)
+                {
+                    // Panel 3: nudge Stage 2 shards into tiny Stage 3 micro-crumbs
+                    services.Structural?.ApplyDamageToDebrisAt(new Vector3(3.0f, 0.6f, -1.6f), 3.6f, 75f, 55f, allowInstantPulverize: false);
+
+                    // Panel 4: COMPLETELY PULVERIZE all remaining brick & concrete chunks to NOTHING LEFT + rich billowing tinted dust!
+                    services.Structural?.ApplyDamageToDebrisAt(new Vector3(6.2f, 0.6f, -5.6f), 4.2f, 480f, 105f, allowInstantPulverize: true);
+                    services.Structural?.ApplyDamageToDebrisAt(new Vector3(8.0f, 0.6f, -5.6f), 4.2f, 480f, 105f, allowInstantPulverize: true);
+                    services.ElementalFire?.InjectPulverizeDust(new Vector3(6.0f, 0.55f, -5.8f), 2.3f, "brick", 1.55f);
+                    services.ElementalFire?.InjectPulverizeDust(new Vector3(8.0f, 0.55f, -5.8f), 2.3f, "concrete", 1.55f);
+
+                    _verifyPhase = VerifyPhase.Shot11RecursivePulverizeToDust;
+                    _phaseFrames = 0;
+                    _phaseElapsedSec = 0f;
+                }
+                break;
+
+            case VerifyPhase.Shot11RecursivePulverizeToDust:
+            {
+                int dustSettleFrames = softwareVulkan ? 2 : 5;
+                if (_phaseFrames >= dustSettleFrames)
+                {
+                    CaptureShot("11_recursive_pulverize_to_dust.png", services);
 
                     // Restore clean showcase snapshot before final 4-tier quality audit
                     services.QuickLoadSnapshot();
@@ -734,23 +959,22 @@ public partial class SandboxBootstrapper : Node3D
         var structural = services.Structural;
         if (structural == null) return;
 
-        // 5 side-by-side 2-piece material stations along the central sunlit concrete plaza diagonal (x + z = 0,
-        // perpendicular to the +45° camera sightline!) — completely clear of all 4 showcase buildings!
-        // Each station places:
-        //   - Left piece: intact wall/curtain_wall damaged to ~62% HP loss -> displays texture-guided pre-break seam cracks (u_damage_ratio)!
+        // 5 side-by-side 2-piece material stations along the central sunlit concrete plaza diagonal (x + z = 1,
+        // perpendicular to the +45° camera sightline and >= 4m clear of all 4 showcase buildings!):
+        //   - Left piece: intact wall damaged to ~62% HP loss -> displays texture-guided pre-break seam cracks (u_damage_ratio)!
         //   - Right piece: freshly fractured with focused kinetic impact -> spills material-specific texture-driven fracture geometry!
         var stations = new (GridPos CrackedPos, GridPos ShatterPos, string PieceId, string MatId, float PreDamage, float BreakDamage)[]
         {
             // 1. Brick: mortar-joint seam cracks + stair-stepped zigzag mortar chunks & loose bricks
-            (new GridPos(-4, 0, 4), new GridPos(-3, 0, 4), "wall", "brick", 75f, 320f),
+            (new GridPos(-3, 0, 4), new GridPos(-2, 0, 4), "wall", "brick", 75f, 320f),
             // 2. Wood: horizontal clapboard lap cracks + 5:1 elongated horizontal fibrous wood splinters
-            (new GridPos(-2, 0, 2), new GridPos(-1, 0, 2), "wall", "wood", 47f, 220f),
+            (new GridPos(-1, 0, 2), new GridPos(0, 0, 2), "wall", "wood", 47f, 220f),
             // 3. Concrete: formwork-joint cracks + angular triangular spalling wedges & protruding bent ribbed rebar
-            (new GridPos(0, 0, 0), new GridPos(1, 0, 0), "wall", "concrete", 122f, 480f),
+            (new GridPos(1, 0, 0), new GridPos(2, 0, 0), "wall", "concrete", 122f, 480f),
             // 4. Steel: bolted-seam plate cracks + sheared & bent metallic structural plates
-            (new GridPos(2, 0, -2), new GridPos(3, 0, -2), "wall", "steel", 180f, 680f),
+            (new GridPos(3, 0, -2), new GridPos(4, 0, -2), "wall", "steel", 180f, 680f),
             // 5. Glass: radial spiderweb cracks + sparkling radial triangular glass daggers
-            (new GridPos(4, 0, -4), new GridPos(5, 0, -4), "wall", "glass", 10f, 90f)
+            (new GridPos(5, 0, -4), new GridPos(6, 0, -4), "wall", "glass", 10f, 90f)
         };
 
         foreach (var st in stations)
@@ -767,50 +991,80 @@ public partial class SandboxBootstrapper : Node3D
             if (shatterId >= 0)
             {
                 Vector3 sWorld = new Vector3(st.ShatterPos.X * 2f, 1.05f, st.ShatterPos.Z * 2f);
-                // Gentle camera-facing kinetic knock so freshly cleaved chunks fan cleanly right in front of each station!
                 structural.ApplyDamage(shatterId, st.BreakDamage, sWorld + new Vector3(0f, 0f, -0.25f), new Vector3(1.8f, 1.4f, 4.2f));
+            }
+        }
+    }
+
+    private static void StageRecursivePulverizePhase1(SandboxServices services)
+    {
+        var structural = services.Structural;
+        if (structural == null) return;
+
+        // 4 side-by-side progressive pulverization panels along central diagonal (matches ref_recursive_pulverize_dust.jpg!):
+        //   Panel 1 (-3, 0, 3) & (-2, 0, 3): Stage 0 — Intact + light pre-cracks (brick + concrete)
+        //   Panel 2 (-1, 0, 1) & ( 0, 0, 1): Stage 1 — Primary texture-fractured chunks (brick + wood)
+        //   Panel 3 ( 1, 0,-1) & ( 2, 0,-1): Stage 2/3 — Small secondary sub-shards & crumbs (brick + concrete)
+        //   Panel 4 ( 3, 0,-3) & ( 4, 0,-3): Stage 4 — PULVERIZED TO NOTHING + billowing terracotta & concrete dust!
+        int p1Brick = structural.PlacePiece(new GridPos(-3, 0, 3), 0, "wall", "brick", runStressCheck: false);
+        int p1Conc = structural.PlacePiece(new GridPos(-2, 0, 3), 0, "wall", "concrete", runStressCheck: false);
+        if (p1Brick >= 0) structural.ApplyDamage(p1Brick, 42f, new Vector3(-6f, 1.0f, 6f), Vector3.Zero);
+        if (p1Conc >= 0) structural.ApplyDamage(p1Conc, 68f, new Vector3(-4f, 1.0f, 6f), Vector3.Zero);
+
+        var breakPairs = new (GridPos Pos, string Mat, float Dmg)[]
+        {
+            // Panel 2: Stage 1 primary chunks
+            (new GridPos(-1, 0, 1), "brick", 320f),
+            (new GridPos( 0, 0, 1), "wood",  220f),
+            // Panel 3: will be recursively crushed to Stage 2/3 crumbs
+            (new GridPos( 1, 0, -1), "brick",    320f),
+            (new GridPos( 2, 0, -1), "concrete", 480f),
+            // Panel 4: will be pulverized completely to NOTHING + billowing tinted dust!
+            (new GridPos( 3, 0, -3), "brick",    320f),
+            (new GridPos( 4, 0, -3), "concrete", 480f),
+        };
+
+        foreach (var bp in breakPairs)
+        {
+            int id = structural.PlacePiece(bp.Pos, 0, "wall", bp.Mat, runStressCheck: false);
+            if (id >= 0)
+            {
+                Vector3 w = new Vector3(bp.Pos.X * 2f, 1.0f, bp.Pos.Z * 2f);
+                structural.ApplyDamage(id, bp.Dmg, w + new Vector3(0f, 0f, -0.2f), new Vector3(0.9f, 1.2f, 2.2f));
             }
         }
     }
 
     private static void StageHeroFractureRebarCloseup(SandboxServices services)
     {
-        // Build a dedicated close-up structural vignette on the sunlit central-left concrete deck (X=-10..-8, Z=-4..0),
+        // Dedicated close-up structural vignette on the sunlit central-left concrete deck (X=-10..-8, Z=-4..0),
         // 4m clear of the Modern Glass Curtain-Wall Skyscraper so the skyscraper stays standing tall!
-        // Rear anchor wall (-5, 0..1, -2) stays standing with matte-black charred timber roaring 3-4m 3D volumetric flames
-        // upward while front concrete/brick/window_wall pieces shatter into sharp triangular rebar wedges & glass daggers!
         if (services.Structural != null)
         {
-            // Rear standing anchor corner (survives blast, chars matte-black & shoots tall 3D volumetric flames upward!)
             services.Structural.PlacePiece(new GridPos(-5, 0, -2), 0, "pillar", "concrete", runStressCheck: false);
             services.Structural.PlacePiece(new GridPos(-5, 1, -2), 0, "pillar", "concrete", runStressCheck: false);
             services.Structural.PlacePiece(new GridPos(-5, 0, -3), 1, "wall", "wood", runStressCheck: false);
             services.Structural.PlacePiece(new GridPos(-4, 0, -2), 0, "wall", "wood", runStressCheck: false);
             services.Structural.PlacePiece(new GridPos(-4, 1, -2), 0, "wall", "wood", runStressCheck: false);
 
-            // Front sacrifice structure (concrete slab + concrete wall + brick wall + curtain_wall) for crisp rebar & glass shards
             services.Structural.PlacePiece(new GridPos(-5, 0, -1), 0, "wall", "concrete", runStressCheck: false);
-            services.Structural.PlacePiece(new GridPos(-4, 0, -1), 0, "curtain_wall", "steel", runStressCheck: false);
+            services.Structural.PlacePiece(new GridPos(-4, 0, -1), 0, "curtain_wall", "concrete", runStressCheck: false);
             services.Structural.PlacePiece(new GridPos(-4, 0, 0), 1, "wall", "brick", runStressCheck: false);
             services.Structural.PlacePiece(new GridPos(-5, 1, -1), 0, "floor_slab", "concrete", runStressCheck: false);
             services.Structural.PlacePiece(new GridPos(-4, 1, -1), 0, "floor_slab", "concrete", runStressCheck: true);
         }
 
-        // Tight surgical shatter focused ONLY on the front concrete/brick/glass pieces (radius 3.3m keeps rear anchor + tower intact!)
         var origin = new NumVec3(-8.4f, 1.2f, -1.2f);
         services.Structural?.ApplyBlast(new BlastEvent(origin, Radius: 3.3f, Impulse: 230f, StructuralDamage: 340f, FireSplashRadius: 0f));
         services.ElementalFire?.SpawnGroundScorch(new Vector3(-8.6f, 0.02f, -1.2f), 2.8f);
         services.ElementalFire?.SpawnDustPlume(new Vector3(-8.4f, 0.9f, -1.2f), 1.9f, 0.45f, new Color(0.76f, 0.73f, 0.68f));
 
-        // Ignite rear standing timber wall + pillar strongly so real 3D volumetric flames roar 3-4m UPWARD off matte-black charred wood!
         services.ElementalFire?.IgniteAt(new Vector3(-9.6f, 1.2f, -4.0f), 3.2f, 2.6f);
         services.ElementalFire?.IgniteAt(new Vector3(-8.2f, 2.2f, -4.0f), 2.4f, 2.4f);
     }
 
     private static void SpawnHologramEdgeShowcase(SandboxServices services, bool constrained)
     {
-        // Place a clean concrete/brick/curtain-wall sample structure right on the 100% smoke-free NE 32m solid core edge
-        // and push shards + glossy SSFR water directly over the dissolving cyan holographic tiles!
         if (services.Structural != null)
         {
             services.Structural.PlacePiece(new GridPos(14, 0, -8), 0, "wall", "concrete", runStressCheck: false);
@@ -820,12 +1074,10 @@ public partial class SandboxBootstrapper : Node3D
             services.Structural.PlacePiece(new GridPos(15, 0, -7), 0, "window_wall", "concrete", runStressCheck: true);
         }
 
-        // Pure structural blast (no fireball/smoke cloud!) launching sharp triangular rebar shards over X = +32m
         var blastOrigin = new NumVec3(27.8f, 1.0f, -15.2f);
         services.Structural?.ApplyBlast(new BlastEvent(blastOrigin, Radius: 6.0f, Impulse: 560f, StructuralDamage: 340f, FireSplashRadius: 0f));
         services.ElementalFire?.SpawnDustPlume(new Vector3(29.8f, 1.0f, -15.2f), 2.2f, 0.45f, new Color(0.74f, 0.72f, 0.68f));
 
-        // Pour cohesive glossy SSFR water directly across the dissolving 31m edge so liquid cascades into cyan digitize splashes
         int edgeWater = IsHeadlessDummy() ? 220 : (constrained ? 650 : 2000);
         services.FluidWater?.EmitFloodBurst(new Vector3(30.4f, 4.4f, -14.2f), edgeWater, 1.85f);
         services.TestbedPlate?.SpawnDigitizeEffect(new Vector3(32.3f, 0.9f, -15.4f), 1.40f);
@@ -899,24 +1151,20 @@ public partial class SandboxBootstrapper : Node3D
 
     private static void PreIgniteTimberHouseAndBridge(SandboxServices services)
     {
-        // 1. Pre-ignite the Timber House porch & 2nd-story timber walls so matte-black charring & realistic fiery
-        //    orange-amber 3D flames + dark rising smoke plume are already burning when Shot 04 hits!
-        services.ElementalFire?.IgniteAt(new Vector3(-9.8f, 1.4f, 11.4f), 4.6f, 2.2f);
-        services.ElementalFire?.IgniteAt(new Vector3(-10.4f, 2.8f, 10.8f), 3.6f, 2.0f);
+        // 1. Pre-ignite the flush 4x3 Craftsman Cabin front & upper walls (world X in [-14..-8], Z in [10..14])
+        services.ElementalFire?.IgniteAt(new Vector3(-10.8f, 1.5f, 13.6f), 4.8f, 2.2f);
+        services.ElementalFire?.IgniteAt(new Vector3(-11.2f, 3.0f, 12.2f), 3.8f, 2.0f);
 
-        // 2. Clean structural demolition cut on the Truss Bridge left pier (FireSplashRadius = 0 so falling Warren trusses & dust
-        //    stay crisp and never hide the asphalt highway deck before Shot 06 SSFR water cascade!)
-        var bridgeOrigin = new NumVec3(2.0f, 2.8f, -16.0f);
-        services.Structural?.ApplyBlast(new BlastEvent(bridgeOrigin, Radius: 4.4f, Impulse: 390f, StructuralDamage: 290f, FireSplashRadius: 0f));
-        services.ElementalFire?.SpawnDustPlume(new Vector3(2.0f, 2.4f, -16.0f), 3.0f, 0.85f, new Color(0.75f, 0.72f, 0.67f));
-        services.ElementalFire?.SpawnGroundScorch(new Vector3(2.0f, 0.02f, -16.0f), 3.0f);
+        // 2. Clean structural demolition cut on the clean Steel Truss Bridge left pier (X=0, Z=-16, FireSplashRadius=0)
+        var bridgeOrigin = new NumVec3(0.4f, 1.8f, -16.0f);
+        services.Structural?.ApplyBlast(new BlastEvent(bridgeOrigin, Radius: 4.2f, Impulse: 380f, StructuralDamage: 290f, FireSplashRadius: 0f));
+        services.ElementalFire?.SpawnDustPlume(new Vector3(0.4f, 1.8f, -16.0f), 2.8f, 0.85f, new Color(0.75f, 0.72f, 0.67f));
+        services.ElementalFire?.SpawnGroundScorch(new Vector3(0.4f, 0.02f, -16.0f), 2.8f);
     }
 
     private static void TriggerWarehouseHollywoodBoom(SandboxServices services)
     {
-        // Fire the Hollywood BOOM directly into the Brick Factory loading bay explosive yard (triggers SpawnExplosionBoom:
-        // blinding HDR plasma fireball core, expanding screen-space air-refraction shockwave dome, 70+ ballistic molten sparks,
-        // flaming cinder trails, radial ground dust collar, and blazing orange blast light illuminating the glass skyscraper!)
+        // Fire the Hollywood BOOM directly into the Brick Factory loading bay explosive yard (triggers SpawnExplosionBoom!)
         services.TriggerBlast(new BlastEvent(
             WorldOrigin: new NumVec3(16.2f, 1.1f, 10.0f),
             Radius: 6.2f,
@@ -943,6 +1191,10 @@ public partial class SandboxBootstrapper : Node3D
 
         TelemetrySnapshot snap = services.GetTelemetry();
         var atm = services.Catalog.Atmosphere;
+        int pulvCount = services.Structural?.ActivePulverizedCount ?? 0;
+        if (pulvCount > _peakPulverizedCount)
+            _peakPulverizedCount = pulvCount;
+
         _shotRecords.Add(new ShotRecord
         {
             File = fileName,
@@ -952,6 +1204,7 @@ public partial class SandboxBootstrapper : Node3D
             StaticPieces = snap.StaticPieces,
             ActiveShards = snap.ActiveShards,
             StaticRubble = snap.StaticRubble,
+            ActivePulverizedCount = pulvCount,
             ActiveWaterParticles = snap.ActiveWaterParticles,
             BurningNodes = snap.BurningNodes,
             RewindFramesBuffered = snap.RewindFramesBuffered,
@@ -960,7 +1213,7 @@ public partial class SandboxBootstrapper : Node3D
             LensMode = (services.Camera?.LensMode ?? atm.LensMode).ToString(),
             GovernorThrottling = snap.GovernorThrottling
         });
-        GD.Print($"[SandboxBootstrapper] Captured {fileName} (saved={saved}, mood={atm.LightingPreset}, lens={services.Camera?.LensMode ?? atm.LensMode}, static={snap.StaticPieces}, shards={snap.ActiveShards}, water={snap.ActiveWaterParticles}, fire={snap.BurningNodes}, rewind={snap.RewindFramesBuffered})");
+        GD.Print($"[SandboxBootstrapper] Captured {fileName} (saved={saved}, mood={atm.LightingPreset}, lens={services.Camera?.LensMode ?? atm.LensMode}, static={snap.StaticPieces}, shards={snap.ActiveShards}, pulv={pulvCount}, water={snap.ActiveWaterParticles}, fire={snap.BurningNodes}, rewind={snap.RewindFramesBuffered})");
     }
 
     private void FinishAutomatedVerification(SandboxServices services)
@@ -973,6 +1226,7 @@ public partial class SandboxBootstrapper : Node3D
             InitialShowcasePieces = _initialPieces,
             InitialShowcaseProps = _initialProps,
             RewindRestoredPieceDelta = _rewindRestoredDelta,
+            PeakPulverizedCount = _peakPulverizedCount,
             WiredEngines = new List<string>(_wiredEngines),
             MissingEngines = new List<string>(_missingEngines),
             Shots = _shotRecords,

@@ -250,11 +250,19 @@ public static class FluidSpatialTests
             double avg500 = RunBench(particleCount: 500, iterations: 3, steps: 20);
             double avg1500 = RunBench(particleCount: 1500, iterations: 3, steps: 15);
 
-            runner.RecordBenchmark("FluidSpatialCore (500p, 3 iter)", "Avg CPU PBF step", avg500, "ms", "< 30.0 ms");
-            runner.RecordBenchmark("FluidSpatialCore (1,500p, 3 iter)", "Avg CPU PBF step", avg1500, "ms", "< 100.0 ms");
+#if DEBUG
+            const double limit500Ms = 55.0;
+            const double limit1500Ms = 180.0;
+#else
+            const double limit500Ms = 25.0;
+            const double limit1500Ms = 85.0;
+#endif
 
-            Assert.Less(avg500, 30.0, $"500p CPU PBF step took {avg500:F2}ms");
-            Assert.Less(avg1500, 100.0, $"1,500p CPU PBF step took {avg1500:F2}ms");
+            runner.RecordBenchmark("FluidSpatialCore (500p, 3 iter)", "Avg CPU PBF step", avg500, "ms", $"< {limit500Ms:F1} ms");
+            runner.RecordBenchmark("FluidSpatialCore (1,500p, 3 iter)", "Avg CPU PBF step", avg1500, "ms", $"< {limit1500Ms:F1} ms");
+
+            Assert.Less(avg500, limit500Ms, $"500p CPU PBF step took {avg500:F2}ms");
+            Assert.Less(avg1500, limit1500Ms, $"1,500p CPU PBF step took {avg1500:F2}ms");
 
             return $"500p(3-iter)={avg500:F2}ms/step, 1,500p(3-iter)={avg1500:F2}ms/step";
         });
