@@ -25,7 +25,7 @@
         0,
         0
       ],
-      "rot_y": 0,
+      "rot_y": 2,
       "piece": "wall",
       "mat": "brick"
     },
@@ -55,7 +55,7 @@
         0,
         0
       ],
-      "rot_y": 0,
+      "rot_y": 2,
       "piece": "wall",
       "mat": "brick"
     },
@@ -145,9 +145,29 @@
         0,
         4
       ],
-      "rot_y": 2,
+      "rot_y": 0,
+      "piece": "window_wall",
+      "mat": "brick"
+    },
+    {
+      "pos": [
+        2,
+        0,
+        4
+      ],
+      "rot_y": 0,
       "piece": "door_wall",
-      "mat": "steel"
+      "mat": "brick"
+    },
+    {
+      "pos": [
+        3,
+        0,
+        4
+      ],
+      "rot_y": 0,
+      "piece": "door_wall",
+      "mat": "brick"
     },
     {
       "pos": [
@@ -155,9 +175,9 @@
         0,
         4
       ],
-      "rot_y": 2,
-      "piece": "door_wall",
-      "mat": "steel"
+      "rot_y": 0,
+      "piece": "window_wall",
+      "mat": "brick"
     },
     {
       "pos": [
@@ -215,7 +235,7 @@
         1,
         0
       ],
-      "rot_y": 0,
+      "rot_y": 2,
       "piece": "window_wall",
       "mat": "brick"
     },
@@ -245,7 +265,7 @@
         1,
         0
       ],
-      "rot_y": 0,
+      "rot_y": 2,
       "piece": "window_wall",
       "mat": "brick"
     },
@@ -335,7 +355,7 @@
         1,
         4
       ],
-      "rot_y": 2,
+      "rot_y": 0,
       "piece": "window_wall",
       "mat": "brick"
     },
@@ -345,9 +365,9 @@
         1,
         4
       ],
-      "rot_y": 2,
+      "rot_y": 0,
       "piece": "window_wall",
-      "mat": "steel"
+      "mat": "brick"
     },
     {
       "pos": [
@@ -355,9 +375,9 @@
         1,
         4
       ],
-      "rot_y": 2,
+      "rot_y": 0,
       "piece": "window_wall",
-      "mat": "steel"
+      "mat": "brick"
     },
     {
       "pos": [
@@ -365,7 +385,7 @@
         1,
         4
       ],
-      "rot_y": 2,
+      "rot_y": 0,
       "piece": "window_wall",
       "mat": "brick"
     },
@@ -635,7 +655,7 @@
         2,
         1
       ],
-      "rot_y": 2,
+      "rot_y": 3,
       "piece": "rooftop_hvac",
       "mat": "steel"
     },
@@ -725,7 +745,7 @@
       "pos": [
         4.2,
         0,
-        8.6
+        8.9
       ],
       "rot_deg": 15,
       "prop": "explosive_barrel"
@@ -734,10 +754,19 @@
       "pos": [
         5.8,
         0,
-        8.4
+        8.8
       ],
       "rot_deg": 45,
       "prop": "explosive_barrel"
+    },
+    {
+      "pos": [
+        5,
+        0,
+        9.6
+      ],
+      "rot_deg": 20,
+      "prop": "fuel_tank"
     },
     {
       "pos": [
@@ -800,15 +829,6 @@
         4
       ],
       "rot_deg": 0,
-      "prop": "fuel_tank"
-    },
-    {
-      "pos": [
-        6,
-        0,
-        3.8
-      ],
-      "rot_deg": 90,
       "prop": "fuel_tank"
     },
     {

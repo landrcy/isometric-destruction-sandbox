@@ -643,6 +643,12 @@ public partial class CompoundIslandBody : RigidBody3D
                 _queuedIndices.Add(i);
                 _pendingShatters.Add(new PendingShatter(i, imp));
             }
+            else if (GodotObject.IsInstanceValid(piece.MainMesh))
+            {
+                float maxHp = Mathf.Max(10f, _catalog.GetMaterial(piece.MaterialId).BaseHp);
+                float dmgRatio = Mathf.Clamp(1.0f - piece.Hp / maxHp, 0f, 1f);
+                piece.MainMesh.SetInstanceShaderParameter("u_damage_ratio", dmgRatio);
+            }
         }
 
         if (hitCount > 0)

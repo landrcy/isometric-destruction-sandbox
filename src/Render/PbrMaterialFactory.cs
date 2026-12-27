@@ -25,6 +25,7 @@ public static class PbrMaterialFactory
         Texture2D Normal,
         Texture2D Roughness,
         Texture2D Ao,
+        Texture2D FractureMask,
         Color ReferenceColor,
         float ReferenceRoughness,
         float DefaultTriplanarScale,
@@ -58,6 +59,7 @@ public static class PbrMaterialFactory
     private static ShaderMaterial? _frameMetalMaterial;
     private static ShaderMaterial? _asphaltRoadMaterial;
     private static ShaderMaterial? _roofMembraneMaterial;
+    private static Texture2D? _blackMaskFallback;
     private static LightingPresetKind _activeMood = LightingPresetKind.DaylightPhotoStudio;
 
     /// <summary>
@@ -595,6 +597,7 @@ public static class PbrMaterialFactory
         _frameMetalMaterial = null;
         _asphaltRoadMaterial = null;
         _roofMembraneMaterial = null;
+        _blackMaskFallback = null;
         _opaqueArchShader = null;
         _translucentGlassShader = null;
         _baseplateShader = null;
@@ -699,6 +702,18 @@ public static class PbrMaterialFactory
         mat.SetShaderParameter("u_normal_tex", tex.Normal);
         mat.SetShaderParameter("u_roughness_tex", tex.Roughness);
         mat.SetShaderParameter("u_ao_tex", tex.Ao);
+        mat.SetShaderParameter("u_fracture_mask_tex", tex.FractureMask);
+    }
+
+    private static Texture2D GetBlackMaskFallback()
+    {
+        if (_blackMaskFallback != null && GodotObject.IsInstanceValid(_blackMaskFallback))
+            return _blackMaskFallback;
+
+        var img = Image.CreateEmpty(4, 4, false, Image.Format.L8);
+        img.Fill(Colors.Black);
+        _blackMaskFallback = ImageTexture.CreateFromImage(img);
+        return _blackMaskFallback;
     }
 
     private static string ResolveBaseTextureFamily(MaterialSpec spec)
@@ -754,36 +769,41 @@ public static class PbrMaterialFactory
             && GodotObject.IsInstanceValid(cached.Albedo)
             && GodotObject.IsInstanceValid(cached.Normal)
             && GodotObject.IsInstanceValid(cached.Roughness)
-            && GodotObject.IsInstanceValid(cached.Ao))
+            && GodotObject.IsInstanceValid(cached.Ao)
+            && GodotObject.IsInstanceValid(cached.FractureMask))
         {
             return cached;
         }
 
-        // Calibrated reference stats matching our Wave 6 2048x2048 photographic PBR suite
-        (Color refColor, float refRough, float triScale, float parallax, float micro) = key switch
+        // Wave 8 photographic 2K PBR suite: core 5 architectural materials LOCKED to triplanar scale 0.50
+        // so 1 texture tile = exact 2.00m grid piece matching *_fracture_mask.png & texture_fracture_patterns.json!
+        (Color refColor, float refRough, float triScale, float parallax, float micro, bool hasFractureMask) = key switch
         {
-            "wood"              => (Color.FromHtml("#8C6D50"), 0.840f, 0.45f, 0.012f, 0.18f),
-            "brick"             => (Color.FromHtml("#86473B"), 0.922f, 0.36f, 0.018f, 0.24f),
-            "concrete"          => (Color.FromHtml("#95989C"), 0.868f, 0.40f, 0.012f, 0.22f),
-            "steel"             => (Color.FromHtml("#343B44"), 0.372f, 0.48f, 0.008f, 0.12f),
-            "glass"             => (Color.FromHtml("#98C6D6"), 0.089f, 0.50f, 0.000f, 0.00f),
-            "baseplate"         => (Color.FromHtml("#CDD3DA"), 0.668f, 0.125f, 0.000f, 0.00f),
-            "asphalt"           => (Color.FromHtml("#2E3135"), 0.805f, 0.45f, 0.016f, 0.32f),
-            "roof_shingle"      => (Color.FromHtml("#363B42"), 0.853f, 0.50f, 0.018f, 0.28f),
-            "roof_membrane"     => (Color.FromHtml("#454A52"), 0.900f, 0.42f, 0.016f, 0.30f),
-            "concrete_interior" => (Color.FromHtml("#999B9E"), 0.929f, 0.72f, 0.024f, 0.42f),
-            "wood_interior"     => (Color.FromHtml("#CEAA7A"), 0.970f, 0.70f, 0.020f, 0.36f),
-            "brick_interior"    => (Color.FromHtml("#AC4F3A"), 0.940f, 0.75f, 0.022f, 0.38f),
-            "rebar"             => (Color.FromHtml("#58463B"), 0.499f, 2.80f, 0.018f, 0.34f),
-            _                   => (Color.FromHtml("#95989C"), 0.868f, 0.45f, 0.012f, 0.22f)
+            "wood"              => (Color.FromHtml("#8C6D50"), 0.78f, 0.50f, 0.012f, 0.16f, true),
+            "brick"             => (Color.FromHtml("#86473B"), 0.86f, 0.50f, 0.016f, 0.20f, true),
+            "concrete"          => (Color.FromHtml("#95989C"), 0.84f, 0.50f, 0.012f, 0.18f, true),
+            "steel"             => (Color.FromHtml("#343B44"), 0.39f, 0.50f, 0.008f, 0.10f, true),
+            "glass"             => (Color.FromHtml("#98C6D6"), 0.09f, 0.50f, 0.000f, 0.00f, true),
+            "baseplate"         => (Color.FromHtml("#CDD3DA"), 0.67f, 0.125f, 0.000f, 0.00f, false),
+            "asphalt"           => (Color.FromHtml("#3D4044"), 0.85f, 0.50f, 0.014f, 0.24f, false),
+            "roof_shingle"      => (Color.FromHtml("#363B42"), 0.79f, 0.50f, 0.016f, 0.22f, false),
+            "roof_membrane"     => (Color.FromHtml("#454A52"), 0.88f, 0.45f, 0.014f, 0.24f, false),
+            "concrete_interior" => (Color.FromHtml("#999B9E"), 0.91f, 0.65f, 0.022f, 0.34f, false),
+            "wood_interior"     => (Color.FromHtml("#CEAA7A"), 0.90f, 0.60f, 0.018f, 0.30f, false),
+            "brick_interior"    => (Color.FromHtml("#9B4E39"), 0.92f, 0.65f, 0.020f, 0.32f, false),
+            "rebar"             => (Color.FromHtml("#58463B"), 0.52f, 2.80f, 0.018f, 0.32f, false),
+            _                   => (Color.FromHtml("#95989C"), 0.84f, 0.50f, 0.012f, 0.18f, false)
         };
 
         Texture2D albedo = LoadTextureSafe($"{TextureRoot}/{key}_albedo.png", refColor, isNormal: false);
         Texture2D normal = LoadTextureSafe($"{TextureRoot}/{key}_normal.png", new Color(0.5f, 0.5f, 1.0f), isNormal: true);
         Texture2D roughness = LoadTextureSafe($"{TextureRoot}/{key}_roughness.png", new Color(refRough, refRough, refRough), isNormal: false);
         Texture2D ao = LoadTextureSafe($"{TextureRoot}/{key}_ao.png", Colors.White, isNormal: false);
+        Texture2D fractureMask = hasFractureMask
+            ? LoadTextureSafe($"{TextureRoot}/{key}_fracture_mask.png", Colors.Black, isNormal: false)
+            : GetBlackMaskFallback();
 
-        var set = new TextureSet(albedo, normal, roughness, ao, refColor, refRough, triScale, parallax, micro);
+        var set = new TextureSet(albedo, normal, roughness, ao, fractureMask, refColor, refRough, triScale, parallax, micro);
         TextureCache[key] = set;
         return set;
     }
@@ -912,13 +932,16 @@ instance uniform float u_char = 0.0;
 instance uniform float u_soot = 0.0;
 instance uniform float u_wetness = 0.0;
 instance uniform float u_stress_ratio = 0.0;
+instance uniform float u_damage_ratio = 0.0;
 instance uniform float u_local_triplanar = 0.0;
+instance uniform vec3 u_local_triplanar_offset = vec3(0.0);
 
 uniform sampler2D u_screen_tex : hint_screen_texture, filter_linear_mipmap;
 uniform sampler2D u_albedo_tex : source_color, filter_linear_mipmap, repeat_enable;
 uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
 uniform sampler2D u_roughness_tex : hint_default_white, filter_linear_mipmap, repeat_enable;
 uniform sampler2D u_ao_tex : hint_default_white, filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_fracture_mask_tex : hint_default_black, filter_linear_mipmap, repeat_enable;
 
 uniform vec4 u_albedo_tint : source_color = vec4(0.75, 0.90, 0.93, 1.0);
 uniform vec3 u_tex_ref_color : source_color = vec3(0.75, 0.90, 0.93);
@@ -952,7 +975,7 @@ vec3 stress_heatmap(float ratio) {
 void vertex() {
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
-	v_local_pos = VERTEX;
+	v_local_pos = VERTEX + u_local_triplanar_offset;
 	v_local_normal = normalize(NORMAL);
 }
 
@@ -970,9 +993,9 @@ void fragment() {
 
 	float sx = tri_nrm.x >= 0.0 ? 1.0 : -1.0;
 	float sz = tri_nrm.z >= 0.0 ? 1.0 : -1.0;
-	vec2 uv_x = vec2(-sx * p.z, -p.y);
-	vec2 uv_y = vec2(p.x, p.z);
-	vec2 uv_z = vec2(sz * p.x, -p.y);
+	vec2 uv_x = vec2(-sx * p.z + 0.5, -p.y);
+	vec2 uv_y = vec2(p.x + 0.5, p.z + 0.5);
+	vec2 uv_z = vec2(sz * p.x + 0.5, -p.y);
 
 	float tex_rgh =
 		texture(u_roughness_tex, uv_x).r * w.x +
@@ -984,6 +1007,17 @@ void fragment() {
 		texture(u_normal_tex, uv_y).xyz * w.y +
 		texture(u_normal_tex, uv_z).xyz * w.z
 	) * 2.0 - 1.0;
+
+	// Pre-break radial spiderweb cracks driven by glass_fracture_mask.png
+	float crack_drive = max(clamp(u_damage_ratio, 0.0, 1.0), smoothstep(0.68, 1.0, u_stress_ratio));
+	float glass_crack = 0.0;
+	if (crack_drive > 0.04) {
+		float fm =
+			texture(u_fracture_mask_tex, uv_x).r * w.x +
+			texture(u_fracture_mask_tex, uv_y).r * w.y +
+			texture(u_fracture_mask_tex, uv_z).r * w.z;
+		glass_crack = smoothstep(0.45 - crack_drive * 0.28, 0.86 - crack_drive * 0.16, fm) * smoothstep(0.04, 0.25, crack_drive);
+	}
 
 	vec3 view_n = normalize(NORMAL + vec3(tn.xy * u_normal_strength * 0.42, 0.0));
 	vec3 view_v = normalize(VIEW);
@@ -1000,7 +1034,7 @@ void fragment() {
 	sky_grad = mix(sky_grad, u_sky_refl_horizon * 1.12, horizon_sheen * 0.58);
 
 	// Real screen-space refraction of interior floors/columns/stairs behind glazing
-	vec2 refr_offset = (view_n.xy * 0.014 + tn.xy * 0.008) * u_transmission;
+	vec2 refr_offset = (view_n.xy * 0.014 + tn.xy * 0.008 + vec2(glass_crack * 0.018)) * u_transmission;
 	vec2 refr_uv = clamp(SCREEN_UV + refr_offset, vec2(0.002), vec2(0.998));
 	vec3 behind = texture(u_screen_tex, refr_uv).rgb;
 
@@ -1019,11 +1053,14 @@ void fragment() {
 	vec3 glass_col = mix(refracted_col, sky_refl, clamp(fresnel * 0.76 + 0.14, 0.0, 0.90));
 	glass_col = mix(glass_col, u_sky_refl_horizon * 1.18, pane_glint * 0.26);
 	glass_col = mix(glass_col, vec3(0.42, 0.52, 0.58) * tint_rel, edge_frost * 0.24);
+	// Bright crystalline white spiderweb fracture lines catching light across damaged glass
+	glass_col = mix(glass_col, vec3(0.88, 0.95, 1.0), glass_crack * 0.92);
 
 	float roughness = clamp(tex_rgh * (u_roughness_mult / max(u_tex_ref_roughness, 0.05)), 0.016, 0.42);
+	roughness = mix(roughness, 0.36, glass_crack);
 	float soot = clamp(u_soot + u_char * 0.5, 0.0, 1.0);
 	float wet = clamp(u_wetness, 0.0, 1.0);
-	vec3 emission = sky_refl * (fresnel * 0.10 + pane_glint * 0.08);
+	vec3 emission = sky_refl * (fresnel * 0.10 + pane_glint * 0.08) + vec3(0.42, 0.52, 0.58) * glass_crack;
 
 	if (soot > 0.005) {
 		glass_col = mix(glass_col, vec3(0.03, 0.03, 0.035), soot * 0.84);
@@ -1034,7 +1071,7 @@ void fragment() {
 		roughness = mix(roughness, 0.02, wet);
 	}
 
-	float alpha = clamp(0.84 + fresnel * 0.14 + soot * 0.12, 0.58, 0.98);
+	float alpha = clamp(0.84 + fresnel * 0.14 + soot * 0.12 + glass_crack * 0.14, 0.58, 0.98);
 	float stress_blend = clamp(u_stress_view, 0.0, 1.0);
 	if (stress_blend > 0.005) {
 		vec3 stress_col = stress_heatmap(u_stress_ratio);

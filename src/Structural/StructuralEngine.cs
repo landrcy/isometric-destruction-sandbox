@@ -40,6 +40,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         public float CharAmount;
         public float SootAmount;
         public float Wetness;
+        public float DamageRatio;
         public bool HasGlassPane;
         public bool GlassIntact;
         public float AgeSinceGlassShatterSec;
@@ -422,15 +423,24 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             SyncWallSeamJoinersAround(breakEvt.GridPos);
             ShatterBreakEvent(breakEvt, charAmt, sootAmt, wetness, hadGlass);
         }
-        else if (damage >= 10f && Core.TryGetNode(nodeId, out var aliveNode))
+        else if (Core.TryGetNode(nodeId, out var aliveNode))
         {
-            var mat = _catalog.GetMaterial(aliveNode.MaterialId);
-            SandboxServices.Instance?.Audio?.PlayImpact(new ImpactAudioEvent(
-                mat.AudioBankId,
-                StructuralMeshFactory.ToNum(impactPos),
-                Mathf.Clamp(damage * 0.45f, 4f, 45f),
-                IsShatter: false
-            ));
+            if (vis != null)
+            {
+                vis.DamageRatio = ComputeVisualDamageRatio(in aliveNode);
+                SetVisualStressAndDamage(vis, aliveNode.LoadRatio, vis.DamageRatio);
+            }
+
+            if (damage >= 10f)
+            {
+                var mat = _catalog.GetMaterial(aliveNode.MaterialId);
+                SandboxServices.Instance?.Audio?.PlayImpact(new ImpactAudioEvent(
+                    mat.AudioBankId,
+                    StructuralMeshFactory.ToNum(impactPos),
+                    Mathf.Clamp(damage * 0.45f, 4f, 45f),
+                    IsShatter: false
+                ));
+            }
         }
 
         if (_detachScratch.Count > 0)
@@ -466,6 +476,18 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         ProcessBreakEvents(_breakScratch);
         ProcessDetachEvents(_detachScratch);
         SyncLastSolvedStressVisuals();
+
+        // Sync pre-break texture-aligned cracks (u_damage_ratio) on surviving facades around the blast crater
+        FindNearbyStaticNodes(blastPos, blast.Radius + 2.5f, _nearbyIdsScratch);
+        for (int i = 0; i < _nearbyIdsScratch.Count; i++)
+        {
+            int nid = _nearbyIdsScratch[i];
+            if (_staticVisuals.TryGetValue(nid, out var vis) && Core.TryGetNode(nid, out var node))
+            {
+                vis.DamageRatio = ComputeVisualDamageRatio(in node);
+                SetVisualStressAndDamage(vis, node.LoadRatio, vis.DamageRatio);
+            }
+        }
 
         // Forward blast forces to active compound islands and loose Voronoi shards
         for (int i = _activeIslands.Count - 1; i >= 0; i--)
@@ -539,7 +561,12 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             vis.SootAmount = Mathf.Clamp(sootAmount, 0f, 1f);
             vis.Wetness = Mathf.Clamp(wetness, 0f, 1f);
 
-            float stressRatio = Core.TryGetNode(nodeId, out var n) ? n.LoadRatio : 0f;
+            float stressRatio = 0f;
+            if (Core.TryGetNode(nodeId, out var n))
+            {
+                stressRatio = n.LoadRatio;
+                vis.DamageRatio = ComputeVisualDamageRatio(in n);
+            }
             ApplyThermalStressToVisual(vis, stressRatio);
         }
 
@@ -751,6 +778,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         body.SetMeta("piece_id", n.PieceId);
         body.SetMeta("material_id", n.MaterialId);
 
+        float initialDamage = ComputeVisualDamageRatio(in n);
         var mainMesh = new MeshInstance3D
         {
             Name = "MainMesh",
@@ -760,7 +788,8 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         };
         StructuralMeshFactory.ApplySurfaceMaterials(mainMesh, tmpl.MainSurfaceRoles, matSpec, isGlassPane: false);
         body.AddChild(mainMesh);
-        StructuralMeshFactory.ApplyInstanceThermalStress(mainMesh, n.CharAmount, n.SootAmount, n.Wetness, n.LoadRatio);
+        StructuralMeshFactory.ApplyInstanceThermalStress(
+            mainMesh, n.CharAmount, n.SootAmount, n.Wetness, n.LoadRatio, localTriplanar: false, damageRatio: initialDamage);
 
         var mainShape = new CollisionShape3D
         {
@@ -828,6 +857,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             CharAmount = n.CharAmount,
             SootAmount = n.SootAmount,
             Wetness = n.Wetness,
+            DamageRatio = initialDamage,
             HasGlassPane = pieceHasGlass,
             GlassIntact = pieceHasGlass && n.GlassIntact,
             MainSurfaceRoles = tmpl.MainSurfaceRoles
@@ -1253,7 +1283,12 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
 
         var tmpl = _meshFactory.GetSeamJoinerTemplate(kind, positiveX, toPerp);
         var matSpec = _catalog.GetMaterial(vis.MaterialId);
-        float stressRatio = Core.TryGetNode(vis.NodeId, out var node) ? node.LoadRatio : 0f;
+        float stressRatio = 0f;
+        if (Core.TryGetNode(vis.NodeId, out var node))
+        {
+            stressRatio = node.LoadRatio;
+            vis.DamageRatio = ComputeVisualDamageRatio(in node);
+        }
         string suffix = positiveX ? "Pos" : "Neg";
 
         var mainMesh = new MeshInstance3D
@@ -1265,7 +1300,8 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         StructuralMeshFactory.ApplySurfaceMaterials(mainMesh, tmpl.SurfaceRoles, matSpec, isGlassPane: false);
         vis.Body.AddChild(mainMesh);
         mainMesh.ResetPhysicsInterpolation();
-        StructuralMeshFactory.ApplyInstanceThermalStress(mainMesh, vis.CharAmount, vis.SootAmount, vis.Wetness, stressRatio);
+        StructuralMeshFactory.ApplyInstanceThermalStress(
+            mainMesh, vis.CharAmount, vis.SootAmount, vis.Wetness, stressRatio, localTriplanar: false, damageRatio: vis.DamageRatio);
 
         MeshInstance3D? glassMesh = null;
         if (tmpl.GlassPaneMesh != null)
@@ -1301,12 +1337,22 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         };
     }
 
+    private static float ComputeVisualDamageRatio(in StructNode n)
+    {
+        float hpDamage = n.MaxHp > 0.01f ? Mathf.Clamp(1.0f - n.Hp / n.MaxHp, 0f, 1f) : 0f;
+        float fireWeaken = Mathf.Clamp((1.0f - n.EdgeIntegrity) * 0.85f, 0f, 1f);
+        float stressPreCrack = n.LoadRatio > 0.65f
+            ? Mathf.Clamp((n.LoadRatio - 0.65f) / 0.35f, 0f, 1f) * 0.78f
+            : 0f;
+        return Mathf.Clamp(Mathf.Max(hpDamage, Mathf.Max(fireWeaken, stressPreCrack)), 0f, 1f);
+    }
+
     private static void ApplyThermalStressToVisual(StaticPieceVisual vis, float stressRatio)
     {
         if (GodotObject.IsInstanceValid(vis.MainMesh))
         {
             StructuralMeshFactory.ApplyInstanceThermalStress(
-                vis.MainMesh, vis.CharAmount, vis.SootAmount, vis.Wetness, stressRatio);
+                vis.MainMesh, vis.CharAmount, vis.SootAmount, vis.Wetness, stressRatio, localTriplanar: false, damageRatio: vis.DamageRatio);
         }
         if (vis.GlassMesh != null && GodotObject.IsInstanceValid(vis.GlassMesh))
         {
@@ -1324,7 +1370,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         if (wing.MainMesh != null && GodotObject.IsInstanceValid(wing.MainMesh))
         {
             StructuralMeshFactory.ApplyInstanceThermalStress(
-                wing.MainMesh, vis.CharAmount, vis.SootAmount, vis.Wetness, stressRatio);
+                wing.MainMesh, vis.CharAmount, vis.SootAmount, vis.Wetness, stressRatio, localTriplanar: false, damageRatio: vis.DamageRatio);
         }
         if (wing.GlassMesh != null && GodotObject.IsInstanceValid(wing.GlassMesh))
         {
@@ -1346,15 +1392,25 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         }
     }
 
-    private static void SetVisualStressRatio(StaticPieceVisual vis, float ratio)
+    private static void SetVisualStressAndDamage(StaticPieceVisual vis, float stressRatio, float damageRatio)
     {
-        float clamped = Mathf.Clamp(ratio, 0f, 1.5f);
+        float clampedStress = Mathf.Clamp(stressRatio, 0f, 1.5f);
+        float clampedDamage = Mathf.Clamp(damageRatio, 0f, 1f);
         if (GodotObject.IsInstanceValid(vis.MainMesh))
-            vis.MainMesh.SetInstanceShaderParameter("u_stress_ratio", clamped);
+        {
+            vis.MainMesh.SetInstanceShaderParameter("u_stress_ratio", clampedStress);
+            vis.MainMesh.SetInstanceShaderParameter("u_damage_ratio", clampedDamage);
+        }
         if (vis.SeamNeg?.MainMesh != null && GodotObject.IsInstanceValid(vis.SeamNeg.MainMesh))
-            vis.SeamNeg.MainMesh.SetInstanceShaderParameter("u_stress_ratio", clamped);
+        {
+            vis.SeamNeg.MainMesh.SetInstanceShaderParameter("u_stress_ratio", clampedStress);
+            vis.SeamNeg.MainMesh.SetInstanceShaderParameter("u_damage_ratio", clampedDamage);
+        }
         if (vis.SeamPos?.MainMesh != null && GodotObject.IsInstanceValid(vis.SeamPos.MainMesh))
-            vis.SeamPos.MainMesh.SetInstanceShaderParameter("u_stress_ratio", clamped);
+        {
+            vis.SeamPos.MainMesh.SetInstanceShaderParameter("u_stress_ratio", clampedStress);
+            vis.SeamPos.MainMesh.SetInstanceShaderParameter("u_damage_ratio", clampedDamage);
+        }
     }
 
     private void SyncLastSolvedStressVisuals()
@@ -1365,7 +1421,8 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             int nid = solved[i];
             if (_staticVisuals.TryGetValue(nid, out var vis) && Core.TryGetNode(nid, out var node))
             {
-                SetVisualStressRatio(vis, node.LoadRatio);
+                vis.DamageRatio = ComputeVisualDamageRatio(in node);
+                SetVisualStressAndDamage(vis, node.LoadRatio, vis.DamageRatio);
             }
         }
     }
@@ -1375,8 +1432,16 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         foreach (var kv in _staticVisuals)
         {
             var vis = kv.Value;
-            float ratio = Core.TryGetNode(kv.Key, out var n) ? n.LoadRatio : 0f;
-            SetVisualStressRatio(vis, ratio);
+            if (Core.TryGetNode(kv.Key, out var n))
+            {
+                vis.DamageRatio = ComputeVisualDamageRatio(in n);
+                SetVisualStressAndDamage(vis, n.LoadRatio, vis.DamageRatio);
+            }
+            else
+            {
+                vis.DamageRatio = 0f;
+                SetVisualStressAndDamage(vis, 0f, 0f);
+            }
         }
     }
 

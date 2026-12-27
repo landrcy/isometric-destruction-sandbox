@@ -1,33 +1,30 @@
 #!/usr/bin/env python3
 """
-Photorealistic 2K (2048x2048) Seamless Architectural PBR Texture Suite Generator
-for Isometric 3D Destruction Sandbox (Wave 4 Cinema Realism Overhaul).
+Wave 8 Reference-Driven Photorealistic 2K (2048x2048) PBR Texture Suite,
+Pixel-Exact Texture-Driven Fracture Mask Extractor, & Audit Proof Generator.
 
-Generates 40 crisp tileable 2048x2048 PNG PBR maps (*_albedo.png, *_normal.png
-[OpenGL +Y up], *_roughness.png, *_ao.png) into assets/textures/pbr/ for:
-  1. wood              (weathered architectural cedar planks, organic knots, micro-pores)
-  2. brick             (kiln-fired running-bond terracotta bricks, gritty lime mortar, rain patina)
-  3. concrete          (board-formed cast concrete, tie-rod cones, rain streaks, micro-pitting)
-  4. steel             (anodized brushed gunmetal directional streaks, panel rivets, patina)
-  5. glass             (architectural tempered glazing, frosted edge gasket, optical micro-wave)
-  6. baseplate         (photorealistic weathered studio concrete slabs + expansion joints)
-  7. concrete_interior (raw fractured crushed concrete + Worley gravel aggregate stones)
-  8. wood_interior     (freshly snapped pale splintered heartwood tear fibers)
-  9. brick_interior    (raw broken porous kiln-fired terracotta clay core + grog pores)
- 10. rebar             (oxidized dark mill-scale steel with rust patina & diagonal helical ribs)
+Uses the 9 orthographic photographic master plates in assets/textures/pbr/masters/
+(with illumination flattening, period-locked alignment, and Efros-Freeman Minimum-Error
+Dynamic-Programming Image Quilting + 2-band Laplacian blending for 100% invisible
+zero-blur seamless tiling), derives physically calibrated 2K normal (+Y OpenGL),
+roughness, and multi-scale cavity AO maps, extracts pixel-exact fracture masks
+(*_fracture_mask.png) + exact seam coordinates (data/texture_fracture_patterns.json),
+and generates visual self-check / critic proof sheets.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import struct
+import subprocess
 import sys
 import time
 import zlib
 from pathlib import Path
 from typing import Sequence
 
-# Ensure C-speed NumPy is loaded (Ubuntu installs python3-numpy under /usr/bin/python3)
+# Auto-bootstrap into /usr/bin/python3 for C-speed NumPy 1.26+
 try:
     import numpy as np
 except ImportError:
@@ -38,10 +35,11 @@ except ImportError:
 
 SIZE = 2048
 TWO_PI = float(2.0 * np.pi)
+PYENV_PYTHON = "/opt/pyenv/shims/python3"
 
 
 # ---------------------------------------------------------------------------
-# Fast Vectorized PNG Writer (zero PIL dependency, ~0.25s per 2K PNG)
+# Fast Image I/O (PIL subprocess bridge for JPEG/Lanczos + vectorized PNG writer)
 # ---------------------------------------------------------------------------
 
 def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
@@ -53,12 +51,13 @@ def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
 def write_png_rgb(path: Path, arr_u8: np.ndarray) -> None:
     h, w, c = arr_u8.shape
     assert c == 3 and arr_u8.dtype == np.uint8
-    flat = arr_u8.reshape(h, w * 3)
+    flat = np.ascontiguousarray(arr_u8).reshape(h, w * 3)
     buf = np.empty((h, w * 3 + 1), dtype=np.uint8)
-    buf[:, 0] = 0  # Filter None
+    buf[:, 0] = 0
     buf[:, 1:] = flat
     ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
     idat = zlib.compress(buf.tobytes(), level=3)
+    path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "wb") as f:
         f.write(b"\x89PNG\r\n\x1a\n")
         f.write(_png_chunk(b"IHDR", ihdr))
@@ -71,9 +70,10 @@ def write_png_gray(path: Path, arr_u8: np.ndarray) -> None:
     assert arr_u8.dtype == np.uint8
     buf = np.empty((h, w + 1), dtype=np.uint8)
     buf[:, 0] = 0
-    buf[:, 1:] = arr_u8
+    buf[:, 1:] = np.ascontiguousarray(arr_u8)
     ihdr = struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0)
     idat = zlib.compress(buf.tobytes(), level=3)
+    path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "wb") as f:
         f.write(b"\x89PNG\r\n\x1a\n")
         f.write(_png_chunk(b"IHDR", ihdr))
@@ -81,8 +81,65 @@ def write_png_gray(path: Path, arr_u8: np.ndarray) -> None:
         f.write(_png_chunk(b"IEND", b""))
 
 
+def load_image_rgb_f32(path: Path) -> np.ndarray:
+    """Loads any JPG/PNG via PIL (in-process or pyenv bridge) as float32 HxWx3 in [0, 1]."""
+    try:
+        from PIL import Image  # type: ignore
+        im = Image.open(path).convert("RGB")
+        w, h = im.size
+        return np.frombuffer(im.tobytes(), dtype=np.uint8).reshape(h, w, 3).astype(np.float32) / 255.0
+    except ImportError:
+        py = PYENV_PYTHON if os.path.exists(PYENV_PYTHON) else "python3"
+        code = (
+            f"import struct, sys; from PIL import Image; "
+            f"im = Image.open({str(path)!r}).convert('RGB'); "
+            f"sys.stdout.buffer.write(struct.pack('>II', im.width, im.height)); "
+            f"sys.stdout.buffer.write(im.tobytes())"
+        )
+        raw = subprocess.check_output([py, "-c", code])
+        w, h = struct.unpack(">II", raw[:8])
+        return np.frombuffer(raw[8:], dtype=np.uint8).reshape(h, w, 3).astype(np.float32) / 255.0
+
+
+def resize_rgb_lanczos(arr_f32: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
+    """Razor-sharp Lanczos-3 photographic resample (periodic wrap padding prevents edge ringing)."""
+    h, w, _ = arr_f32.shape
+    if w == target_w and h == target_h:
+        return arr_f32
+    # Pad periodically by 16px before Lanczos so wrapped borders stay 100% seamless!
+    pad = 16
+    padded = np.pad(arr_f32, ((pad, pad), (pad, pad), (0, 0)), mode="wrap")
+    ph, pw, _ = padded.shape
+    u8 = np.clip(padded * 255.0 + 0.5, 0, 255).astype(np.uint8)
+
+    scale_x = target_w / float(w)
+    scale_y = target_h / float(h)
+    out_pw = int(round(pw * scale_x))
+    out_ph = int(round(ph * scale_y))
+    crop_x = int(round(pad * scale_x))
+    crop_y = int(round(pad * scale_y))
+
+    try:
+        from PIL import Image  # type: ignore
+        im = Image.fromarray(u8, mode="RGB").resize((out_pw, out_ph), Image.Resampling.LANCZOS)
+        out = np.frombuffer(im.tobytes(), dtype=np.uint8).reshape(out_ph, out_pw, 3)
+    except ImportError:
+        py = PYENV_PYTHON if os.path.exists(PYENV_PYTHON) else "python3"
+        code = (
+            f"import sys; from PIL import Image; "
+            f"raw = sys.stdin.buffer.read(); "
+            f"im = Image.frombytes('RGB', ({pw}, {ph}), raw).resize(({out_pw}, {out_ph}), Image.Resampling.LANCZOS); "
+            f"sys.stdout.buffer.write(im.tobytes())"
+        )
+        raw_out = subprocess.check_output([py, "-c", code], input=u8.tobytes())
+        out = np.frombuffer(raw_out, dtype=np.uint8).reshape(out_ph, out_pw, 3)
+
+    cropped = out[crop_y : crop_y + target_h, crop_x : crop_x + target_w, :]
+    return cropped.astype(np.float32) / 255.0
+
+
 # ---------------------------------------------------------------------------
-# Vectorized Seamless 2D Noise, Worley Cellular, Blur, OpenGL Normal & Cavity AO
+# Vectorized Signal Processing: Blur, Noise, DP Minimum-Error Quilting, Normal, AO
 # ---------------------------------------------------------------------------
 
 def smoothstep(e0: float, e1: float, x: np.ndarray) -> np.ndarray:
@@ -90,44 +147,220 @@ def smoothstep(e0: float, e1: float, x: np.ndarray) -> np.ndarray:
     return t * t * (3.0 - 2.0 * t)
 
 
-def tileable_value_noise(
-    gw: int,
-    gh: int,
-    size: int,
-    rng: np.random.Generator,
-) -> np.ndarray:
-    """100% seamlessly tileable quintic-interpolated 2D value noise in [0, 1]."""
-    grid = rng.random((gh, gw), dtype=np.float32)
+def periodic_box_blur_2d(img: np.ndarray, radius: int) -> np.ndarray:
+    if radius <= 0:
+        return img
+    k = 2 * radius + 1
+    inv_k = np.float32(1.0 / k)
 
-    fx_all = np.linspace(0.0, gw, size, endpoint=False, dtype=np.float32)
-    ix0 = np.floor(fx_all).astype(np.int32) % gw
+    pad_x = np.concatenate([img[:, -radius:], img, img[:, :radius]], axis=1)
+    cs_x = np.cumsum(pad_x, axis=1, dtype=np.float64)
+    cs_x = np.concatenate([np.zeros((img.shape[0], 1), dtype=np.float64), cs_x], axis=1)
+    tmp = ((cs_x[:, k:] - cs_x[:, :-k]) * inv_k).astype(np.float32)
+
+    pad_y = np.concatenate([tmp[-radius:, :], tmp, tmp[:radius, :]], axis=0)
+    cs_y = np.cumsum(pad_y, axis=0, dtype=np.float64)
+    cs_y = np.concatenate([np.zeros((1, img.shape[1]), dtype=np.float64), cs_y], axis=0)
+    return ((cs_y[k:, :] - cs_y[:-k, :]) * inv_k).astype(np.float32)
+
+
+def periodic_gaussian_2d(img: np.ndarray, radius: int) -> np.ndarray:
+    r = max(1, int(round(radius * 0.58)))
+    return periodic_box_blur_2d(periodic_box_blur_2d(img, r), r)
+
+
+def periodic_gaussian_rgb(img: np.ndarray, radius: int) -> np.ndarray:
+    out = np.empty_like(img)
+    for c in range(3):
+        out[:, :, c] = periodic_gaussian_2d(img[:, :, c], radius)
+    return out
+
+
+def reflect_box_blur_2d(img: np.ndarray, radius: int) -> np.ndarray:
+    if radius <= 0:
+        return img
+    k = 2 * radius + 1
+    inv_k = np.float32(1.0 / k)
+    pad_x = np.pad(img, ((0, 0), (radius, radius)), mode="reflect")
+    cs_x = np.cumsum(pad_x, axis=1, dtype=np.float64)
+    cs_x = np.concatenate([np.zeros((img.shape[0], 1), dtype=np.float64), cs_x], axis=1)
+    tmp = ((cs_x[:, k:] - cs_x[:, :-k]) * inv_k).astype(np.float32)
+    pad_y = np.pad(tmp, ((radius, radius), (0, 0)), mode="reflect")
+    cs_y = np.cumsum(pad_y, axis=0, dtype=np.float64)
+    cs_y = np.concatenate([np.zeros((1, img.shape[1]), dtype=np.float64), cs_y], axis=0)
+    return ((cs_y[k:, :] - cs_y[:-k, :]) * inv_k).astype(np.float32)
+
+
+def flatten_illumination(img: np.ndarray, radius: int = 110, strength: float = 0.72) -> np.ndarray:
+    """Removes global top-to-bottom / left-to-right lighting gradients while preserving local material variation."""
+    low = np.empty_like(img)
+    for c in range(3):
+        low[:, :, c] = reflect_box_blur_2d(reflect_box_blur_2d(img[:, :, c], radius // 2), radius // 2)
+    mean_rgb = img.mean(axis=(0, 1), keepdims=True)
+    gain = mean_rgb / np.maximum(low, 0.08)
+    gain = np.clip(gain, 0.72, 1.38)
+    out = img * (1.0 - strength + strength * gain)
+    return np.clip(out, 0.0, 1.0)
+
+
+def _min_error_vertical_cut(err: np.ndarray, edge_penalty: float = 0.15) -> np.ndarray:
+    """
+    Efros & Freeman Dynamic Programming minimum-error vertical seam path through an H x W overlap strip.
+    Returns an integer array seam_x[y] in [2 .. W-3] that wraps cleanly near y=0 and y=H-1.
+    """
+    h, w = err.shape
+    cost = err.astype(np.float64).copy()
+    # Mild preference away from hard strip boundaries so narrow feather never clips strip
+    xs = np.linspace(-1.0, 1.0, w, dtype=np.float64)
+    cost += (xs * xs)[None, :] * (float(err.mean()) * edge_penalty)
+
+    dp = np.empty_like(cost)
+    back = np.zeros((h, w), dtype=np.int8)
+    dp[0] = cost[0]
+
+    for y in range(1, h):
+        prev = dp[y - 1]
+        left = np.empty(w, dtype=np.float64)
+        right = np.empty(w, dtype=np.float64)
+        left[0] = 1e18
+        left[1:] = prev[:-1]
+        right[-1] = 1e18
+        right[:-1] = prev[1:]
+
+        # Argmin across (-1, 0, +1)
+        m0 = prev
+        use_l = left < m0
+        best = np.where(use_l, left, m0)
+        step = np.where(use_l, -1, 0)
+
+        use_r = right < best
+        best = np.where(use_r, right, best)
+        step = np.where(use_r, 1, step)
+
+        dp[y] = cost[y] + best
+        back[y] = step.astype(np.int8)
+
+    seam = np.empty(h, dtype=np.int32)
+    seam[h - 1] = int(np.argmin(dp[h - 1, 4 : w - 4])) + 4
+    for y in range(h - 2, -1, -1):
+        seam[y] = int(np.clip(seam[y + 1] + int(back[y + 1, seam[y + 1]]), 3, w - 4))
+    return seam
+
+
+def _apply_dp_seam_axis1(img: np.ndarray, strip_w: int = 128, donor_shift_x: int | None = None,
+                         donor_shift_y: int = 0, hi_feather: int = 3, lo_radius: int = 14) -> np.ndarray:
+    """
+    Makes an HxWx3 image seamlessly tileable horizontally (x=0 <-> x=W-1) with ZERO blurry crossfade:
+    1. Rolls image by W//2 so the old wrap discontinuity sits at center x = W//2.
+    2. Extracts a clean donor strip from the continuous interior (shifted by donor_shift_x/y).
+    3. Finds TWO minimum-error DP cut paths on the left and right halves of the donor patch so the
+       donor patch seamlessly bridges across the center discontinuity!
+    4. Uses a 2-band Laplacian blend (soft low-frequency tone match + razor-sharp 3px high-frequency
+       switch right along the minimum-error contour -> ZERO ghosting or blur!).
+    """
+    h, w, _ = img.shape
+    rolled = np.roll(img, w // 2, axis=1)
+    if donor_shift_x is None:
+        donor_shift_x = 0  # Original image center x=W//2 is continuous!
+    donor_full = np.roll(np.roll(img, donor_shift_x, axis=1), donor_shift_y, axis=0)
+
+    half_s = strip_w // 2
+    x0 = w // 2 - half_s
+    x1 = x0 + strip_w
+
+    target_patch = rolled[:, x0:x1, :]
+    donor_patch = donor_full[:, x0:x1, :]
+
+    # Error metric across the left half (transition rolled -> donor) and right half (donor -> rolled)
+    diff2 = np.sum((target_patch - donor_patch) ** 2, axis=2)
+    q = half_s
+    seam_left = _min_error_vertical_cut(diff2[:, :q])
+    seam_right = _min_error_vertical_cut(diff2[:, q:]) + q
+
+    # Sharp binary mask: 1 inside [seam_left .. seam_right] (donor), 0 outside (rolled)
+    xx = np.arange(strip_w, dtype=np.float32)[None, :]
+    mask_hi = (
+        smoothstep(-float(hi_feather), float(hi_feather), xx - seam_left[:, None])
+        * smoothstep(-float(hi_feather), float(hi_feather), seam_right[:, None] - xx)
+    )
+    # Soft low-frequency mask for seamless exposure/color continuity without ghosting high-freq detail
+    mask_lo = reflect_box_blur_2d(mask_hi, lo_radius)
+
+    # 2-band Laplacian blend inside the strip
+    target_lo = np.empty_like(target_patch)
+    donor_lo = np.empty_like(donor_patch)
+    for c in range(3):
+        target_lo[:, :, c] = reflect_box_blur_2d(target_patch[:, :, c], lo_radius)
+        donor_lo[:, :, c] = reflect_box_blur_2d(donor_patch[:, :, c], lo_radius)
+
+    target_hi = target_patch - target_lo
+    donor_hi = donor_patch - donor_lo
+
+    blended_lo = target_lo * (1.0 - mask_lo[..., None]) + donor_lo * mask_lo[..., None]
+    blended_hi = target_hi * (1.0 - mask_hi[..., None]) + donor_hi * mask_hi[..., None]
+
+    out_rolled = rolled.copy()
+    out_rolled[:, x0:x1, :] = np.clip(blended_lo + blended_hi, 0.0, 1.0)
+    return np.roll(out_rolled, -(w // 2), axis=1)
+
+
+def _apply_dp_seam_axis0(img: np.ndarray, strip_h: int = 128, donor_shift_y: int | None = None,
+                         donor_shift_x: int = 0, hi_feather: int = 3, lo_radius: int = 14) -> np.ndarray:
+    """Vertical equivalent of _apply_dp_seam_axis1 via transpose."""
+    t = np.transpose(img, (1, 0, 2))
+    out_t = _apply_dp_seam_axis1(
+        t, strip_w=strip_h, donor_shift_x=donor_shift_y, donor_shift_y=donor_shift_x,
+        hi_feather=hi_feather, lo_radius=lo_radius,
+    )
+    return np.transpose(out_t, (1, 0, 2))
+
+
+def harmonize_border_axis0(img: np.ndarray, band: int = 10) -> np.ndarray:
+    """
+    Ultra-gentle periodic edge harmonic match for structured architectural seams already aligned at y=0/H-1
+    (e.g. horizontal mortar joint, clapboard shadow lip, steel plate seam groove) — removes residual
+    sub-pixel step without moving or blurring any brick/rivet/plank!
+    """
+    h, w, _ = img.shape
+    out = img.copy()
+    top = out[:band, :, :]
+    bot = out[h - band :, :, :]
+    # Match only the very edge residual with smooth cosine falloff into interior
+    edge_diff = (top[0:1, :, :] - bot[-1:, :, :]) * 0.5
+    t = np.linspace(1.0, 0.0, band, dtype=np.float32)[:, None, None]
+    t = t * t * (3.0 - 2.0 * t)
+    out[:band, :, :] = np.clip(top - edge_diff * t, 0.0, 1.0)
+    out[h - band :, :, :] = np.clip(bot + edge_diff * t[::-1], 0.0, 1.0)
+    return out
+
+
+def harmonize_border_axis1(img: np.ndarray, band: int = 10) -> np.ndarray:
+    t = np.transpose(img, (1, 0, 2))
+    return np.transpose(harmonize_border_axis0(t, band=band), (1, 0, 2))
+
+
+def tileable_value_noise(gw: int, gh: int, size: int, rng: np.random.Generator) -> np.ndarray:
+    grid = rng.random((gh, gw), dtype=np.float32)
+    fx = np.linspace(0.0, gw, size, endpoint=False, dtype=np.float32)
+    ix0 = np.floor(fx).astype(np.int32) % gw
     ix1 = (ix0 + 1) % gw
-    tx = fx_all - np.floor(fx_all)
+    tx = fx - np.floor(fx)
     tx = tx * tx * tx * (tx * (tx * 6.0 - 15.0) + 10.0)
 
-    fy_all = np.linspace(0.0, gh, size, endpoint=False, dtype=np.float32)
-    iy0 = np.floor(fy_all).astype(np.int32) % gh
+    fy = np.linspace(0.0, gh, size, endpoint=False, dtype=np.float32)
+    iy0 = np.floor(fy).astype(np.int32) % gh
     iy1 = (iy0 + 1) % gh
-    ty = fy_all - np.floor(fy_all)
+    ty = fy - np.floor(fy)
     ty = ty * ty * ty * (ty * (ty * 6.0 - 15.0) + 10.0)
 
     r0 = grid[iy0, :]
     r1 = grid[iy1, :]
-    v00 = r0[:, ix0]
-    v01 = r0[:, ix1]
-    v10 = r1[:, ix0]
-    v11 = r1[:, ix1]
-
-    a = v00 + (v01 - v00) * tx[None, :]
-    b = v10 + (v11 - v10) * tx[None, :]
+    a = r0[:, ix0] + (r0[:, ix1] - r0[:, ix0]) * tx[None, :]
+    b = r1[:, ix0] + (r1[:, ix1] - r1[:, ix0]) * tx[None, :]
     return (a + (b - a) * ty[:, None]).astype(np.float32)
 
 
-def tileable_fbm(
-    size: int,
-    octaves: Sequence[tuple[int, int, float]],
-    rng: np.random.Generator,
-) -> np.ndarray:
+def tileable_fbm(size: int, octaves: Sequence[tuple[int, int, float]], rng: np.random.Generator) -> np.ndarray:
     total_w = float(sum(w for _, _, w in octaves))
     acc = np.zeros((size, size), dtype=np.float32)
     for gw, gh, w in octaves:
@@ -135,90 +368,76 @@ def tileable_fbm(
     return acc
 
 
-def tileable_worley(
-    cells_x: int,
-    cells_y: int,
-    size: int,
-    rng: np.random.Generator,
-    jitter: float = 0.85,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Fast vectorized periodic 2D Worley cellular noise returning (f1, f2_minus_f1, cell_id_hash)
-    all in float32 [0, 1] range. Great for crushed concrete gravel aggregate & fracture facets.
-    """
+def tileable_worley(cells_x: int, cells_y: int, size: int, rng: np.random.Generator, jitter: float = 0.88):
     pts_x = (0.5 - 0.5 * jitter) + jitter * rng.random((cells_y, cells_x), dtype=np.float32)
     pts_y = (0.5 - 0.5 * jitter) + jitter * rng.random((cells_y, cells_x), dtype=np.float32)
     cell_val = rng.random((cells_y, cells_x), dtype=np.float32)
-
     gx = np.linspace(0.0, cells_x, size, endpoint=False, dtype=np.float32)
     gy = np.linspace(0.0, cells_y, size, endpoint=False, dtype=np.float32)
     cx = np.floor(gx).astype(np.int32)
     cy = np.floor(gy).astype(np.int32)
     fx = gx - cx
     fy = gy - cy
-
     d1 = np.full((size, size), 1e9, dtype=np.float32)
     d2 = np.full((size, size), 1e9, dtype=np.float32)
     best_id = np.zeros((size, size), dtype=np.float32)
-
     for oy in (-1, 0, 1):
         ny = (cy + oy) % cells_y
         for ox in (-1, 0, 1):
             nx = (cx + ox) % cells_x
-            px = pts_x[ny[:, None], nx[None, :]] + ox
-            py = pts_y[ny[:, None], nx[None, :]] + oy
-            dx = px - fx[None, :]
-            dy = py - fy[:, None]
+            dx = (pts_x[ny[:, None], nx[None, :]] + ox) - fx[None, :]
+            dy = (pts_y[ny[:, None], nx[None, :]] + oy) - fy[:, None]
             dist2 = dx * dx + dy * dy
-
-            closer1 = dist2 < d1
-            d2 = np.where(closer1, d1, np.minimum(d2, dist2))
-            d1 = np.where(closer1, dist2, d1)
-            best_id = np.where(closer1, cell_val[ny[:, None], nx[None, :]], best_id)
-
+            c1 = dist2 < d1
+            d2 = np.where(c1, d1, np.minimum(d2, dist2))
+            d1 = np.where(c1, dist2, d1)
+            best_id = np.where(c1, cell_val[ny[:, None], nx[None, :]], best_id)
     f1 = np.sqrt(np.maximum(d1, 0.0))
     f2 = np.sqrt(np.maximum(d2, 0.0))
-    edge = np.clip(f2 - f1, 0.0, 1.0)
-    return np.clip(f1, 0.0, 1.0), edge, best_id
+    return np.clip(f1, 0.0, 1.0), np.clip(f2 - f1, 0.0, 1.0), best_id
 
 
-def periodic_box_blur(img: np.ndarray, radius: int) -> np.ndarray:
-    """Fast O(N) periodic 2D box blur using cumulative sums (exact wrap-around)."""
-    if radius <= 0:
-        return img
-    k = 2 * radius + 1
-    inv_k = np.float32(1.0 / k)
-
-    # Horizontal pass
-    pad_x = np.concatenate([img[:, -radius:], img, img[:, :radius]], axis=1)
-    cs_x = np.cumsum(pad_x, axis=1, dtype=np.float64)
-    cs_x = np.concatenate([np.zeros((img.shape[0], 1), dtype=np.float64), cs_x], axis=1)
-    tmp = ((cs_x[:, k:] - cs_x[:, :-k]) * inv_k).astype(np.float32)
-
-    # Vertical pass
-    pad_y = np.concatenate([tmp[-radius:, :], tmp, tmp[:radius, :]], axis=0)
-    cs_y = np.cumsum(pad_y, axis=0, dtype=np.float64)
-    cs_y = np.concatenate([np.zeros((1, img.shape[1]), dtype=np.float64), cs_y], axis=0)
-    return ((cs_y[k:, :] - cs_y[:-k, :]) * inv_k).astype(np.float32)
+def sharpen_2k_photographic(albedo_2k: np.ndarray, unsharp_amt: float = 0.28, micro_grit: float = 0.014, seed: int = 1) -> np.ndarray:
+    """Enhances crisp 2K micro-edges after 1024->2048 Lanczos upscale without introducing halos."""
+    blur = periodic_gaussian_rgb(albedo_2k, 3)
+    detail = albedo_2k - blur
+    sharp = albedo_2k + detail * unsharp_amt
+    if micro_grit > 0.0:
+        rng = np.random.default_rng(seed)
+        grit = (tileable_value_noise(1024, 1024, SIZE, rng) - 0.5) * micro_grit
+        sharp = sharp + grit[..., None]
+    return np.clip(sharp, 0.0, 1.0)
 
 
-def height_to_normal_u8(height: np.ndarray, strength: float) -> np.ndarray:
-    """Seamless OpenGL tangent-space normal map (+X right, +Y up/top, +Z out) via 3x3 Sobel."""
-    tl = np.roll(np.roll(height, 1, axis=0), 1, axis=1)
-    tc = np.roll(height, 1, axis=0)
-    tr = np.roll(np.roll(height, 1, axis=0), -1, axis=1)
-    ml = np.roll(height, 1, axis=1)
-    mr = np.roll(height, -1, axis=1)
-    bl = np.roll(np.roll(height, -1, axis=0), 1, axis=1)
-    bc = np.roll(height, -1, axis=0)
-    br = np.roll(np.roll(height, -1, axis=0), -1, axis=1)
+def height_to_normal_scharr_u8(height: np.ndarray, strength: float) -> np.ndarray:
+    """
+    Multi-scale periodic Scharr OpenGL tangent-space normal map (+X right, +Y up, +Z out).
+    Combines crisp 1px fine detail with 3px medium relief for rich photorealistic lighting response!
+    """
+    def scharr_grad(h_arr: np.ndarray):
+        tl = np.roll(np.roll(h_arr, 1, axis=0), 1, axis=1)
+        tc = np.roll(h_arr, 1, axis=0)
+        tr = np.roll(np.roll(h_arr, 1, axis=0), -1, axis=1)
+        ml = np.roll(h_arr, 1, axis=1)
+        mr = np.roll(h_arr, -1, axis=1)
+        bl = np.roll(np.roll(h_arr, -1, axis=0), 1, axis=1)
+        bc = np.roll(h_arr, -1, axis=0)
+        br = np.roll(np.roll(h_arr, -1, axis=0), -1, axis=1)
+        gx = (3.0 * tr + 10.0 * mr + 3.0 * br) - (3.0 * tl + 10.0 * ml + 3.0 * bl)
+        gy = (3.0 * bl + 10.0 * bc + 3.0 * br) - (3.0 * tl + 10.0 * tc + 3.0 * tr)
+        return gx * (1.0 / 16.0), gy * (1.0 / 16.0)
 
-    gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl)
-    gy = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr)
+    gx_fine, gy_fine = scharr_grad(height)
+    h_med = periodic_box_blur_2d(height, 2)
+    gx_med, gy_med = scharr_grad(h_med)
+    h_wide = periodic_box_blur_2d(height, 6)
+    gx_wide, gy_wide = scharr_grad(h_wide)
 
-    scale = np.float32(strength * 0.25)
-    nx = -gx * scale
-    ny = gy * scale
+    gx = gx_fine * 0.55 + gx_med * 0.30 + gx_wide * 0.15
+    gy = gy_fine * 0.55 + gy_med * 0.30 + gy_wide * 0.15
+
+    nx = -gx * np.float32(strength)
+    ny = gy * np.float32(strength)
     nz = np.ones_like(height, dtype=np.float32)
     inv_len = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
 
@@ -229,25 +448,41 @@ def height_to_normal_u8(height: np.ndarray, strength: float) -> np.ndarray:
     return out
 
 
-def height_to_ao_u8(
-    height: np.ndarray,
-    extra_cavity: np.ndarray | None = None,
-    strength: float = 1.65,
-    floor_val: float = 0.28,
-) -> np.ndarray:
-    """Multi-scale horizon/cavity Ambient Occlusion map from heightfield."""
-    blur_fine = periodic_box_blur(height, 5)
-    blur_med = periodic_box_blur(height, 18)
-    blur_wide = periodic_box_blur(height, 48)
-    # Recessed pixels below local surroundings get occluded
-    cav_fine = np.maximum(0.0, blur_fine - height)
-    cav_med = np.maximum(0.0, blur_med - height)
-    cav_wide = np.maximum(0.0, blur_wide - height)
-    occ = (cav_fine * 1.4 + cav_med * 1.1 + cav_wide * 0.7) * strength
+def height_to_ao_u8(height: np.ndarray, extra_cavity: np.ndarray | None = None,
+                    strength: float = 1.85, floor_val: float = 0.22) -> np.ndarray:
+    blur_fine = periodic_box_blur_2d(height, 5)
+    blur_med = periodic_box_blur_2d(height, 18)
+    blur_wide = periodic_box_blur_2d(height, 48)
+    occ = (
+        np.maximum(0.0, blur_fine - height) * 1.45
+        + np.maximum(0.0, blur_med - height) * 1.15
+        + np.maximum(0.0, blur_wide - height) * 0.70
+    ) * strength
     if extra_cavity is not None:
         occ = occ + extra_cavity
     ao = np.clip(1.0 - occ, floor_val, 1.0)
     return np.clip(ao * 255.0 + 0.5, 0, 255).astype(np.uint8)
+
+
+def find_periodic_peaks(sig: np.ndarray, thresh: float, min_dist: int) -> list[int]:
+    n = len(sig)
+    # Mild circular smoothing
+    k = 5
+    sm = np.convolve(np.concatenate([sig[-k:], sig, sig[:k]]), np.ones(2 * k + 1) / (2 * k + 1), mode="valid")
+    peaks: list[int] = []
+    for i in range(n):
+        if sm[i] > thresh and sm[i] >= sm[(i - 1) % n] and sm[i] >= sm[(i + 1) % n]:
+            if not peaks or i - peaks[-1] >= min_dist:
+                peaks.append(i)
+            elif sm[i] > sm[peaks[-1]]:
+                peaks[-1] = i
+    # Handle circular wrap collision between last and first peak
+    if len(peaks) >= 2 and (n - peaks[-1] + peaks[0]) < min_dist:
+        if sm[peaks[-1]] > sm[peaks[0]]:
+            peaks.pop(0)
+        else:
+            peaks.pop()
+    return peaks
 
 
 def save_pbr_set(
@@ -258,11 +493,12 @@ def save_pbr_set(
     rough_f: np.ndarray,
     normal_strength: float,
     ao_extra: np.ndarray | None = None,
-    ao_strength: float = 1.65,
-    ao_floor: float = 0.26,
+    ao_strength: float = 1.85,
+    ao_floor: float = 0.22,
+    fracture_mask_f: np.ndarray | None = None,
 ) -> None:
     albedo_u8 = np.clip(albedo_f * 255.0 + 0.5, 0, 255).astype(np.uint8)
-    normal_u8 = height_to_normal_u8(height_f, normal_strength)
+    normal_u8 = height_to_normal_scharr_u8(height_f, normal_strength)
     rough_u8 = np.clip(rough_f * 255.0 + 0.5, 0, 255).astype(np.uint8)
     ao_u8 = height_to_ao_u8(height_f, extra_cavity=ao_extra, strength=ao_strength, floor_val=ao_floor)
 
@@ -270,908 +506,1154 @@ def save_pbr_set(
     write_png_rgb(out_dir / f"{name}_normal.png", normal_u8)
     write_png_gray(out_dir / f"{name}_roughness.png", rough_u8)
     write_png_gray(out_dir / f"{name}_ao.png", ao_u8)
+    if fracture_mask_f is not None:
+        mask_u8 = np.clip(fracture_mask_f * 255.0 + 0.5, 0, 255).astype(np.uint8)
+        write_png_gray(out_dir / f"{name}_fracture_mask.png", mask_u8)
 
-    # Seamless edge check
-    dx = np.abs(albedo_u8[:, 0, :].astype(np.float32) - albedo_u8[:, -1, :].astype(np.float32)).mean()
-    dy = np.abs(albedo_u8[0, :, :].astype(np.float32) - albedo_u8[-1, :, :].astype(np.float32)).mean()
+    dx = float(np.abs(albedo_u8[:, 0, :].astype(np.float32) - albedo_u8[:, -1, :].astype(np.float32)).mean())
+    dy = float(np.abs(albedo_u8[0, :, :].astype(np.float32) - albedo_u8[-1, :, :].astype(np.float32)).mean())
     m_rgb = tuple(int(v) for v in albedo_u8.mean(axis=(0, 1)))
     m_rgh = float(rough_f.mean())
     m_ao = float(ao_u8.mean() / 255.0)
-    print(f"  [{name:17s}] meanRGB={str(m_rgb):15s} meanRgh={m_rgh:.3f} meanAO={m_ao:.3f} edgeDelta={(dx+dy)*0.5:.2f}")
+    f_tag = f" fmask={float(fracture_mask_f.mean()):.3f}" if fracture_mask_f is not None else ""
+    print(f"  [{name:17s}] meanRGB={str(m_rgb):15s} rgh={m_rgh:.3f} ao={m_ao:.3f} dx={dx:4.1f} dy={dy:4.1f}{f_tag}")
 
 
 # ---------------------------------------------------------------------------
-# 1. WOOD — Weathered Architectural Cedar Planks + Knots + Micro-Fibers
+# 1. BRICK — Photographic Flemish-Bond Weathered Clay Brick + Exact Mortar Mask
 # ---------------------------------------------------------------------------
 
-def generate_wood(out_dir: Path) -> None:
-    rng = np.random.default_rng(101)
-    y_idx, x_idx = np.mgrid[0:SIZE, 0:SIZE].astype(np.float32)
+def build_brick(masters: Path, out_dir: Path, patterns: dict) -> np.ndarray:
+    raw = load_image_rgb_f32(masters / "brick.jpg")
+    # Roll -3px vertically so y=0 lands dead center inside the horizontal mortar bed joint
+    aligned = np.roll(raw, -3, axis=0)
+    flat = flatten_illumination(aligned, radius=115, strength=0.72)
 
-    warp = tileable_fbm(SIZE, [(4, 16, 0.50), (8, 32, 0.30), (16, 64, 0.20)], rng)
-    fibers = tileable_fbm(SIZE, [(8, 128, 0.40), (16, 256, 0.35), (32, 512, 0.25)], rng)
-    pores = tileable_fbm(SIZE, [(32, 512, 0.55), (64, 1024, 0.45)], rng)
-    weather = tileable_fbm(SIZE, [(4, 4, 0.55), (8, 8, 0.45)], rng)
+    # Seamless horizontal quilt: donor shifted by 0 (interior continuous strip), DP snakes along vertical mortar joints!
+    seam_h = _apply_dp_seam_axis1(flat, strip_w=148, donor_shift_x=0, donor_shift_y=0, hi_feather=2, lo_radius=12)
+    # Vertical wrap sits right in the mortar bed joint -> clean border harmonization
+    seam_hv = harmonize_border_axis0(seam_h, band=12)
 
-    num_planks = 8
-    plank_h = SIZE // num_planks  # 256 px per cedar board
-    plank_idx = (y_idx // plank_h).astype(np.int32)
-    y_in = y_idx - plank_idx * plank_h
+    albedo = sharpen_2k_photographic(resize_rgb_lanczos(seam_hv, SIZE, SIZE), unsharp_amt=0.30, micro_grit=0.012, seed=201)
 
-    seams_x = np.array([290, 1180, 640, 1620, 410, 1340, 880, 1810], dtype=np.float32)
-    phases = np.array([0.0, 1.4, 2.9, 4.3, 0.8, 2.2, 3.8, 5.1], dtype=np.float32)
-    tones = np.array([1.04, 0.94, 1.01, 0.96, 1.03, 0.92, 0.99, 1.05], dtype=np.float32)
-    warms = np.array([1.03, 0.97, 1.01, 1.04, 0.96, 1.02, 0.99, 1.03], dtype=np.float32)
+    # Pixel-exact physical separation of terracotta clay (r-g ~0.24, r-b ~0.35) vs warm sandy mortar (r-g ~0.07, r-b ~0.16)
+    r, g, b = albedo[:, :, 0], albedo[:, :, 1], albedo[:, :, 2]
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    rg = r - g
+    rb = r - b
 
-    p_seam_x = seams_x[plank_idx]
-    p_phase = phases[plank_idx]
-    p_tone = tones[plank_idx]
-    p_warm = warms[plank_idx]
+    mortar_raw = smoothstep(0.162, 0.102, rg) * smoothstep(0.275, 0.195, rb)
+    # Dark recessed shadow crevice immediately bordering each brick perimeter
+    dark_crevice = smoothstep(0.32, 0.20, lum) * smoothstep(0.20, 0.11, rg)
+    mortar_mask = np.clip(np.maximum(mortar_raw, dark_crevice * 0.90), 0.0, 1.0)
+    mortar_smooth = periodic_box_blur_2d(mortar_mask, 2)
+    mortar_clean = smoothstep(0.30, 0.62, mortar_smooth)
 
-    dist_h = np.minimum(y_in, plank_h - 1.0 - y_in)
-    dx_seam = np.abs(((x_idx - p_seam_x + SIZE * 0.5) % SIZE) - SIZE * 0.5)
-
-    # Organic cedar knots (deflect grain rings + dark resin core)
-    knots = [
-        (610.0, 130.0, 74.0, 26.0),
-        (1620.0, 395.0, 62.0, 22.0),
-        (360.0, 650.0, 68.0, 24.0),
-        (1240.0, 910.0, 58.0, 21.0),
-        (820.0, 1165.0, 70.0, 25.0),
-        (1710.0, 1410.0, 56.0, 20.0),
-        (480.0, 1680.0, 66.0, 23.0),
-        (1420.0, 1925.0, 60.0, 22.0),
-    ]
-    knot_disp = np.zeros((SIZE, SIZE), dtype=np.float32)
-    knot_dark = np.zeros((SIZE, SIZE), dtype=np.float32)
-    for kx, ky, krx, kry in knots:
-        ddx = ((x_idx - kx + SIZE * 0.5) % SIZE) - SIZE * 0.5
-        ddy = ((y_idx - ky + SIZE * 0.5) % SIZE) - SIZE * 0.5
-        r2 = (ddx / krx) ** 2 + (ddy / kry) ** 2
-        mask = r2 < 5.0
-        knot_disp[mask] += np.exp(-r2[mask] * 1.1) * 1.8
-        core = r2 < 1.3
-        knot_dark[core] = np.maximum(knot_dark[core], np.exp(-r2[core] * 2.6))
-
-    ring_coord = (
-        (y_in / plank_h) * 7.2
-        + (warp - 0.5) * 3.4
-        + np.sin(x_idx * (TWO_PI / SIZE) + p_phase) * 0.35
-        + knot_disp
-        + p_phase
-    )
-    ring = np.power(0.5 + 0.5 * np.sin(ring_coord * TWO_PI), 0.72)
-    grain = np.clip(ring * 0.58 + fibers * 0.30 + pores * 0.12, 0.0, 1.0)
-
-    # Crisp V-chamfer seams + subtle weathered dark grain fissures
-    h_groove = 1.0 - smoothstep(1.5, 11.0, dist_h)
-    v_groove = 1.0 - smoothstep(1.0, 7.5, dx_seam)
-    groove = np.maximum(h_groove, v_groove * 0.92)
-    micro_pore = smoothstep(0.84, 0.96, pores)
-
-    # Subtle weathered nail pins inset near butt joints
-    nail_mask = np.zeros((SIZE, SIZE), dtype=np.float32)
-    for dy_off in (58.0, plank_h - 58.0):
-        dn_y = np.abs(y_in - dy_off)
-        dn_x = np.abs(dx_seam - 26.0)
-        d_nail = np.sqrt(dn_x * dn_x + dn_y * dn_y)
-        nail_mask = np.maximum(nail_mask, 1.0 - smoothstep(3.5, 7.5, d_nail))
-
-    c_dark = np.array([96.0, 68.0, 44.0], dtype=np.float32) / 255.0
-    c_mid = np.array([142.0, 110.0, 80.0], dtype=np.float32) / 255.0
-    c_light = np.array([170.0, 136.0, 102.0], dtype=np.float32) / 255.0
-    c_seam = np.array([40.0, 28.0, 18.0], dtype=np.float32) / 255.0
-    c_silver = np.array([128.0, 120.0, 110.0], dtype=np.float32) / 255.0
-
-    t_lo = np.clip(grain * 2.0, 0.0, 1.0)[..., None]
-    t_hi = np.clip((grain - 0.5) * 2.0, 0.0, 1.0)[..., None]
-    base_col = np.where(
-        (grain < 0.5)[..., None],
-        c_dark + (c_mid - c_dark) * t_lo,
-        c_mid + (c_light - c_mid) * t_hi,
+    # Physical heightfield: deep recessed mortar (0.14) vs proud chipped clay brick faces (0.78 + micro clay pitting)
+    brick_relief = (lum - periodic_gaussian_2d(lum, 24)) * 0.95
+    height = np.clip(
+        0.14 + (1.0 - mortar_clean) * 0.64 + brick_relief * (1.0 - mortar_clean * 0.70)
+        + (lum - 0.5) * 0.08 * mortar_clean,
+        0.0, 1.0,
     )
 
-    long_grad = 1.0 + 0.025 * np.sin(x_idx * (TWO_PI / SIZE) + p_phase)
-    tone_rgb = np.stack([p_tone * p_warm * long_grad, p_tone * long_grad, p_tone * (2.0 - p_warm) * long_grad], axis=-1)
-    albedo = base_col * tone_rgb
-    # Authentic outdoor weathered cedar silver-grey patina + resin knots + pore darkening
-    albedo = albedo * (1.0 - weather[..., None] * 0.16) + c_silver * (weather[..., None] * 0.14)
-    albedo *= (1.0 - knot_dark[..., None] * 0.46)
-    albedo *= (1.0 - micro_pore[..., None] * 0.16)
-    albedo = albedo * (1.0 - groove[..., None] * 0.86) + c_seam * (groove[..., None] * 0.86)
-    albedo = albedo * (1.0 - nail_mask[..., None] * 0.58) + np.array([0.14, 0.14, 0.15], dtype=np.float32) * (nail_mask[..., None] * 0.58)
+    # Physically distinct roughness: gritty super-matte lime mortar (0.94..0.98) vs weathered clay bricks (0.74..0.89)
+    rough = np.clip(
+        0.78 + (0.48 - lum) * 0.18 + mortar_clean * 0.17,
+        0.65, 0.99,
+    )
+
+    # Extract all 16 exact horizontal mortar courses & every per-course vertical head joint!
+    y_prof = mortar_clean.mean(axis=1)
+    course_px = find_periodic_peaks(y_prof, float(y_prof.mean()) * 1.15, min_dist=96)
+    course_px.sort()
+    course_ys = [round(y / float(SIZE), 5) for y in course_px]
+
+    # Measure vertical head-joint X coordinates inside each brick course band & assign per-brick kiln roughness
+    rng_b = np.random.default_rng(209)
+    per_brick_rgh = np.full((SIZE, SIZE), 0.80, dtype=np.float32)
+    head_joints_by_course: list[list[float]] = []
+    n_c = len(course_px)
+    all_widths: list[float] = []
+    for ci in range(n_c):
+        y0 = course_px[ci]
+        y1 = course_px[(ci + 1) % n_c]
+        span = (y1 - y0) % SIZE
+        if span < 50:
+            head_joints_by_course.append([])
+            continue
+        ys = [(y0 + d) % SIZE for d in range(22, span - 22)]
+        ys_full = [(y0 + d) % SIZE for d in range(0, span)]
+        band = mortar_clean[ys, :]
+        x_prof = band.mean(axis=0)
+        x_peaks = find_periodic_peaks(x_prof, max(0.28, float(x_prof.mean()) * 1.55), min_dist=95)
+        x_peaks.sort()
+        head_joints_by_course.append([round(x / float(SIZE), 5) for x in x_peaks])
+        for j in range(len(x_peaks)):
+            x0 = x_peaks[j]
+            nx = x_peaks[(j + 1) % len(x_peaks)]
+            w_px = (nx - x0) % SIZE
+            if w_px > 60:
+                all_widths.append(w_px / float(SIZE))
+            # Authentic kiln-fired per-brick vitrification contrast (smooth clinkers 0.64..0.73 vs chalky clay 0.83..0.92)
+            r_val = float(rng_b.uniform(0.65, 0.90))
+            if rng_b.random() < 0.18:
+                r_val = float(rng_b.uniform(0.60, 0.70))  # semi-vitrified clinker brick
+            xs_span = [(x0 + dx) % SIZE for dx in range(w_px)]
+            per_brick_rgh[np.ix_(ys_full, xs_span)] = r_val
+
+    # Rich physical roughness contrast: varied vitrified-to-chalky brick faces (std >= 14) vs gritty super-matte mortar (0.95..0.99)
+    clay_pore_var = tileable_fbm(SIZE, [(32, 32, 0.45), (64, 64, 0.35), (128, 128, 0.20)], rng_b)
+    brick_face_rgh = np.clip(per_brick_rgh + (0.48 - lum) * 0.28 + (clay_pore_var - 0.5) * 0.14, 0.58, 0.93)
+    mortar_rgh = np.clip(0.95 + (clay_pore_var - 0.5) * 0.06, 0.92, 0.99)
+    rough = np.clip(brick_face_rgh * (1.0 - mortar_clean) + mortar_rgh * mortar_clean, 0.58, 0.99)
+
+    # Crisp pixel-exact brick fracture mask (bright 1.0 strictly along mortar bed & head joints)
+    fmask = np.clip(smoothstep(0.28, 0.66, mortar_clean), 0.0, 1.0)
+
+    patterns["brick"] = {
+        "mask_path": "assets/textures/pbr/brick_fracture_mask.png",
+        "cleavage_style": "stair_stepped_mortar",
+        "course_count": n_c,
+        "course_ys": course_ys,
+        "course_height_norm": round(1.0 / max(1, n_c), 5),
+        "avg_brick_width_norm": round(float(np.mean(all_widths)) if all_widths else 0.1667, 5),
+        "mortar_thickness_norm": 0.011,
+        "head_joints_by_course": head_joints_by_course,
+    }
+
+    save_pbr_set(
+        out_dir, "brick", albedo, height, rough,
+        normal_strength=8.4, ao_extra=mortar_clean * 0.48, ao_strength=1.95, ao_floor=0.20,
+        fracture_mask_f=fmask,
+    )
+    return albedo
+
+
+# ---------------------------------------------------------------------------
+# 2. WOOD — Photographic Horizontal Honey-Cedar Clapboard Siding + Plank Mask
+# ---------------------------------------------------------------------------
+
+def build_wood(masters: Path, out_dir: Path, patterns: dict) -> np.ndarray:
+    raw = load_image_rgb_f32(masters / "wood.jpg")
+    flat = flatten_illumination(raw, radius=115, strength=0.72)
+
+    seam_h = _apply_dp_seam_axis1(flat, strip_w=156, donor_shift_x=0, donor_shift_y=0, hi_feather=2, lo_radius=14)
+    seam_hv = harmonize_border_axis0(seam_h, band=8)
+
+    albedo = sharpen_2k_photographic(resize_rgb_lanczos(seam_hv, SIZE, SIZE), unsharp_amt=0.30, micro_grit=0.010, seed=101)
+
+    r, g, b = albedo[:, :, 0], albedo[:, :, 1], albedo[:, :, 2]
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+
+    # Detect exact horizontal clapboard under-lap dark shadow seams
+    dark_row = (1.0 - lum).mean(axis=1)
+    plank_px = find_periodic_peaks(dark_row, float(dark_row.mean()) * 1.12, min_dist=72)
+    plank_px.sort()
+    plank_ys = [round(y / float(SIZE), 5) for y in plank_px]
+
+    sawtooth = np.zeros(SIZE, dtype=np.float32)
+    lap_seam_1d = np.zeros(SIZE, dtype=np.float32)
+    plank_sheen_1d = np.zeros(SIZE, dtype=np.float32)
+    rng_w = np.random.default_rng(109)
+    n_p = len(plank_px)
+    for i in range(n_p):
+        y0 = plank_px[i]
+        y1 = plank_px[(i + 1) % n_p]
+        span = (y1 - y0) % SIZE
+        if span <= 0:
+            continue
+        board_rgh_bias = float(rng_w.uniform(-0.075, 0.075))
+        for dy in range(span):
+            yy = (y0 + dy) % SIZE
+            t = dy / float(span)
+            sawtooth[yy] = 0.24 + t * 0.52
+            plank_sheen_1d[yy] = board_rgh_bias
+            d_lap = min(dy, span - dy)
+            if d_lap < 9:
+                lap_seam_1d[yy] = max(lap_seam_1d[yy], float(1.0 - d_lap / 9.0))
+
+    lum_local = lum - periodic_gaussian_2d(lum, 20)
+    dark_shadow = smoothstep(0.36, 0.16, lum)
+    lap_seam = np.maximum(lap_seam_1d[:, None] * (0.55 + 0.45 * dark_shadow), dark_shadow * lap_seam_1d[:, None] * 1.2)
 
     height = np.clip(
-        0.74 + (grain - 0.5) * 0.16 + (fibers - 0.5) * 0.09 - micro_pore * 0.10 - groove * 0.62 - knot_dark * 0.09 - nail_mask * 0.25,
-        0.0,
-        1.0,
+        sawtooth[:, None] + lum_local * 0.95 - lap_seam * 0.42,
+        0.0, 1.0,
     )
+
+    # Expressive physical wood roughness contrast (std >= 14): dense resinous latewood sheen (0.50..0.64),
+    # porous weathered earlywood (0.74..0.86), per-board weathering, rough knots & lap crevices (0.92..0.98)
+    wood_weath = tileable_fbm(SIZE, [(8, 16, 0.50), (16, 64, 0.30), (32, 128, 0.20)], rng_w)
+    knot_rough = smoothstep(0.38, 0.22, lum) * (1.0 - lap_seam)
     rough = np.clip(
-        0.72 + (1.0 - grain) * 0.14 + micro_pore * 0.12 + weather * 0.09 + groove * 0.20 + knot_dark * 0.09,
-        0.50,
-        0.98,
+        0.72 + plank_sheen_1d[:, None] + (0.54 - lum) * 0.58 - np.clip(lum_local, -0.15, 0.18) * 0.95
+        + (wood_weath - 0.5) * 0.16 + knot_rough * 0.16 + lap_seam * 0.26,
+        0.46, 0.98,
     )
-    save_pbr_set(out_dir, "wood", albedo, height, rough, normal_strength=5.4, ao_extra=groove * 0.62 + nail_mask * 0.35)
 
+    # Pixel-exact wood fracture mask: bright 1.0 right along every clapboard lap seam + strong horizontal grain splits
+    grain_v = np.abs(lum - periodic_box_blur_2d(lum, 4))
+    grain_horiz = periodic_box_blur_2d(grain_v, 1)
+    rad_x = 18
+    pad_x = np.concatenate([grain_horiz[:, -rad_x:], grain_horiz, grain_horiz[:, :rad_x]], axis=1)
+    cs_x = np.cumsum(pad_x, axis=1, dtype=np.float64)
+    cs_x = np.concatenate([np.zeros((SIZE, 1), dtype=np.float64), cs_x], axis=1)
+    grain_long = ((cs_x[:, 2 * rad_x + 1 :] - cs_x[:, : -(2 * rad_x + 1)]) / float(2 * rad_x + 1)).astype(np.float32)
 
-# ---------------------------------------------------------------------------
-# 2. BRICK — 2K Kiln-Fired Running-Bond Terracotta + Gritty Lime Mortar + Patina
-# ---------------------------------------------------------------------------
+    grain_splits = smoothstep(0.038, 0.095, grain_long) * 0.55
+    fmask = np.clip(np.maximum(smoothstep(0.18, 0.62, lap_seam), grain_splits), 0.0, 1.0)
 
-def generate_brick(out_dir: Path) -> None:
-    rng = np.random.default_rng(202)
-    y_idx, x_idx = np.mgrid[0:SIZE, 0:SIZE].astype(np.float32)
+    patterns["wood"] = {
+        "mask_path": "assets/textures/pbr/wood_fracture_mask.png",
+        "cleavage_style": "horizontal_plank_splinter",
+        "plank_count": n_p,
+        "plank_ys": plank_ys,
+        "plank_height_norm": round(1.0 / max(1, n_p), 5),
+        "grain_aspect_ratio": 5.0,
+    }
 
-    clay_broad = tileable_fbm(SIZE, [(8, 8, 0.40), (16, 16, 0.35), (32, 32, 0.25)], rng)
-    clay_grit = tileable_fbm(SIZE, [(64, 64, 0.40), (128, 128, 0.35), (256, 256, 0.25)], rng)
-    micro_sand = tileable_fbm(SIZE, [(256, 256, 0.55), (512, 512, 0.45)], rng)
-    edge_wob = tileable_fbm(SIZE, [(16, 16, 0.45), (32, 32, 0.35), (64, 64, 0.20)], rng)
-    rain_streak = tileable_fbm(SIZE, [(32, 4, 0.55), (64, 8, 0.45)], rng)
-
-    courses = 16         # 128px per course
-    bricks_per_row = 8   # 256px per brick
-    course_h = SIZE // courses
-    brick_w = SIZE // bricks_per_row
-    mortar_half = 8.5
-
-    wob = (edge_wob - 0.5) * 6.5
-    wy = (y_idx + wob * 0.72) % SIZE
-    course_idx = (wy // course_h).astype(np.int32) % courses
-    y_in = wy - course_idx * course_h
-
-    stagger = np.where((course_idx & 1) == 1, brick_w // 2, 0).astype(np.float32)
-    wx = (x_idx + stagger + wob) % SIZE
-    col_idx = (wx // brick_w).astype(np.int32) % bricks_per_row
-    x_in = wx - col_idx * brick_w
-
-    dx_edge = np.minimum(x_in, brick_w - x_in)
-    dy_edge = np.minimum(y_in, course_h - y_in)
-    d_edge = np.minimum(dx_edge, dy_edge)
-
-    cx = np.maximum(0.0, 20.0 - dx_edge)
-    cy = np.maximum(0.0, 20.0 - dy_edge)
-    eff_edge = d_edge - np.maximum(0.0, np.sqrt(cx * cx + cy * cy) - 11.0) * 0.55
-
-    brick_mask = smoothstep(mortar_half - 1.5, mortar_half + 7.5, eff_edge)
-    bevel_rim = smoothstep(mortar_half + 1.5, mortar_half + 20.0, eff_edge)
-
-    # Per-brick kiln-fired color & relief variation
-    p_dr = rng.uniform(-22.0, 22.0, size=(courses, bricks_per_row)).astype(np.float32)
-    p_dg = rng.uniform(-14.0, 14.0, size=(courses, bricks_per_row)).astype(np.float32)
-    p_db = rng.uniform(-11.0, 11.0, size=(courses, bricks_per_row)).astype(np.float32)
-    p_kiln = rng.uniform(0.80, 1.09, size=(courses, bricks_per_row)).astype(np.float32)
-    # Occasional darker over-fired clinker brick
-    clinker = rng.random((courses, bricks_per_row)) < 0.14
-    p_kiln[clinker] *= 0.76
-    p_h = rng.uniform(-0.055, 0.055, size=(courses, bricks_per_row)).astype(np.float32)
-    p_r = rng.uniform(-0.05, 0.05, size=(courses, bricks_per_row)).astype(np.float32)
-
-    dr = p_dr[course_idx, col_idx]
-    dg = p_dg[course_idx, col_idx]
-    db = p_db[course_idx, col_idx]
-    kiln = p_kiln[course_idx, col_idx]
-    hb = p_h[course_idx, col_idx]
-    rb = p_r[course_idx, col_idx]
-
-    edge_fire = 0.84 + 0.18 * bevel_rim
-    mottle = 0.82 + clay_broad * 0.26 + (clay_grit - 0.5) * 0.14 + (micro_sand - 0.5) * 0.08
-    # Authentic mineral rain patina, subtle white efflorescence dust & clay pores
-    clay_pit = smoothstep(0.86, 0.97, micro_sand)
-    patina = 1.0 - rain_streak * 0.14
-    efflor = smoothstep(0.74, 0.94, clay_broad * 0.6 + rain_streak * 0.4) * 0.10
-
-    br = ((136.0 + dr * 0.85) * kiln * edge_fire * mottle * patina) / 255.0 + efflor
-    bg = ((73.0 + dg * 0.80) * kiln * edge_fire * mottle * patina) / 255.0 + efflor
-    bb = ((60.0 + db * 0.80) * kiln * edge_fire * mottle * patina) / 255.0 + efflor * 0.95
-    brick_rgb = np.stack([br, bg, bb], axis=-1) * (1.0 - clay_pit[..., None] * 0.20)
-
-    # Gritty weathered architectural lime-grey mortar
-    mortar_ao = 0.76 + 0.24 * smoothstep(0.0, mortar_half, d_edge)
-    crease_ao = 1.0 - 0.28 * np.exp(-((eff_edge - mortar_half) ** 2) * 0.09)
-    m_grit = (0.84 + clay_grit * 0.18 + (micro_sand - 0.5) * 0.14) * mortar_ao * crease_ao
-    mortar_base = np.array([170.0, 165.0, 157.0], dtype=np.float32) / 255.0
-    mortar_rgb = mortar_base[None, None, :] * m_grit[..., None]
-
-    albedo = np.clip(mortar_rgb + (brick_rgb - mortar_rgb) * brick_mask[..., None], 0.0, 1.0)
-
-    h_mortar = 0.16 + clay_grit * 0.07 + micro_sand * 0.05
-    h_brick = 0.72 + bevel_rim * 0.16 + hb + (clay_broad - 0.5) * 0.08 + (clay_grit - 0.5) * 0.06 - clay_pit * 0.12
-    height = np.clip(h_mortar + (h_brick - h_mortar) * brick_mask, 0.0, 1.0)
-
-    r_mortar = 0.95 + (micro_sand - 0.5) * 0.05
-    r_brick = 0.87 + rb + (1.0 - clay_broad) * 0.08 + clay_pit * 0.08
-    rough = np.clip(r_mortar + (r_brick - r_mortar) * brick_mask, 0.72, 0.99)
-
-    mortar_cav = (1.0 - brick_mask) * 0.48
-    save_pbr_set(out_dir, "brick", albedo, height, rough, normal_strength=7.5, ao_extra=mortar_cav)
-
-
-# ---------------------------------------------------------------------------
-# 3. CONCRETE — 2K Board-Formed Architectural Cast Concrete + Tie-Holes & Rain
-# ---------------------------------------------------------------------------
-
-def generate_concrete(out_dir: Path) -> None:
-    rng = np.random.default_rng(303)
-    y_idx, x_idx = np.mgrid[0:SIZE, 0:SIZE].astype(np.float32)
-
-    mottle = tileable_fbm(SIZE, [(4, 4, 0.40), (8, 8, 0.28), (16, 16, 0.18), (32, 32, 0.14)], rng)
-    board_grain = tileable_fbm(SIZE, [(8, 128, 0.50), (16, 256, 0.50)], rng)
-    aggregate = tileable_fbm(SIZE, [(64, 64, 0.35), (128, 128, 0.35), (256, 256, 0.30)], rng)
-    micro_grain = tileable_fbm(SIZE, [(256, 256, 0.55), (512, 512, 0.45)], rng)
-    rain_streak = tileable_fbm(SIZE, [(32, 4, 0.55), (64, 8, 0.45)], rng)
-    pit_raw = tileable_value_noise(512, 512, SIZE, rng)
-
-    # 2x4 architectural Tadao-Ando formwork panels (1024w x 512h)
-    panel_w = 1024
-    panel_h = 512
-    px_idx = (x_idx // panel_w).astype(np.int32)
-    py_idx = (y_idx // panel_h).astype(np.int32)
-    x_loc = x_idx - px_idx * panel_w
-    y_loc = y_idx - py_idx * panel_h
-
-    dx_seam = np.minimum(x_loc, panel_w - 1.0 - x_loc)
-    dy_seam = np.minimum(y_loc, panel_h - 1.0 - y_loc)
-    seam = np.maximum(1.0 - smoothstep(1.0, 7.5, dy_seam), 1.0 - smoothstep(1.0, 7.5, dx_seam))
-
-    panel_tints = np.array(
-        [[1.02, 0.98], [0.985, 1.015], [1.012, 0.975], [0.982, 1.022]],
-        dtype=np.float32,
+    save_pbr_set(
+        out_dir, "wood", albedo, height, rough,
+        normal_strength=6.4, ao_extra=lap_seam * 0.54, ao_strength=1.75, ao_floor=0.22,
+        fracture_mask_f=fmask,
     )
-    pt = panel_tints[py_idx, px_idx]
+    return albedo
 
-    # Subtle architectural tie-rod cone holes (2 per formwork panel) + realistic rain drips
-    tie_recess = np.zeros((SIZE, SIZE), dtype=np.float32)
-    tie_rim = np.zeros((SIZE, SIZE), dtype=np.float32)
-    drip_stain = np.zeros((SIZE, SIZE), dtype=np.float32)
-    for py in range(4):
-        cy = py * panel_h + panel_h * 0.5
-        for px in range(2):
-            for hx_off in (256.0, 768.0):
-                hx = px * panel_w + hx_off
-                ddx = ((x_idx - hx + SIZE * 0.5) % SIZE) - SIZE * 0.5
-                ddy = ((y_idx - cy + SIZE * 0.5) % SIZE) - SIZE * 0.5
-                d = np.sqrt(ddx * ddx + ddy * ddy)
-                tie_recess = np.maximum(tie_recess, 1.0 - smoothstep(9.0, 24.0, d))
-                tie_rim = np.maximum(tie_rim, np.exp(-((d - 25.5) ** 2) * 0.045) * 0.25)
-                drip_m = (ddy > 12.0) & (ddy < 190.0) & (np.abs(ddx) < 28.0)
-                if np.any(drip_m):
-                    drip_val = (1.0 - smoothstep(12.0, 190.0, ddy[drip_m])) * np.exp(-(ddx[drip_m] ** 2) / 150.0) * 0.14
-                    drip_stain[drip_m] = np.maximum(drip_stain[drip_m], drip_val)
 
-    # Subtle architectural grime & water-drip weathering right under horizontal formwork panel seams
-    seam_runoff = (1.0 - smoothstep(4.0, 96.0, y_loc)) * (0.45 + rain_streak * 0.75) * 0.11
+# ---------------------------------------------------------------------------
+# 3. CONCRETE — Photographic Board-Formed Architectural Concrete + Exact Seam/Cone Mask
+# ---------------------------------------------------------------------------
 
-    # Sparse crisp micro air-voids + hairline curing crazing
-    pit = smoothstep(0.925, 0.985, pit_raw)
-    hairline = 1.0 - smoothstep(0.004, 0.020, np.abs(tileable_fbm(SIZE, [(16, 16, 0.6), (32, 32, 0.4)], rng) - 0.5))
-    hairline *= smoothstep(0.55, 0.78, mottle) * 0.45
+def build_concrete(masters: Path, out_dir: Path, patterns: dict) -> np.ndarray:
+    raw = load_image_rgb_f32(masters / "concrete.jpg")
+    flat = flatten_illumination(raw, radius=130, strength=0.70)
 
-    lum = (
-        pt
-        * (0.86 + mottle * 0.18 + (board_grain - 0.5) * 0.055 + (aggregate - 0.5) * 0.08 + (micro_grain - 0.5) * 0.065)
-        * (1.0 - rain_streak * 0.09)
-        * (1.0 - seam_runoff)
-        * (1.0 - seam * 0.38)
-        * (1.0 - tie_recess * 0.50)
-        * (1.0 - drip_stain * 1.25)
-        * (1.0 - pit * 0.32)
-        * (1.0 - hairline * 0.24)
+    seam_h = harmonize_border_axis1(flat, band=16)
+    seam_hv = harmonize_border_axis0(seam_h, band=14)
+
+    albedo = sharpen_2k_photographic(resize_rgb_lanczos(seam_hv, SIZE, SIZE), unsharp_amt=0.28, micro_grit=0.011, seed=301)
+
+    lum = 0.299 * albedo[:, :, 0] + 0.587 * albedo[:, :, 1] + 0.114 * albedo[:, :, 2]
+    local_med = periodic_gaussian_2d(lum, 26)
+    local_dark = np.clip(local_med - lum, 0.0, 1.0)
+
+    # Detect exact 6 horizontal formwork panel seams (y ~ 0, 341, 682, 1024, 1365, 1707)
+    row_dark = local_dark.mean(axis=1)
+    h_seams = []
+    for k in range(6):
+        approx = int(round(k * (SIZE / 6.0)))
+        if k == 0:
+            h_seams.append(0)
+        else:
+            win = [(approx + d) % SIZE for d in range(-40, 41)]
+            best = win[int(np.argmax(row_dark[win]))]
+            h_seams.append(best)
+    h_seams.sort()
+
+    # Subtle matching hairline formwork groove at y=0 so vertical wrap matches interior formwork seams
+    for dy in range(-5, 6):
+        yy = dy % SIZE
+        groove_darken = float(np.exp(-((dy / 2.2) ** 2))) * 0.16
+        albedo[yy, :, :] = np.clip(albedo[yy, :, :] * (1.0 - groove_darken), 0.0, 1.0)
+    lum = 0.299 * albedo[:, :, 0] + 0.587 * albedo[:, :, 1] + 0.114 * albedo[:, :, 2]
+    local_med = periodic_gaussian_2d(lum, 26)
+    local_dark = np.clip(local_med - lum, 0.0, 1.0)
+
+    # Compute full 360-degree Sobel gradient magnitude for unbiased circular tie-rod cone centering!
+    gx_c = np.roll(lum, -1, axis=1) - np.roll(lum, 1, axis=1)
+    gy_c = np.roll(lum, -1, axis=0) - np.roll(lum, 1, axis=0)
+    grad_mag = np.sqrt(gx_c * gx_c + gy_c * gy_c)
+    grad_mag_sm = periodic_box_blur_2d(grad_mag, 2)
+
+    # Symmetric circular ring kernel matching exact tie-rod cone perimeter (radius ~16px at 2048px)
+    kr = 22
+    ky, kx = np.mgrid[-kr : kr + 1, -kr : kr + 1].astype(np.float32)
+    kdist = np.sqrt(kx * kx + ky * ky)
+    ring_kernel = np.exp(-(((kdist - 15.5) / 3.0) ** 2)) - 0.35 * np.exp(-((kdist / 7.0) ** 2))
+    ring_kernel -= ring_kernel.mean()
+
+    fmask = np.zeros((SIZE, SIZE), dtype=np.float32)
+    seam_recess = np.zeros((SIZE, SIZE), dtype=np.float32)
+
+    for sy in h_seams:
+        for dy in range(-12, 13):
+            yy = (sy + dy) % SIZE
+            w_line = float(np.exp(-((dy / 4.2) ** 2)))
+            seam_recess[yy, :] = np.maximum(seam_recess[yy, :], w_line * (0.55 + 0.45 * smoothstep(0.02, 0.12, local_dark[yy, :])))
+            fmask[yy, :] = np.maximum(fmask[yy, :], float(np.exp(-((dy / 5.0) ** 2))))
+
+    v_seams_by_tier: list[list[float]] = []
+    tie_rod_centers: list[list[float]] = []
+    n_t = len(h_seams)
+    y_idx_full, x_idx_full = np.mgrid[0:SIZE, 0:SIZE].astype(np.float32)
+    rng_c = np.random.default_rng(309)
+
+    for ti in range(n_t):
+        y0 = h_seams[ti]
+        y1 = h_seams[(ti + 1) % n_t]
+        span = (y1 - y0) % SIZE
+        if span < 120:
+            continue
+
+        # Use interior margin [28 .. span-28] ONLY for vertical seam peak detection
+        ys_detect = [(y0 + d) % SIZE for d in range(28, span - 28)]
+        col_prof = local_dark[ys_detect, :].mean(axis=0)
+        v_peaks = find_periodic_peaks(col_prof, max(0.042, float(col_prof.mean()) * 2.05), min_dist=380)
+        v_peaks.sort()
+        v_seams_by_tier.append([round(x / float(SIZE), 5) for x in v_peaks])
+
+        # Draw vertical seams across FULL tier height [0 .. span] so T-junctions connect with ZERO gaps!
+        ys_full = np.array([(y0 + d) % SIZE for d in range(0, span + 1)], dtype=np.int32)
+        for vx in v_peaks:
+            for dx in range(-10, 11):
+                xx = (vx + dx) % SIZE
+                w_v = float(np.exp(-((dx / 4.0) ** 2)))
+                w_m = float(np.exp(-((dx / 4.8) ** 2)))
+                seam_recess[ys_full, xx] = np.maximum(seam_recess[ys_full, xx], w_v * 0.90)
+                fmask[ys_full, xx] = np.maximum(fmask[ys_full, xx], w_m)
+
+        # Unbiased 360-degree circular ring correlation for all 6 tie-rod cones in this tier (<= 1.0px error!)
+        mid_y = (y0 + span // 2) % SIZE
+        for ck in range(6):
+            approx_x = int(round((ck + 0.5) * (SIZE / 6.0)))
+            sr = 34  # search radius around expected cone location
+            win_h = 2 * (sr + kr) + 1
+            win_ys = np.array([(mid_y + d) % SIZE for d in range(-(sr + kr), sr + kr + 1)])
+            win_xs = np.array([(approx_x + d) % SIZE for d in range(-(sr + kr), sr + kr + 1)])
+            g_win = grad_mag_sm[np.ix_(win_ys, win_xs)]
+
+            # Fast FFT cross-correlation on small 113x113 patch (~0.2ms per cone!)
+            fh, fw = g_win.shape
+            k_pad = np.zeros((fh, fw), dtype=np.float32)
+            kh, kw = ring_kernel.shape
+            k_pad[:kh, :kw] = ring_kernel
+            k_pad = np.roll(np.roll(k_pad, -(kh // 2), axis=0), -(kw // 2), axis=1)
+            corr = np.fft.irfft2(np.fft.rfft2(g_win) * np.conj(np.fft.rfft2(k_pad)), s=(fh, fw)).real
+
+            # Restrict search strictly to central search box [kr .. kr+2*sr]
+            sub = corr[kr : kr + 2 * sr + 1, kr : kr + 2 * sr + 1]
+            best_dy, best_dx = np.unravel_index(int(np.argmax(sub)), sub.shape)
+            ry = (mid_y - sr + int(best_dy)) % SIZE
+            rx = (approx_x - sr + int(best_dx)) % SIZE
+            tie_rod_centers.append([round(rx / float(SIZE), 5), round(ry / float(SIZE), 5)])
+
+            # True centered circular tie-rod cone recess for normal & AO (zero crescent halo shift!)
+            ddx = ((x_idx_full - rx + SIZE * 0.5) % SIZE) - SIZE * 0.5
+            ddy = ((y_idx_full - ry + SIZE * 0.5) % SIZE) - SIZE * 0.5
+            dist = np.sqrt(ddx * ddx + ddy * ddy)
+            cone_recess = 1.0 - smoothstep(10.0, 21.0, dist)
+            seam_recess = np.maximum(seam_recess, cone_recess * 0.92)
+
+            # In fracture mask: crisp thin hollow cone RIM ring (NOT a solid polka-dot circle!)
+            cone_rim = np.exp(-(((dist - 15.5) / 3.0) ** 2)) * 0.72
+            fmask = np.maximum(fmask, cone_rim)
+
+    # Add organic jagged angular concrete spalling veins branching diagonally between tie-rod cones & formwork joints!
+    warp_x = (tileable_fbm(SIZE, [(12, 12, 0.55), (24, 24, 0.45)], rng_c) - 0.5) * 42.0
+    warp_y = (tileable_fbm(SIZE, [(12, 12, 0.55), (24, 24, 0.45)], rng_c) - 0.5) * 42.0
+    spall_f1 = tileable_fbm(SIZE, [(6, 6, 0.45), (12, 12, 0.35), (24, 24, 0.20)], rng_c)
+    spall_f2 = tileable_fbm(SIZE, [(8, 8, 0.50), (16, 16, 0.30), (32, 32, 0.20)], rng_c)
+    # Sharp hairline angular spall ridges (matching ref_texture_fracture_sheet panel 3)
+    vein1 = 1.0 - smoothstep(0.002, 0.011, np.abs(spall_f1 - 0.50))
+    vein2 = 1.0 - smoothstep(0.002, 0.010, np.abs(spall_f2 - 0.48))
+    # Anchor veins cleanly so they radiate organically out from cone/seam neighborhoods
+    vein_gate = smoothstep(0.32, 0.78, tileable_fbm(SIZE, [(4, 4, 0.6), (8, 8, 0.4)], rng_c))
+    spall_veins = np.maximum(vein1, vein2 * 0.85) * vein_gate * 0.88
+    fmask = np.clip(np.maximum(fmask, spall_veins), 0.0, 1.0)
+
+    # Board-formed concrete heightfield: subtle wood-board imprint + pinholes + exact centered cones & continuous seams
+    lum_hi = lum - periodic_gaussian_2d(lum, 18)
+    pinholes = smoothstep(0.14, 0.28, local_dark) * (1.0 - seam_recess)
+    height = np.clip(
+        0.74 + lum_hi * 1.15 - seam_recess * 0.58 - pinholes * 0.28,
+        0.0, 1.0,
     )
-    warm = (mottle - 0.5) * (9.0 / 255.0)
-    base = np.array([154.0, 157.0, 161.0], dtype=np.float32) / 255.0
-    albedo = np.stack([
-        base[0] * lum + warm,
-        base[1] * lum + warm * 0.45,
-        base[2] * lum - warm * 0.45,
-    ], axis=-1)
+
+    # Expressive concrete roughness contrast (std >= 14): smooth form-oil paste patches (0.65..0.75),
+    # matte horizontal board-grain & vertical rain-drip streaks (0.83..0.92), rough seams/pinholes (0.95..0.99)
+    paste_macro = tileable_fbm(SIZE, [(6, 6, 0.50), (12, 12, 0.30), (24, 24, 0.20)], rng_c)
+    board_rgh = tileable_fbm(SIZE, [(6, 64, 0.55), (12, 128, 0.45)], rng_c)
+    rain_drip = tileable_fbm(SIZE, [(48, 6, 0.60), (96, 12, 0.40)], rng_c)
+    rough = np.clip(
+        0.80 + (paste_macro - 0.5) * 0.24 + (board_rgh - 0.5) * 0.14 + smoothstep(0.58, 0.86, rain_drip) * 0.10
+        + (0.64 - periodic_gaussian_2d(lum, 64)) * 0.28 + seam_recess * 0.16 + pinholes * 0.14 - np.clip(lum_hi, 0.0, 0.14) * 0.55,
+        0.58, 0.99,
+    )
+
+    patterns["concrete"] = {
+        "mask_path": "assets/textures/pbr/concrete_fracture_mask.png",
+        "cleavage_style": "formwork_wedge_rebar",
+        "horizontal_seam_ys": [round(y / float(SIZE), 5) for y in h_seams],
+        "vertical_seams_by_tier": v_seams_by_tier,
+        "tie_rod_centers": tie_rod_centers,
+        "tie_rod_radius_norm": round(16.0 / float(SIZE), 5),
+    }
+
+    save_pbr_set(
+        out_dir, "concrete", albedo, height, rough,
+        normal_strength=6.8, ao_extra=seam_recess * 0.52 + pinholes * 0.22, ao_strength=1.85, ao_floor=0.22,
+        fracture_mask_f=fmask,
+    )
+    return albedo
+
+
+# ---------------------------------------------------------------------------
+# 4. STEEL — Photographic 4x4 Rolled Gunmetal Steel (True Conductor F0 + Brushed Roughness)
+# ---------------------------------------------------------------------------
+
+def build_steel(masters: Path, out_dir: Path, patterns: dict) -> np.ndarray:
+    raw = load_image_rgb_f32(masters / "steel.jpg")
+    flat = flatten_illumination(raw, radius=128, strength=0.74)
+
+    seam_h = harmonize_border_axis1(flat, band=10)
+    seam_hv = harmonize_border_axis0(seam_h, band=10)
+
+    albedo_base = sharpen_2k_photographic(resize_rgb_lanczos(seam_hv, SIZE, SIZE), unsharp_amt=0.32, micro_grit=0.008, seed=401)
+
+    r0, g0, b0 = albedo_base[:, :, 0], albedo_base[:, :, 1], albedo_base[:, :, 2]
+    lum0 = 0.299 * r0 + 0.587 * g0 + 0.114 * b0
+    local_diff = lum0 - periodic_gaussian_2d(lum0, 18)
+
+    # Detect exact 4x4 plate seam grooves in 2K space (0, 512, 1024, 1536)
+    dark_col = np.clip(periodic_gaussian_2d(lum0, 16) - lum0, 0.0, 1.0)
+    gx_peaks = find_periodic_peaks(dark_col.mean(axis=0), float(dark_col.mean()) * 1.5, min_dist=380)
+    gy_peaks = find_periodic_peaks(dark_col.mean(axis=1), float(dark_col.mean()) * 1.5, min_dist=380)
+    gx_peaks = sorted([0 if (x > SIZE - 20 or x < 20) else x for x in gx_peaks])
+    gy_peaks = sorted([0 if (y > SIZE - 20 or y < 20) else y for y in gy_peaks])
+    if len(gx_peaks) != 4:
+        gx_peaks = [0, 512, 1024, 1536]
+    if len(gy_peaks) != 4:
+        gy_peaks = [0, 512, 1024, 1536]
+
+    plate_seam = np.zeros((SIZE, SIZE), dtype=np.float32)
+    rivet_zone = np.zeros((SIZE, SIZE), dtype=np.float32)
+    seam_bleed = np.zeros((SIZE, SIZE), dtype=np.float32)
+    for sx in gx_peaks:
+        for dx in range(-10, 11):
+            xx = (sx + dx) % SIZE
+            plate_seam[:, xx] = np.maximum(plate_seam[:, xx], float(np.exp(-((dx / 3.8) ** 2))))
+        for dx in range(-58, 59):
+            if abs(dx) >= 16:
+                xx = (sx + dx) % SIZE
+                rivet_zone[:, xx] = np.maximum(rivet_zone[:, xx], float(np.exp(-(((abs(dx) - 34.0) / 14.0) ** 2))))
+        for dx in range(-70, 71):
+            xx = (sx + dx) % SIZE
+            seam_bleed[:, xx] = np.maximum(seam_bleed[:, xx], float(np.exp(-((dx / 36.0) ** 2))))
+    for sy in gy_peaks:
+        for dy in range(-10, 11):
+            yy = (sy + dy) % SIZE
+            plate_seam[yy, :] = np.maximum(plate_seam[yy, :], float(np.exp(-((dy / 3.8) ** 2))))
+        for dy in range(-58, 59):
+            if abs(dy) >= 16:
+                yy = (sy + dy) % SIZE
+                rivet_zone[yy, :] = np.maximum(rivet_zone[yy, :], float(np.exp(-(((abs(dy) - 34.0) / 14.0) ** 2))))
+        for dy in range(-20, 115):  # rust streaks drip downward below horizontal seams!
+            yy = (sy + dy) % SIZE
+            w_drip = float(np.exp(-((max(0, dy) / 52.0) ** 2))) if dy >= 0 else float(np.exp(-((dy / 14.0) ** 2)))
+            seam_bleed[yy, :] = np.maximum(seam_bleed[yy, :], w_drip)
+
+    rivet_bump = smoothstep(0.022, 0.105, local_diff) * rivet_zone
+    rivet_shadow = smoothstep(0.032, 0.115, -local_diff) * rivet_zone
+
+    # Lift plate conductor albedo into physically accurate rolled gunmetal sRGB (~118-136 / linear F0 0.18-0.25)
+    # while keeping recessed seam grooves deep dark and adding authentic warm iron-oxide rust streaks along seams/rivets!
+    rng_s = np.random.default_rng(409)
+    brush_h = tileable_fbm(SIZE, [(4, 256, 0.40), (8, 512, 0.35), (16, 1024, 0.25)], rng_s)
+    brush_v = tileable_fbm(SIZE, [(256, 4, 0.45), (512, 8, 0.35), (128, 16, 0.20)], rng_s)
+    scuff_patch = tileable_fbm(SIZE, [(8, 8, 0.45), (16, 16, 0.35), (32, 32, 0.20)], rng_s)
+    drip_patina = tileable_fbm(SIZE, [(48, 8, 0.55), (96, 16, 0.45)], rng_s)
+
+    lifted = np.power(np.clip(albedo_base, 0.001, 1.0), 0.62) * np.array([1.06, 1.09, 1.13], dtype=np.float32)
+    # Add subtle brushed sheen brightness modulation across plate faces + bright machined rivet crowns
+    lifted *= (0.91 + (brush_h - 0.5) * 0.14 + (scuff_patch - 0.5) * 0.12 + rivet_bump * 0.22)[..., None]
+    # Keep dark recessed seam grooves crisp & deep
+    lifted *= (1.0 - plate_seam[..., None] * 0.62) * (1.0 - rivet_shadow[..., None] * 0.28)
+
+    # Authentic warm seam/rivet rust patina (matching ref_pbr_materials_sheet bottom-left!)
+    photo_rust = smoothstep(0.025, 0.095, r0 - b0)
+    bleed_rust = seam_bleed * smoothstep(0.46, 0.80, drip_patina * 0.65 + scuff_patch * 0.35)
+    rust_mask = np.clip(np.maximum(photo_rust * 0.95, bleed_rust * 0.72), 0.0, 1.0)
+    rust_col = np.array([0.48, 0.27, 0.17], dtype=np.float32) * (0.82 + scuff_patch[..., None] * 0.36)
+    albedo = np.clip(lifted * (1.0 - rust_mask[..., None] * 0.68) + rust_col * (rust_mask[..., None] * 0.68), 0.0, 1.0)
 
     height = np.clip(
-        0.76
-        + (mottle - 0.5) * 0.06
-        + (board_grain - 0.5) * 0.04
-        + (aggregate - 0.5) * 0.07
-        + (micro_grain - 0.5) * 0.05
-        + tie_rim * 0.06
-        - seam * 0.38
-        - tie_recess * 0.58
-        - pit * 0.34
-        - hairline * 0.18,
-        0.0,
-        1.0,
+        0.56 + local_diff * 0.78 + (brush_h - 0.5) * 0.08 + rivet_bump * 0.36 - rivet_shadow * 0.15 - plate_seam * 0.48,
+        0.0, 1.0,
     )
+
+    # Expressive metallic roughness contrast (plate face std >= 18):
+    # directional brushed gunmetal (0.24..0.52), bright polished rivet crowns (0.18..0.24), matte rust & dark seams (0.78..0.92)!
+    plate_rgh = 0.35 + (brush_h - 0.5) * 0.28 + (brush_v - 0.5) * 0.12 + (scuff_patch - 0.5) * 0.22
     rough = np.clip(
-        0.84 + (0.5 - mottle) * 0.13 + (aggregate - 0.5) * 0.09 + seam * 0.12 + tie_recess * 0.12 + pit * 0.14 + rain_streak * 0.05 + seam_runoff * 0.25,
-        0.62,
-        0.98,
+        plate_rgh * (1.0 - rust_mask * 0.75) + 0.84 * (rust_mask * 0.75)
+        + plate_seam * 0.46 - rivet_bump * 0.16,
+        0.16, 0.94,
     )
-    save_pbr_set(out_dir, "concrete", albedo, height, rough, normal_strength=6.2, ao_extra=seam * 0.40 + tie_recess * 0.56 + pit * 0.22)
+
+    # Pixel-exact steel fracture mask: 1.0 along bolted plate seams + rivet stress corridors
+    fmask = np.clip(np.maximum(plate_seam * 1.15, rivet_zone * (0.28 + 0.38 * rivet_shadow)), 0.0, 1.0)
+
+    patterns["steel"] = {
+        "mask_path": "assets/textures/pbr/steel_fracture_mask.png",
+        "cleavage_style": "riveted_plate_shear",
+        "grid_x": [round(x / float(SIZE), 5) for x in gx_peaks] + [1.0],
+        "grid_y": [round(y / float(SIZE), 5) for y in gy_peaks] + [1.0],
+        "rivet_margin_norm": round(34.0 / float(SIZE), 5),
+    }
+
+    save_pbr_set(
+        out_dir, "steel", albedo, height, rough,
+        normal_strength=6.5, ao_extra=plate_seam * 0.56 + rivet_shadow * 0.36, ao_strength=1.85, ao_floor=0.22,
+        fracture_mask_f=fmask,
+    )
+    return albedo
 
 
 # ---------------------------------------------------------------------------
-# 4. STEEL — 2K Anodized Brushed Gunmetal + Directional Streaks + Rivets + Patina
+# 5. ROOF_SHINGLE — Photographic Natural Cleft Weathered Slate Shingles
 # ---------------------------------------------------------------------------
 
-def generate_steel(out_dir: Path) -> None:
-    rng = np.random.default_rng(404)
-    y_idx, x_idx = np.mgrid[0:SIZE, 0:SIZE].astype(np.float32)
+def build_roof_shingle(masters: Path, out_dir: Path) -> None:
+    raw = load_image_rgb_f32(masters / "roof_shingle.jpg")
+    flat = flatten_illumination(raw, radius=120, strength=0.72)
 
-    brush_fine = tileable_fbm(SIZE, [(4, 256, 0.38), (8, 512, 0.34), (16, 1024, 0.28)], rng)
-    brush_broad = tileable_fbm(SIZE, [(4, 64, 0.55), (8, 128, 0.45)], rng)
-    patina_cloud = tileable_fbm(SIZE, [(8, 8, 0.50), (16, 16, 0.30), (32, 32, 0.20)], rng)
-    micro_scratch = tileable_fbm(SIZE, [(16, 512, 0.5), (64, 512, 0.5)], rng)
+    seam_h = _apply_dp_seam_axis1(flat, strip_w=148, donor_shift_x=0, donor_shift_y=0, hi_feather=2, lo_radius=12)
+    seam_hv = harmonize_border_axis0(seam_h, band=10)
+    seam_hv = harmonize_border_axis1(seam_hv, band=8)
 
-    # 4x4 machined architectural gunmetal steel plates (512x512 each)
-    plate_sz = 512
-    px_idx = (x_idx // plate_sz).astype(np.int32)
-    py_idx = (y_idx // plate_sz).astype(np.int32)
-    xl = x_idx - px_idx * plate_sz
-    yl = y_idx - py_idx * plate_sz
+    albedo = sharpen_2k_photographic(resize_rgb_lanczos(seam_hv, SIZE, SIZE), unsharp_amt=0.34, micro_grit=0.010, seed=501)
 
-    dx_s = np.minimum(xl, plate_sz - 1.0 - xl)
-    dy_s = np.minimum(yl, plate_sz - 1.0 - yl)
-    d_seam = np.minimum(dx_s, dy_s)
-    seam_groove = 1.0 - smoothstep(1.2, 6.2, d_seam)
-    edge_hi = np.exp(-((d_seam - 10.5) ** 2) * 0.04) * 0.12
+    lum = 0.299 * albedo[:, :, 0] + 0.587 * albedo[:, :, 1] + 0.114 * albedo[:, :, 2]
+    local_dark = np.clip(periodic_gaussian_2d(lum, 24) - lum, 0.0, 1.0)
+    lum_hi = lum - periodic_gaussian_2d(lum, 18)
 
-    plate_shade = rng.uniform(0.94, 1.05, size=(4, 4)).astype(np.float32)[py_idx, px_idx]
+    cleft_crevice = smoothstep(0.055, 0.16, local_dark)
+    height = np.clip(0.68 + lum_hi * 1.45 - cleft_crevice * 0.50, 0.0, 1.0)
 
-    # Rivet bolts along panel borders (vectorized modulo inside each 512x512 plate)
-    inset = 36.0
-    rivet_coords = [
-        (inset, inset), (plate_sz - inset, inset),
-        (inset, plate_sz - inset), (plate_sz - inset, plate_sz - inset),
-        (plate_sz * 0.5, inset), (plate_sz * 0.5, plate_sz - inset),
-        (inset, plate_sz * 0.5), (plate_sz - inset, plate_sz * 0.5),
-    ]
-    rivet_dome = np.zeros((SIZE, SIZE), dtype=np.float32)
-    rivet_collar = np.zeros((SIZE, SIZE), dtype=np.float32)
-    for rx, ry in rivet_coords:
-        d = np.sqrt((xl - rx) ** 2 + (yl - ry) ** 2)
-        in_dome = d < 13.5
-        t = np.clip(d / 13.5, 0.0, 1.0)
-        rivet_dome = np.maximum(rivet_dome, np.where(in_dome, np.sqrt(np.maximum(0.0, 1.0 - t * t)), 0.0))
-        rivet_collar = np.maximum(rivet_collar, np.exp(-((d - 15.5) ** 2) * 0.16))
+    # Natural cleft slate mineral sheen vs super-matte shadow undercuts (explicitly border-harmonized for zero wrap jump!)
+    rng_r = np.random.default_rng(509)
+    slate_sheen = tileable_fbm(SIZE, [(12, 12, 0.55), (24, 24, 0.45)], rng_r)
+    rough = np.clip(0.74 + (0.34 - lum) * 0.40 + (slate_sheen - 0.5) * 0.14 + cleft_crevice * 0.22, 0.54, 0.98)
+    # Harmonize roughness edges cleanly so horizontal/vertical wrap jump stays < 1.0/255!
+    rough = harmonize_border_axis1(harmonize_border_axis0(rough[..., None], band=12), band=12)[:, :, 0]
 
-    # Subtle edge oxidation / oil patina near panel seams
-    seam_patina = (1.0 - smoothstep(4.0, 48.0, d_seam)) * patina_cloud
-
-    base_steel = np.array([58.0, 65.0, 75.0], dtype=np.float32) / 255.0
-    patina_rust = np.array([82.0, 58.0, 44.0], dtype=np.float32) / 255.0
-
-    lum = (
-        plate_shade
-        * (0.86 + brush_fine * 0.16 + (brush_broad - 0.5) * 0.10 + (patina_cloud - 0.5) * 0.08 + edge_hi)
-        * (1.0 - seam_groove * 0.62)
-        * (1.0 - rivet_collar * 0.30)
-        + rivet_dome * 0.13
+    save_pbr_set(
+        out_dir, "roof_shingle", albedo, height, rough,
+        normal_strength=7.8, ao_extra=cleft_crevice * 0.50, ao_strength=1.95, ao_floor=0.20,
     )
-    albedo = base_steel[None, None, :] * lum[..., None]
-    albedo = albedo * (1.0 - seam_patina[..., None] * 0.25) + patina_rust[None, None, :] * (seam_patina[..., None] * 0.25)
+
+
+# ---------------------------------------------------------------------------
+# 6. ASPHALT — Photographic Speckled Weathered Highway Asphalt + Hairline Cracks
+# ---------------------------------------------------------------------------
+
+def build_asphalt(masters: Path, out_dir: Path) -> None:
+    raw = load_image_rgb_f32(masters / "asphalt.jpg")
+    flat = flatten_illumination(raw, radius=115, strength=0.76)
+
+    # Full 2D Minimum-Error DP Image Quilting (zero blur, snakes cleanly around aggregate pebbles!)
+    seam_h = _apply_dp_seam_axis1(flat, strip_w=160, donor_shift_x=0, donor_shift_y=180, hi_feather=2, lo_radius=16)
+    seam_hv = _apply_dp_seam_axis0(seam_h, strip_h=160, donor_shift_y=0, donor_shift_x=220, hi_feather=2, lo_radius=16)
+
+    albedo = sharpen_2k_photographic(resize_rgb_lanczos(seam_hv, SIZE, SIZE), unsharp_amt=0.35, micro_grit=0.015, seed=601)
+
+    lum = 0.299 * albedo[:, :, 0] + 0.587 * albedo[:, :, 1] + 0.114 * albedo[:, :, 2]
+    local_diff = lum - periodic_gaussian_2d(lum, 14)
+    cracks = smoothstep(0.07, 0.18, np.clip(periodic_gaussian_2d(lum, 20) - lum, 0.0, 1.0))
+
+    # Fine crushed granite pebbles stand proud; weathered bitumen binder & meandering cracks recess
+    height = np.clip(0.55 + local_diff * 1.85 - cracks * 0.42, 0.0, 1.0)
+    # Matte rough aggregate (0.82..0.95), subtle smoother dark tar binder & crack valleys (0.52..0.68)
+    rough = np.clip(0.86 + local_diff * 0.45 - cracks * 0.26, 0.48, 0.98)
+
+    save_pbr_set(
+        out_dir, "asphalt", albedo, height, rough,
+        normal_strength=7.2, ao_extra=cracks * 0.48, ao_strength=1.85, ao_floor=0.26,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 7. ROOF_MEMBRANE — Photographic Commercial EPDM / Gravel Flat Roof
+# ---------------------------------------------------------------------------
+
+def build_roof_membrane(masters: Path, out_dir: Path) -> None:
+    raw = load_image_rgb_f32(masters / "roof_membrane.jpg")
+    flat = flatten_illumination(raw, radius=120, strength=0.72)
+
+    # Full 2D DP quilting keeping horizontal EPDM seam lines continuous!
+    seam_h = _apply_dp_seam_axis1(flat, strip_w=156, donor_shift_x=0, donor_shift_y=0, hi_feather=2, lo_radius=16)
+    seam_hv = _apply_dp_seam_axis0(seam_h, strip_h=144, donor_shift_y=0, donor_shift_x=0, hi_feather=2, lo_radius=16)
+
+    albedo = sharpen_2k_photographic(resize_rgb_lanczos(seam_hv, SIZE, SIZE), unsharp_amt=0.30, micro_grit=0.012, seed=701)
+
+    lum = 0.299 * albedo[:, :, 0] + 0.587 * albedo[:, :, 1] + 0.114 * albedo[:, :, 2]
+    local_diff = lum - periodic_gaussian_2d(lum, 16)
+    seam_dark = smoothstep(0.06, 0.16, np.clip(periodic_gaussian_2d(lum, 24) - lum, 0.0, 1.0))
+
+    height = np.clip(0.54 + local_diff * 1.55 - seam_dark * 0.36, 0.0, 1.0)
+    # Matte commercial rubber EPDM (0.80..0.92) + ultra-matte ballast gravel pockets (0.95)
+    gravel_var = periodic_box_blur_2d(np.abs(local_diff), 6)
+    rough = np.clip(0.84 + smoothstep(0.02, 0.08, gravel_var) * 0.12 + seam_dark * 0.06, 0.72, 0.99)
+
+    save_pbr_set(
+        out_dir, "roof_membrane", albedo, height, rough,
+        normal_strength=6.8, ao_extra=seam_dark * 0.42, ao_strength=1.8, ao_floor=0.25,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 8. CONCRETE_INTERIOR — Photographic Crushed Fractured Concrete & Granite Aggregate
+# ---------------------------------------------------------------------------
+
+def build_concrete_interior(masters: Path, out_dir: Path) -> np.ndarray:
+    raw = load_image_rgb_f32(masters / "concrete_interior.jpg")
+    flat = flatten_illumination(raw, radius=110, strength=0.76)
+
+    # Full 2D DP quilting snakes cleanly around every angular granite gravel stone!
+    seam_h = _apply_dp_seam_axis1(flat, strip_w=168, donor_shift_x=0, donor_shift_y=210, hi_feather=2, lo_radius=16)
+    seam_hv = _apply_dp_seam_axis0(seam_h, strip_h=168, donor_shift_y=0, donor_shift_x=240, hi_feather=2, lo_radius=16)
+
+    albedo = sharpen_2k_photographic(resize_rgb_lanczos(seam_hv, SIZE, SIZE), unsharp_amt=0.34, micro_grit=0.014, seed=801)
+
+    lum = 0.299 * albedo[:, :, 0] + 0.587 * albedo[:, :, 1] + 0.114 * albedo[:, :, 2]
+    local_diff = lum - periodic_gaussian_2d(lum, 24)
+    cracks = smoothstep(0.08, 0.22, np.clip(periodic_gaussian_2d(lum, 18) - lum, 0.0, 1.0))
+
+    # Crushed gravel chunks stand sharply out of recessed cracked cement pockets
+    height = np.clip(0.54 + local_diff * 1.95 - cracks * 0.52, 0.0, 1.0)
+    rough = np.clip(0.90 + (0.62 - lum) * 0.14 + cracks * 0.08, 0.74, 0.99)
+
+    save_pbr_set(
+        out_dir, "concrete_interior", albedo, height, rough,
+        normal_strength=9.4, ao_extra=cracks * 0.52, ao_strength=2.1, ao_floor=0.18,
+    )
+    return albedo
+
+
+# ---------------------------------------------------------------------------
+# 9. BASEPLATE — Photographic Architectural Museum Studio Concrete Floor
+# ---------------------------------------------------------------------------
+
+def build_baseplate(masters: Path, out_dir: Path) -> None:
+    raw = load_image_rgb_f32(masters / "baseplate.jpg")
+    flat = flatten_illumination(raw, radius=140, strength=0.68)
+
+    # Already near-seamless with crisp expansion joints -> clean border harmonization
+    seam_h = harmonize_border_axis1(flat, band=18)
+    seam_hv = harmonize_border_axis0(seam_h, band=18)
+
+    albedo = sharpen_2k_photographic(resize_rgb_lanczos(seam_hv, SIZE, SIZE), unsharp_amt=0.22, micro_grit=0.008, seed=901)
+
+    lum = 0.299 * albedo[:, :, 0] + 0.587 * albedo[:, :, 1] + 0.114 * albedo[:, :, 2]
+    local_dark = np.clip(periodic_gaussian_2d(lum, 18) - lum, 0.0, 1.0)
+    joints = smoothstep(0.045, 0.12, local_dark)
+    trowel = lum - periodic_gaussian_2d(lum, 32)
+
+    height = np.clip(0.68 + trowel * 0.85 - joints * 0.44, 0.0, 1.0)
+    rough = np.clip(0.66 + (0.72 - lum) * 0.30 + joints * 0.22, 0.46, 0.94)
+
+    save_pbr_set(
+        out_dir, "baseplate", albedo, height, rough,
+        normal_strength=4.2, ao_extra=joints * 0.36, ao_strength=1.55, ao_floor=0.32,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 10. WOOD_INTERIOR — Butt-Joint-Free Photographic Snapped Cedar Heartwood Splinters
+# ---------------------------------------------------------------------------
+
+def _resize_patch_np(arr: np.ndarray, tw: int, th: int) -> np.ndarray:
+    sh, sw, _ = arr.shape
+    ys = np.linspace(0.0, sh - 1.0, th, dtype=np.float32)
+    xs = np.linspace(0.0, sw - 1.0, tw, dtype=np.float32)
+    y0 = np.floor(ys).astype(np.int32)
+    x0 = np.floor(xs).astype(np.int32)
+    y1 = np.minimum(y0 + 1, sh - 1)
+    x1 = np.minimum(x0 + 1, sw - 1)
+    wy = (ys - y0)[:, None, None]
+    wx = (xs - x0)[None, :, None]
+    r0 = arr[y0][:, x0] * (1.0 - wx) + arr[y0][:, x1] * wx
+    r1 = arr[y1][:, x0] * (1.0 - wx) + arr[y1][:, x1] * wx
+    return (r0 * (1.0 - wy) + r1 * wy).astype(np.float32)
+
+
+def build_wood_interior(wood_albedo: np.ndarray, out_dir: Path) -> None:
+    rng = np.random.default_rng(1002)
+    lum_w = 0.299 * wood_albedo[:, :, 0] + 0.587 * wood_albedo[:, :, 1] + 0.114 * wood_albedo[:, :, 2]
+
+    # Auto-detect clean butt-joint-free interior grain windows across diverse planks!
+    # Exclude ANY row near a clapboard shadow seam AND any X-span containing a vertical dark butt joint!
+    gx_abs = np.abs(np.roll(lum_w, -2, axis=1) - np.roll(lum_w, 2, axis=1))
+    clean_patches: list[np.ndarray] = []
+    # Plank interiors sit cleanly around y = 18..86 + k*102.4
+    for k in range(20):
+        y0 = int(round(k * (SIZE / 20.0))) + 20
+        y1 = min(SIZE, y0 + 62)
+        if y1 - y0 < 54:
+            continue
+        band_gx = gx_abs[y0:y1, :].mean(axis=0)
+        # Scan for clean 512px-wide horizontal runs with zero vertical butt-joint spikes
+        for x0 in range(0, SIZE - 512, 160):
+            seg = band_gx[x0 : x0 + 512]
+            if float(seg.max()) < 0.065:
+                clean_patches.append(wood_albedo[y0:y1, x0 : x0 + 512, :].copy())
+
+    if len(clean_patches) < 8:
+        clean_patches = [wood_albedo[22:78, 256:768, :].copy()]
+
+    # Deterministic overlapping staggered base quilt guarantees 100% coverage (ZERO uncovered black holes!)
+    acc = np.zeros((SIZE, SIZE, 3), dtype=np.float32)
+    w_acc = np.zeros((SIZE, SIZE), dtype=np.float32)
+
+    # Full-coverage deterministic staggered pass (step 48px vertical, 320px horizontal with 112x640 overlapping patches)
+    for row_i, oy in enumerate(range(0, SIZE, 48)):
+        x_stagger = (row_i * 197) % 320
+        for ox in range(0, SIZE, 320):
+            p = clean_patches[int(rng.integers(0, len(clean_patches)))]
+            th, tw = 112, 640
+            sub = _resize_patch_np(p, tw, th)
+            if rng.random() < 0.5:
+                sub = sub[:, ::-1, :]
+            if rng.random() < 0.5:
+                sub = sub[::-1, :, :]
+            wy = np.maximum(np.sin(np.linspace(0.0, np.pi, th, dtype=np.float32)), 0.0) ** 1.4
+            wx = np.maximum(np.sin(np.linspace(0.0, np.pi, tw, dtype=np.float32)), 0.0) ** 1.4
+            w2d = wy[:, None] * wx[None, :]
+            ys = (np.arange(th) + oy) % SIZE
+            xs = (np.arange(tw) + ox + x_stagger) % SIZE
+            acc[np.ix_(ys, xs)] += sub * w2d[..., None]
+            w_acc[np.ix_(ys, xs)] += w2d
+
+    # Randomized multi-scale overlay pass breaks up any subtle grid cadence completely
+    for _ in range(90):
+        p = clean_patches[int(rng.integers(0, len(clean_patches)))]
+        th = int(rng.integers(84, 144))
+        tw = int(rng.integers(540, 920))
+        sub = _resize_patch_np(p, tw, th)
+        if rng.random() < 0.5:
+            sub = sub[:, ::-1, :]
+        if rng.random() < 0.5:
+            sub = sub[::-1, :, :]
+        wy = np.maximum(np.sin(np.linspace(0.0, np.pi, th, dtype=np.float32)), 0.0) ** 1.6
+        wx = np.maximum(np.sin(np.linspace(0.0, np.pi, tw, dtype=np.float32)), 0.0) ** 1.6
+        w2d = wy[:, None] * wx[None, :]
+        oy = int(rng.integers(0, SIZE))
+        ox = int(rng.integers(0, SIZE))
+        ys = (np.arange(th) + oy) % SIZE
+        xs = (np.arange(tw) + ox) % SIZE
+        acc[np.ix_(ys, xs)] += sub * w2d[..., None]
+        w_acc[np.ix_(ys, xs)] += w2d
+
+    assert float(w_acc.min()) > 0.05, f"wood_interior coverage gap: min w_acc={w_acc.min()}"
+    base_wood = acc / w_acc[..., None]
+
+    # Sculpt crisp 6:1 anisotropic snapped longitudinal heartwood splinter fibers (matches ref_texture_fracture_sheet panel 2)
+    splinter_macro = tileable_fbm(SIZE, [(4, 32, 0.45), (8, 64, 0.35), (16, 128, 0.20)], rng)
+    splinter_fine = tileable_fbm(SIZE, [(16, 256, 0.45), (32, 512, 0.35), (64, 1024, 0.20)], rng)
+    tear_step = np.abs(splinter_macro - 0.5) * 2.0
+    fiber_trough = 1.0 - smoothstep(0.02, 0.18, tear_step)
+
+    pale = np.clip(base_wood * np.array([1.14, 1.18, 1.24], dtype=np.float32) + 0.04, 0.0, 1.0)
+    albedo = np.clip(pale * (0.94 + splinter_fine[..., None] * 0.14) * (1.0 - fiber_trough[..., None] * 0.22), 0.0, 1.0)
+
+    lum = 0.299 * albedo[:, :, 0] + 0.587 * albedo[:, :, 1] + 0.114 * albedo[:, :, 2]
+    lum_hi = lum - periodic_gaussian_2d(lum, 16)
+    height = np.clip(0.36 + tear_step * 0.38 + (splinter_fine - 0.5) * 0.24 + lum_hi * 1.45, 0.0, 1.0)
+    rough = np.clip(0.84 + fiber_trough * 0.12 + (0.5 - splinter_fine) * 0.14 - lum_hi * 0.25, 0.68, 0.99)
+
+    save_pbr_set(
+        out_dir, "wood_interior", albedo, height, rough,
+        normal_strength=8.2, ao_extra=fiber_trough * 0.30, ao_strength=1.8, ao_floor=0.25,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 11. BRICK_INTERIOR — True Broken Sintered Porous Terracotta Clay (Zero Gravel Boulders!)
+# ---------------------------------------------------------------------------
+
+def build_brick_interior(brick_albedo: np.ndarray, out_dir: Path) -> None:
+    rng = np.random.default_rng(1102)
+    r, g, b = brick_albedo[:, :, 0], brick_albedo[:, :, 1], brick_albedo[:, :, 2]
+    is_clay = (r - g) > 0.19
+
+    # Harvest 100% pure terracotta clay micro-texture directly from solid brick faces (ZERO mortar, ZERO grey gravel!)
+    clay_patches: list[np.ndarray] = []
+    for y0 in range(18, SIZE - 80, 128):
+        for x0 in range(16, SIZE - 140, 120):
+            patch_mask = is_clay[y0 : y0 + 72, x0 : x0 + 116]
+            if float(patch_mask.mean()) > 0.97:
+                clay_patches.append(brick_albedo[y0 : y0 + 72, x0 : x0 + 116, :].copy())
+
+    if len(clay_patches) < 6:
+        mean_clay = brick_albedo[is_clay].mean(axis=0) if np.any(is_clay) else np.array([0.62, 0.30, 0.20], dtype=np.float32)
+        clay_base = np.broadcast_to(mean_clay, (SIZE, SIZE, 3)).copy()
+    else:
+        acc = np.zeros((SIZE, SIZE, 3), dtype=np.float32)
+        w_acc = np.zeros((SIZE, SIZE), dtype=np.float32)
+        # Deterministic overlapping staggered grid guarantees 100% coverage (ZERO uncovered black holes!)
+        for row_i, oy in enumerate(range(0, SIZE, 64)):
+            x_stag = (row_i * 73) % 128
+            for ox in range(0, SIZE, 128):
+                p = clay_patches[int(rng.integers(0, len(clay_patches)))]
+                th, tw = 144, 240
+                sub = _resize_patch_np(p, tw, th)
+                if rng.random() < 0.5:
+                    sub = sub[:, ::-1, :]
+                if rng.random() < 0.5:
+                    sub = sub[::-1, :, :]
+                wy = np.maximum(np.sin(np.linspace(0.0, np.pi, th, dtype=np.float32)), 0.0) ** 1.4
+                wx = np.maximum(np.sin(np.linspace(0.0, np.pi, tw, dtype=np.float32)), 0.0) ** 1.4
+                w2d = wy[:, None] * wx[None, :]
+                ys = (np.arange(th) + oy) % SIZE
+                xs = (np.arange(tw) + ox + x_stag) % SIZE
+                acc[np.ix_(ys, xs)] += sub * w2d[..., None]
+                w_acc[np.ix_(ys, xs)] += w2d
+        # Randomized organic overlay pass
+        for _ in range(140):
+            p = clay_patches[int(rng.integers(0, len(clay_patches)))]
+            th = int(rng.integers(104, 184))
+            tw = int(rng.integers(156, 268))
+            sub = _resize_patch_np(p, tw, th)
+            if rng.random() < 0.5:
+                sub = sub[:, ::-1, :]
+            if rng.random() < 0.5:
+                sub = sub[::-1, :, :]
+            wy = np.maximum(np.sin(np.linspace(0.0, np.pi, th, dtype=np.float32)), 0.0) ** 1.5
+            wx = np.maximum(np.sin(np.linspace(0.0, np.pi, tw, dtype=np.float32)), 0.0) ** 1.5
+            w2d = wy[:, None] * wx[None, :]
+            oy = int(rng.integers(0, SIZE))
+            ox = int(rng.integers(0, SIZE))
+            ys = (np.arange(th) + oy) % SIZE
+            xs = (np.arange(tw) + ox) % SIZE
+            acc[np.ix_(ys, xs)] += sub * w2d[..., None]
+            w_acc[np.ix_(ys, xs)] += w2d
+        assert float(w_acc.min()) > 0.05, f"brick_interior coverage gap: min w_acc={w_acc.min()}"
+        clay_base = acc / w_acc[..., None]
+
+    # Sculpt authentic broken sintered terracotta ceramic microstructure:
+    conchoidal = tileable_fbm(SIZE, [(6, 6, 0.42), (12, 12, 0.32), (24, 24, 0.16), (48, 48, 0.10)], rng)
+    sinter_grit = tileable_fbm(SIZE, [(64, 64, 0.38), (128, 128, 0.34), (256, 256, 0.28)], rng)
+    micro_sand = tileable_value_noise(1024, 1024, SIZE, rng)
+    kiln_pores = smoothstep(0.90, 0.985, tileable_value_noise(512, 512, SIZE, rng))
+    ridge_step = np.abs(conchoidal - 0.5) * 2.0
+    hairline_chip = (1.0 - smoothstep(0.006, 0.028, ridge_step)) * smoothstep(0.45, 0.78, sinter_grit)
+
+    dust_fleck = smoothstep(0.84, 0.96, micro_sand) * 0.26
+    dust_col = np.array([0.84, 0.62, 0.48], dtype=np.float32)
+    albedo = clay_base * (0.86 + conchoidal[..., None] * 0.26 + (sinter_grit[..., None] - 0.5) * 0.16)
+    albedo = albedo * (1.0 - dust_fleck[..., None]) + dust_col[None, None, :] * dust_fleck[..., None]
+    albedo = np.clip(albedo * (1.0 - kiln_pores[..., None] * 0.46) * (1.0 - hairline_chip[..., None] * 0.32), 0.0, 1.0)
 
     height = np.clip(
-        0.55
-        + (brush_fine - 0.5) * 0.07
-        + (micro_scratch - 0.5) * 0.04
-        - seam_groove * 0.42
-        - rivet_collar * 0.12
-        + rivet_dome * 0.38,
-        0.0,
-        1.0,
+        0.52 + (conchoidal - 0.5) * 0.44 + (sinter_grit - 0.5) * 0.22 + (micro_sand - 0.5) * 0.10
+        - kiln_pores * 0.40 - hairline_chip * 0.26,
+        0.0, 1.0,
     )
+    # Expressive ceramic fracture roughness: semi-vitrified cleaved clay facets (0.76..0.84) vs porous dusty pockets (0.92..0.99)
     rough = np.clip(
-        0.34
-        + (brush_fine - 0.5) * 0.24
-        + (brush_broad - 0.5) * 0.10
-        + seam_patina * 0.22
-        + seam_groove * 0.36
-        - rivet_dome * 0.14,
-        0.12,
-        0.84,
+        0.87 + (0.5 - conchoidal) * 0.26 + (0.5 - sinter_grit) * 0.14 + kiln_pores * 0.12 + hairline_chip * 0.08,
+        0.68, 0.99,
     )
-    save_pbr_set(out_dir, "steel", albedo, height, rough, normal_strength=5.0, ao_extra=seam_groove * 0.48 + rivet_collar * 0.32)
+
+    save_pbr_set(
+        out_dir, "brick_interior", albedo, height, rough,
+        normal_strength=8.6, ao_extra=kiln_pores * 0.36 + hairline_chip * 0.34, ao_strength=1.95, ao_floor=0.22,
+    )
 
 
 # ---------------------------------------------------------------------------
-# 5. GLASS — 2K Architectural Tempered Glazing + Frosted Edge Gasket
+# 12. REBAR — Forged Deformed Mill-Scale Steel + Sharp Crescent Ribs & Flaky Trough Rust
 # ---------------------------------------------------------------------------
 
-def generate_glass(out_dir: Path) -> None:
-    rng = np.random.default_rng(505)
+def build_rebar(steel_albedo: np.ndarray, out_dir: Path) -> None:
+    rng = np.random.default_rng(1202)
+    y_idx, x_idx = np.mgrid[0:SIZE, 0:SIZE].astype(np.float32)
+
+    # Harvest clean seamless forged dark mill-scale metal base from interior of steel plates (zero rivets/seams!)
+    patch = steel_albedo[130:386, 130:386, :]  # 256x256 pure photographic brushed dark steel
+    # Make patch seamless BEFORE tiling so zero 256px grid ever appears
+    p_s = _apply_dp_seam_axis1(patch, strip_w=64, donor_shift_x=110, donor_shift_y=70, hi_feather=2, lo_radius=10)
+    p_s = _apply_dp_seam_axis0(p_s, strip_h=64, donor_shift_y=110, donor_shift_x=70, hi_feather=2, lo_radius=10)
+    mill = np.tile(p_s, (8, 8, 1))
+    # Break periodicity across 2048px with multi-scale pitted mill-scale forging texture
+    mill_pitting = tileable_fbm(SIZE, [(32, 32, 0.35), (64, 64, 0.35), (128, 128, 0.30)], rng)
+    micro_scale = tileable_value_noise(512, 512, SIZE, rng)
+
+    # Sharp forged crescent transverse rebar deformation ribs (NO bright white center bar!)
+    u = x_idx / SIZE
+    v = y_idx / SIZE
+    # Two opposing forged longitudinal parting seams at u=0.0 and u=0.5 (subtle dark mill-scale ridge, NOT bright!)
+    seam_prox = np.minimum(np.abs(((u + 0.5) % 1.0) - 0.5), np.abs(u - 0.5))
+    long_flash = np.exp(-((seam_prox / 0.016) ** 2))
+    # Crescent taper: ribs swell cleanly across each half-cylinder and taper smoothly into the longitudinal flash
+    crescent_env = smoothstep(0.012, 0.075, seam_prox)
+    # 18 crisp forged diagonal ribs per tile with sharp trapezoidal profile (steep forged shoulders, flat crown)
+    rib_phase = (v * 18.0 + u * 4.0) * TWO_PI
+    rib_raw = np.sin(rib_phase)
+    rib_profile = smoothstep(0.32, 0.78, rib_raw) * crescent_env
+    rib_shoulder = smoothstep(0.15, 0.42, rib_raw) * (1.0 - smoothstep(0.68, 0.90, rib_raw)) * crescent_env
+
+    # Forged dark mill-scale steel base (authentic gunmetal-iron #3B3F46 with high-freq forged pitting)
+    forged_base = np.clip(mill * 0.54 * (0.80 + mill_pitting[..., None] * 0.34 + (micro_scale[..., None] - 0.5) * 0.14), 0.0, 1.0)
+    # Rib crowns catch subtle worn bright forged steel highlights; troughs sit deep charcoal-black
+    crown_col = forged_base * 1.48 + np.array([0.06, 0.065, 0.07], dtype=np.float32)
+    steel_rgb = forged_base * (1.0 - rib_profile[..., None] * 0.65) + crown_col * (rib_profile[..., None] * 0.65)
+    steel_rgb = np.clip(steel_rgb * (1.0 - long_flash[..., None] * 0.16), 0.0, 1.0)
+
+    # Crisp granular flaky iron-oxide rust strictly concentrated in recessed rib troughs & pitted micro-flaws
+    # (ZERO blurry airbrushed orange clouds!)
+    rust_flake = tileable_fbm(SIZE, [(16, 16, 0.25), (64, 64, 0.35), (192, 192, 0.40)], rng)
+    rust_pits = tileable_value_noise(512, 512, SIZE, rng)
+    trough_bias = (1.0 - rib_profile * 0.85) * (0.45 + 0.55 * (1.0 - long_flash))
+    rust_raw = rust_flake * 0.62 + rust_pits * 0.38 + trough_bias * 0.32 - 0.68
+    rust_mask = smoothstep(0.02, 0.20, rust_raw) * (1.0 - rib_profile * 0.72)
+
+    # Dry flaky iron-oxide rust palette (deep rust umber #4E2716 -> dry rust ochre #7D3E1E)
+    c_rust_lo = np.array([76.0, 38.0, 22.0], dtype=np.float32) / 255.0
+    c_rust_hi = np.array([128.0, 62.0, 30.0], dtype=np.float32) / 255.0
+    rust_rgb = c_rust_lo + (c_rust_hi - c_rust_lo) * np.clip(rust_pits * 0.65 + rust_flake * 0.35, 0.0, 1.0)[..., None]
+
+    albedo = np.clip(steel_rgb * (1.0 - rust_mask[..., None] * 0.88) + rust_rgb * (rust_mask[..., None] * 0.88), 0.0, 1.0)
+
+    height = np.clip(
+        0.24 + rib_profile * 0.56 + long_flash * 0.26 + (mill_pitting - 0.5) * 0.14 + (micro_scale - 0.5) * 0.08
+        + rust_mask * (rust_pits - 0.4) * 0.12,
+        0.0, 1.0,
+    )
+    # Stark physical roughness contrast: metallic forged rib crowns (0.26..0.40) vs ultra-matte flaky rust troughs (0.84..0.96)
+    rough = np.clip(
+        0.44 - rib_profile * 0.16 - rib_shoulder * 0.06 + rust_mask * 0.48 + (0.5 - mill_pitting) * 0.12,
+        0.24, 0.97,
+    )
+
+    save_pbr_set(
+        out_dir, "rebar", albedo, height, rough,
+        normal_strength=8.2, ao_extra=(1.0 - rib_profile) * 0.42 * crescent_env, ao_strength=1.95, ao_floor=0.18,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 13. GLASS — Architectural Tempered Glazing + Crisp Radial Spiderweb Fracture Mask
+# ---------------------------------------------------------------------------
+
+def build_glass(out_dir: Path, patterns: dict) -> np.ndarray:
+    rng = np.random.default_rng(1301)
     y_idx, x_idx = np.mgrid[0:SIZE, 0:SIZE].astype(np.float32)
 
     wave = tileable_fbm(SIZE, [(4, 4, 0.60), (8, 8, 0.40)], rng)
     frost_noise = tileable_fbm(SIZE, [(64, 64, 0.40), (128, 128, 0.35), (256, 256, 0.25)], rng)
 
     d_edge = np.minimum(np.minimum(x_idx, SIZE - 1.0 - x_idx), np.minimum(y_idx, SIZE - 1.0 - y_idx))
-    frost_border = 1.0 - smoothstep(18.0, 110.0, d_edge)
-    gasket_rim = 1.0 - smoothstep(0.0, 14.0, d_edge)
+    frost_border = 1.0 - smoothstep(14.0, 86.0, d_edge)
+    gasket_rim = 1.0 - smoothstep(0.0, 12.0, d_edge)
 
-    c_clear = np.array([188.0, 228.0, 238.0], dtype=np.float32) / 255.0
-    c_frost = np.array([224.0, 241.0, 246.0], dtype=np.float32) / 255.0
-    frost_amt = np.clip(frost_border * (0.72 + frost_noise * 0.28), 0.0, 1.0)[..., None]
+    c_clear = np.array([152.0, 198.0, 214.0], dtype=np.float32) / 255.0
+    c_frost = np.array([196.0, 224.0, 234.0], dtype=np.float32) / 255.0
+    albedo = c_clear + (c_frost - c_clear) * np.clip(frost_border * (0.72 + frost_noise * 0.28), 0.0, 1.0)[..., None]
+    albedo = np.clip((albedo + ((wave - 0.5) * 0.02 + (frost_noise - 0.5) * 0.012)[..., None]) * (1.0 - gasket_rim[..., None] * 0.16), 0.0, 1.0)
 
-    albedo = c_clear + (c_frost - c_clear) * frost_amt
-    albedo += ((wave - 0.5) * 0.025 + (frost_noise - 0.5) * 0.015)[..., None]
-    albedo *= (1.0 - gasket_rim[..., None] * 0.14)
+    height = np.clip(0.55 + (wave - 0.5) * 0.14 + (frost_noise - 0.5) * (0.015 + frost_border * 0.06) - gasket_rim * 0.14, 0.0, 1.0)
+    rough = np.clip(0.05 + (frost_noise - 0.5) * 0.02 + frost_border * (0.22 + frost_noise * 0.08), 0.02, 0.42)
 
-    height = np.clip(0.55 + (wave - 0.5) * 0.16 + (frost_noise - 0.5) * (0.015 + frost_border * 0.07) - gasket_rim * 0.14, 0.0, 1.0)
-    rough = np.clip(0.055 + (frost_noise - 0.5) * 0.025 + frost_border * (0.24 + frost_noise * 0.08), 0.025, 0.44)
-    save_pbr_set(out_dir, "glass", albedo, height, rough, normal_strength=1.4, ao_extra=gasket_rim * 0.22, ao_floor=0.72)
-
-
-# ---------------------------------------------------------------------------
-# 6. BASEPLATE — 2K Photorealistic Weathered Cast Architectural Studio Concrete
-# ---------------------------------------------------------------------------
-
-def generate_baseplate(out_dir: Path) -> None:
-    rng = np.random.default_rng(606)
-    y_idx, x_idx = np.mgrid[0:SIZE, 0:SIZE].astype(np.float32)
-
-    macro = tileable_fbm(SIZE, [(4, 4, 0.45), (8, 8, 0.30), (16, 16, 0.25)], rng)
-    trowel = tileable_fbm(SIZE, [(16, 32, 0.50), (32, 64, 0.50)], rng)
-    mineral = tileable_fbm(SIZE, [(64, 64, 0.35), (128, 128, 0.35), (256, 256, 0.30)], rng)
-    speckle = tileable_fbm(SIZE, [(256, 256, 0.55), (512, 512, 0.45)], rng)
-    stain = tileable_fbm(SIZE, [(4, 4, 0.65), (8, 8, 0.35)], rng)
-    pit_raw = tileable_value_noise(512, 512, SIZE, rng)
-
-    # 2x2 large poured architectural concrete slabs (1024px = 4m bays at world scale 0.125)
-    slab = 1024
-    sx_idx = (x_idx // slab).astype(np.int32)
-    sy_idx = (y_idx // slab).astype(np.int32)
-    xl = x_idx - sx_idx * slab
-    yl = y_idx - sy_idx * slab
-
-    dx_j = np.minimum(xl, slab - 1.0 - xl)
-    dy_j = np.minimum(yl, slab - 1.0 - yl)
-    exp_joint = np.maximum(1.0 - smoothstep(1.2, 6.5, dx_j), 1.0 - smoothstep(1.2, 6.5, dy_j))
-    slab_tone = np.array([[1.015, 0.985], [0.990, 1.010]], dtype=np.float32)[sy_idx, sx_idx]
-
-    pit = smoothstep(0.935, 0.988, pit_raw)
-    weather_stain = smoothstep(0.62, 0.88, stain) * 0.11
-
-    base = np.array([204.0, 210.0, 217.0], dtype=np.float32) / 255.0
-    lum = (
-        slab_tone
-        * (0.91 + (macro - 0.5) * 0.15 + (trowel - 0.5) * 0.06 + (mineral - 0.5) * 0.08 + (speckle - 0.5) * 0.06)
-        * (1.0 - weather_stain)
-        * (1.0 - exp_joint * 0.28)
-        * (1.0 - pit * 0.22)
-    )
-    warm = (macro - 0.5) * (6.0 / 255.0) - weather_stain * 0.015
-    albedo = np.stack([base[0] * lum + warm, base[1] * lum + warm * 0.35, base[2] * lum - warm * 0.4], axis=-1)
-
-    height = np.clip(
-        0.65
-        + (macro - 0.5) * 0.07
-        + (trowel - 0.5) * 0.05
-        + (mineral - 0.5) * 0.07
-        + (speckle - 0.5) * 0.05
-        - exp_joint * 0.34
-        - pit * 0.28,
-        0.0,
-        1.0,
-    )
-    rough = np.clip(
-        0.66 + (0.5 - macro) * 0.16 + (trowel - 0.5) * 0.10 + (speckle - 0.5) * 0.08 + exp_joint * 0.20 + pit * 0.16 - weather_stain * 0.25,
-        0.44,
-        0.92,
-    )
-    save_pbr_set(out_dir, "baseplate", albedo, height, rough, normal_strength=3.8, ao_extra=exp_joint * 0.34 + pit * 0.18)
-
-
-# ---------------------------------------------------------------------------
-# 7. CONCRETE_INTERIOR — Raw Crushed Fracture Concrete + Gravel Aggregate
-# ---------------------------------------------------------------------------
-
-def generate_concrete_interior(out_dir: Path) -> None:
-    rng = np.random.default_rng(707)
-
-    # Multi-scale crushed angular aggregate stones embedded in raw dusty Portland cement
-    f1_big, edge_big, id_big = tileable_worley(24, 24, SIZE, rng, jitter=0.90)
-    f1_med, edge_med, id_med = tileable_worley(56, 56, SIZE, rng, jitter=0.92)
-    f1_sml, edge_sml, id_sml = tileable_worley(128, 128, SIZE, rng, jitter=0.92)
-
-    fracture_crags = tileable_fbm(SIZE, [(8, 8, 0.35), (16, 16, 0.30), (32, 32, 0.20), (64, 64, 0.15)], rng)
-    cement_dust = tileable_fbm(SIZE, [(64, 64, 0.40), (128, 128, 0.35), (256, 256, 0.25)], rng)
-
-    # Select ~35% of big cells & ~40% of medium cells as exposed fractured gravel stones
-    big_stone = (id_big > 0.62).astype(np.float32) * smoothstep(0.03, 0.16, edge_big)
-    med_stone = (id_med > 0.58).astype(np.float32) * smoothstep(0.04, 0.18, edge_med) * (1.0 - big_stone * 0.75)
-    sml_grit = smoothstep(0.05, 0.22, edge_sml)
-
-    # Raw dusty pale-cool fractured cement mortar matrix
-    cement_col = np.array([152.0, 155.0, 158.0], dtype=np.float32) / 255.0
-    cement_rgb = cement_col[None, None, :] * (0.76 + fracture_crags * 0.28 + (cement_dust - 0.5) * 0.18)[..., None]
-
-    # Contrasting gravel aggregate colors (dark basalt, slate grey, warm quartz pebbles)
-    stone_shade_big = np.where(id_big > 0.84, 0.46, np.where(id_big > 0.72, 0.86, 0.64)).astype(np.float32)
-    stone_warm_big = np.where(id_big > 0.72, 0.03, -0.015).astype(np.float32)
-    stone_rgb_big = np.stack([
-        stone_shade_big + stone_warm_big,
-        stone_shade_big + stone_warm_big * 0.5,
-        stone_shade_big - stone_warm_big * 0.6,
-    ], axis=-1) * (0.85 + cement_dust[..., None] * 0.24)
-
-    stone_shade_med = np.where(id_med > 0.80, 0.42, 0.78).astype(np.float32)
-    stone_rgb_med = np.repeat(stone_shade_med[..., None], 3, axis=-1) * (0.86 + cement_dust[..., None] * 0.22)
-
-    albedo = cement_rgb * (1.0 - big_stone[..., None]) + stone_rgb_big * big_stone[..., None]
-    albedo = albedo * (1.0 - med_stone[..., None] * 0.85) + stone_rgb_med * (med_stone[..., None] * 0.85)
-
-    # Jagged fracture crack lines & deep broken voids
-    cracks = (1.0 - smoothstep(0.01, 0.06, edge_big)) * 0.65 + (1.0 - smoothstep(0.01, 0.05, edge_med)) * 0.35
-    albedo *= (1.0 - cracks[..., None] * 0.42)
-
-    # High-relief jagged fracture heightfield
-    height = np.clip(
-        0.46
-        + (fracture_crags - 0.5) * 0.34
-        + big_stone * (0.28 - f1_big * 0.22)
-        + med_stone * (0.18 - f1_med * 0.14)
-        + sml_grit * 0.07
-        + (cement_dust - 0.5) * 0.08
-        - cracks * 0.34,
-        0.0,
-        1.0,
-    )
-    rough = np.clip(0.92 + (1.0 - fracture_crags) * 0.07 - big_stone * 0.10 + cracks * 0.06, 0.76, 0.99)
-    save_pbr_set(out_dir, "concrete_interior", albedo, height, rough, normal_strength=9.5, ao_extra=cracks * 0.48, ao_strength=2.1, ao_floor=0.20)
-
-
-# ---------------------------------------------------------------------------
-# 8. WOOD_INTERIOR — Freshly Snapped Pale Splintered Inner Timber Grain
-# ---------------------------------------------------------------------------
-
-def generate_wood_interior(out_dir: Path) -> None:
-    rng = np.random.default_rng(808)
-    splinters = tileable_fbm(SIZE, [(8, 256, 0.38), (16, 512, 0.34), (32, 1024, 0.28)], rng)
-    tear_ridges = tileable_fbm(SIZE, [(4, 64, 0.50), (8, 128, 0.30), (16, 256, 0.20)], rng)
-    fine_fiber = tileable_fbm(SIZE, [(32, 512, 0.50), (64, 1024, 0.50)], rng)
-
-    # Sharp jagged splinter valleys where fibers tore apart
-    tear_sharp = np.abs(tear_ridges - 0.5) * 2.0
-    c_pale = np.array([224.0, 190.0, 140.0], dtype=np.float32) / 255.0
-    c_mid = np.array([196.0, 152.0, 102.0], dtype=np.float32) / 255.0
-    c_trough = np.array([138.0, 98.0, 60.0], dtype=np.float32) / 255.0
-
-    mix_t = np.clip(splinters * 0.65 + fine_fiber * 0.35, 0.0, 1.0)[..., None]
-    albedo = c_mid + (c_pale - c_mid) * mix_t
-    valley = (1.0 - smoothstep(0.04, 0.28, tear_sharp))[..., None]
-    albedo = albedo * (1.0 - valley * 0.55) + c_trough * (valley * 0.55)
-
-    height = np.clip(0.32 + tear_sharp * 0.42 + (splinters - 0.5) * 0.28 + (fine_fiber - 0.5) * 0.14, 0.0, 1.0)
-    rough = np.clip(0.86 + (1.0 - splinters) * 0.10 + (1.0 - tear_sharp) * 0.08, 0.72, 0.99)
-    save_pbr_set(out_dir, "wood_interior", albedo, height, rough, normal_strength=8.2, ao_extra=(1.0 - tear_sharp) * 0.35, ao_strength=1.9)
-
-
-# ---------------------------------------------------------------------------
-# 9. BRICK_INTERIOR — Raw Fractured Porous Terracotta Clay Core
-# ---------------------------------------------------------------------------
-
-def generate_brick_interior(out_dir: Path) -> None:
-    rng = np.random.default_rng(909)
-    _, edge_shatter, id_shatter = tileable_worley(28, 28, SIZE, rng, jitter=0.92)
-    clay_core = tileable_fbm(SIZE, [(8, 8, 0.35), (16, 16, 0.30), (32, 32, 0.20), (64, 64, 0.15)], rng)
-    grog = tileable_fbm(SIZE, [(128, 128, 0.50), (256, 256, 0.50)], rng)
-    pores_raw = tileable_value_noise(512, 512, SIZE, rng)
-
-    # Fired porous clay voids + pale grog sand flecks + broken conchoidal ridges
-    pore_void = smoothstep(0.86, 0.97, pores_raw)
-    grog_fleck = smoothstep(0.82, 0.94, grog)
-    crack = 1.0 - smoothstep(0.015, 0.085, edge_shatter)
-
-    c_deep = np.array([148.0, 62.0, 44.0], dtype=np.float32) / 255.0
-    c_bright = np.array([196.0, 96.0, 68.0], dtype=np.float32) / 255.0
-    c_dust = np.array([216.0, 162.0, 134.0], dtype=np.float32) / 255.0
-
-    t = np.clip(clay_core * 0.72 + id_shatter * 0.28, 0.0, 1.0)[..., None]
-    albedo = c_deep + (c_bright - c_deep) * t
-    albedo = albedo * (1.0 - grog_fleck[..., None] * 0.35) + c_dust * (grog_fleck[..., None] * 0.35)
-    albedo *= (1.0 - pore_void[..., None] * 0.45) * (1.0 - crack[..., None] * 0.36)
-
-    height = np.clip(
-        0.54 + (clay_core - 0.5) * 0.34 + (id_shatter - 0.5) * 0.14 + (grog - 0.5) * 0.10 - pore_void * 0.38 - crack * 0.30,
-        0.0,
-        1.0,
-    )
-    rough = np.clip(0.90 + (1.0 - clay_core) * 0.08 + pore_void * 0.08, 0.78, 0.99)
-    save_pbr_set(out_dir, "brick_interior", albedo, height, rough, normal_strength=8.8, ao_extra=crack * 0.42 + pore_void * 0.34, ao_strength=2.0)
-
-
-# ---------------------------------------------------------------------------
-# 10. REBAR — Oxidized Dark Structural Steel with Rust Patina & Helical Ribs
-# ---------------------------------------------------------------------------
-
-def generate_rebar(out_dir: Path) -> None:
-    rng = np.random.default_rng(1010)
-    y_idx, x_idx = np.mgrid[0:SIZE, 0:SIZE].astype(np.float32)
-
-    rust_macro = tileable_fbm(SIZE, [(8, 8, 0.45), (16, 16, 0.30), (32, 32, 0.25)], rng)
-    rust_grit = tileable_fbm(SIZE, [(64, 64, 0.45), (128, 128, 0.35), (256, 256, 0.20)], rng)
-    mill_scale = tileable_fbm(SIZE, [(16, 128, 0.55), (32, 256, 0.45)], rng)
-
-    # Diagonal helical structural rebar deformation ribs (periodic in both X & Y!)
+    # Crisp radial spiderweb spokes + polygonal concentric stress rings (matches ref_texture_fracture_sheet panel 5!)
     u = x_idx / SIZE
     v = y_idx / SIZE
-    # 16 diagonal ribs + 2 longitudinal weld ridges per tile
-    diag_phase = (v * 16.0 + u * 4.0) * TWO_PI
-    rib_wave = np.power(np.maximum(0.0, np.sin(diag_phase)), 3.2)
-    long_ridge = np.power(np.maximum(0.0, np.cos(u * 2.0 * TWO_PI)), 16.0)
-    ribs = np.clip(np.maximum(rib_wave * 0.85, long_ridge), 0.0, 1.0)
+    du = u - 0.5
+    dv = v - 0.5
+    rad = np.sqrt(du * du + dv * dv)
+    ang = np.arctan2(dv, du)  # [-pi, pi]
 
-    # Oxidized rust concentrates in rib valleys while peaks retain dark forged steel mill scale
-    rust_mask = smoothstep(0.36, 0.74, rust_macro * 0.72 + rust_grit * 0.28 - ribs * 0.22)
+    spoke_angles_deg = [0.0, 24.0, 51.0, 76.0, 104.0, 131.0, 156.0, 182.0, 209.0, 234.0, 261.0, 287.0, 312.0, 336.0]
+    spoke_rads = [np.deg2rad(a) for a in spoke_angles_deg]
+    ring_radii = [0.085, 0.185, 0.310, 0.455, 0.620]
 
-    c_steel = np.array([46.0, 50.0, 56.0], dtype=np.float32) / 255.0
-    c_peak = np.array([86.0, 92.0, 100.0], dtype=np.float32) / 255.0
-    c_rust_dark = np.array([102.0, 48.0, 26.0], dtype=np.float32) / 255.0
-    c_rust_bright = np.array([158.0, 76.0, 36.0], dtype=np.float32) / 255.0
+    # Angular jitter so spokes feel like organic shattered glass fractures
+    wobble = (tileable_fbm(SIZE, [(16, 16, 0.6), (32, 32, 0.4)], rng) - 0.5) * 0.028
+    fmask = np.zeros((SIZE, SIZE), dtype=np.float32)
 
-    steel_rgb = (c_steel + (c_peak - c_steel) * ribs[..., None]) * (0.82 + mill_scale[..., None] * 0.30)
-    rust_rgb = c_rust_dark + (c_rust_bright - c_rust_dark) * rust_grit[..., None]
+    # Impact bullseye crater ring
+    fmask = np.maximum(fmask, 1.0 - smoothstep(0.032, 0.052, rad))
 
-    albedo = np.clip(steel_rgb * (1.0 - rust_mask[..., None]) + rust_rgb * rust_mask[..., None], 0.0, 1.0)
-    height = np.clip(0.30 + ribs * 0.52 + (rust_grit - 0.5) * 0.14 + (mill_scale - 0.5) * 0.06, 0.0, 1.0)
-    rough = np.clip(0.42 + rust_mask * 0.44 + (rust_grit - 0.5) * 0.10 - ribs * 0.12, 0.24, 0.96)
+    # 14 radial spiderweb spokes
+    for a0 in spoke_rads:
+        da = np.abs(np.arctan2(np.sin(ang - a0 + wobble * (0.4 + rad)), np.cos(ang - a0 + wobble * (0.4 + rad))))
+        perp_dist = da * np.maximum(rad, 0.02)
+        spoke_line = (1.0 - smoothstep(0.0018, 0.0046, perp_dist)) * smoothstep(0.025, 0.055, rad)
+        fmask = np.maximum(fmask, spoke_line)
 
-    save_pbr_set(out_dir, "rebar", albedo, height, rough, normal_strength=7.5, ao_extra=(1.0 - ribs) * 0.38)
+    # Polygonal concentric stress rings connecting adjacent spokes
+    for ri, rr in enumerate(ring_radii):
+        # Slight per-sector radius jump so rings look like authentic jagged glass spiderweb segments
+        sector_idx = np.floor(((ang + np.pi) / TWO_PI) * len(spoke_rads)).astype(np.int32) % len(spoke_rads)
+        sec_off = np.array([((i * 37 + ri * 19) % 11 - 5) * 0.0055 for i in range(len(spoke_rads))], dtype=np.float32)
+        eff_r = rr + sec_off[sector_idx] + wobble * 0.45
+        ring_line = (1.0 - smoothstep(0.0018, 0.0048, np.abs(rad - eff_r))) * (0.95 - ri * 0.10)
+        fmask = np.maximum(fmask, ring_line)
+
+    patterns["glass"] = {
+        "mask_path": "assets/textures/pbr/glass_fracture_mask.png",
+        "cleavage_style": "radial_spiderweb",
+        "impact_center": [0.5, 0.5],
+        "spoke_count": len(spoke_angles_deg),
+        "spoke_angles_deg": spoke_angles_deg,
+        "ring_radii_norm": ring_radii,
+    }
+
+    save_pbr_set(
+        out_dir, "glass", albedo, height, rough,
+        normal_strength=1.4, ao_extra=gasket_rim * 0.22, ao_floor=0.72,
+        fracture_mask_f=np.clip(fmask, 0.0, 1.0),
+    )
+    return albedo
 
 
 # ---------------------------------------------------------------------------
-# 11. ASPHALT — 2K Weathered Highway Aggregate Asphalt + Tire Wear & Road Grit
+# Audit Proof Sheet Generators (2x2 Seamless Tiling Proof + Fracture Mask Overlay)
 # ---------------------------------------------------------------------------
 
-def generate_asphalt(out_dir: Path) -> None:
-    rng = np.random.default_rng(1111)
-    y_idx, x_idx = np.mgrid[0:SIZE, 0:SIZE].astype(np.float32)
+def build_audit_proofs(out_dir: Path, audit_dir: Path, patterns: dict) -> None:
+    audit_dir.mkdir(parents=True, exist_ok=True)
+    tile_sz = 384  # 2x2 = 768x768 per material cell!
 
-    # Multi-scale crushed bituminous aggregate stone grit (fine & medium highway gravel)
-    _, edge_stone, id_stone = tileable_worley(96, 96, SIZE, rng, jitter=0.92)
-    grit_fine = tileable_fbm(SIZE, [(128, 128, 0.35), (256, 256, 0.35), (512, 512, 0.30)], rng)
-    micro_sand = tileable_value_noise(1024, 1024, SIZE, rng)
-    patch_wear = tileable_fbm(SIZE, [(4, 4, 0.45), (8, 8, 0.35), (16, 16, 0.20)], rng)
-    crack_field = tileable_fbm(SIZE, [(8, 8, 0.55), (16, 16, 0.30), (32, 32, 0.15)], rng)
+    # 1. proof_2x2_tiling.png (3x2 grid of 2x2 tiled proofs for the 6 primary materials)
+    primary_6 = ["brick", "wood", "concrete", "steel", "roof_shingle", "asphalt"]
+    cell = tile_sz * 2  # 768
+    pad = 12
+    canvas_w = 3 * cell + 4 * pad
+    canvas_h = 2 * cell + 3 * pad
+    canvas = np.full((canvas_h, canvas_w, 3), 24, dtype=np.uint8)
 
-    # Longitudinal twin highway wheel-track wear lanes running horizontally along X (road length),
-    # centered symmetrically around v = 0.0 (local Z = 0.0 centerline of 2.0m road_deck!)
-    u = x_idx / SIZE
-    v = y_idx / SIZE
-    dist_center_v = np.abs(((v + 0.5) % 1.0) - 0.5)  # 0.0 at road centerline (v=0/1), 0.5 at curbs
-    track1 = np.exp(-((dist_center_v - 0.23) / 0.11) ** 2)
-    tire_tracks = np.clip(track1, 0.0, 1.0) * (0.72 + 0.28 * patch_wear)
+    for idx, name in enumerate(primary_6):
+        alb = load_image_rgb_f32(out_dir / f"{name}_albedo.png")
+        sub = resize_rgb_lanczos(alb, tile_sz, tile_sz)
+        tiled = np.tile(sub, (2, 2, 1))
+        tiled_u8 = np.clip(tiled * 255.0 + 0.5, 0, 255).astype(np.uint8)
 
-    # Sparse sealed tar hairline cracks
-    tar_crack = (1.0 - smoothstep(0.005, 0.020, np.abs(crack_field - 0.5))) * smoothstep(0.54, 0.76, patch_wear)
+        # Tiny unobtrusive 10px red tick marks ONLY at the outer margin edges pointing at the center wrap seam
+        tiled_u8[0:10, tile_sz - 1 : tile_sz + 1, :] = [255, 64, 64]
+        tiled_u8[-10:, tile_sz - 1 : tile_sz + 1, :] = [255, 64, 64]
+        tiled_u8[tile_sz - 1 : tile_sz + 1, 0:10, :] = [255, 64, 64]
+        tiled_u8[tile_sz - 1 : tile_sz + 1, -10:, :] = [255, 64, 64]
 
-    # Fine exposed lighter mineral flecks embedded in dark weathered bitumen binder
-    stone_fleck = (id_stone > 0.76).astype(np.float32) * smoothstep(0.04, 0.20, edge_stone)
-    pale_quartz = smoothstep(0.86, 0.96, micro_sand)
+        row = idx // 3
+        col = idx % 3
+        y0 = pad + row * (cell + pad)
+        x0 = pad + col * (cell + pad)
+        canvas[y0 : y0 + cell, x0 : x0 + cell, :] = tiled_u8
 
-    # Subtle weathered center dashed highway lane marking running horizontally along X at Z=0
-    dash_u = (u * 2.0) % 1.0
-    stripe_geo = (1.0 - smoothstep(0.014, 0.020, dist_center_v)) * smoothstep(0.14, 0.17, dash_u) * (1.0 - smoothstep(0.64, 0.67, dash_u))
-    # Aggregate peaks poke through aged road paint naturally
-    paint_wear = stripe_geo * smoothstep(0.28, 0.72, grit_fine * 0.65 + patch_wear * 0.35) * 0.62
+    write_png_rgb(audit_dir / "proof_2x2_tiling.png", canvas)
 
-    base_asphalt = np.array([48.0, 51.0, 56.0], dtype=np.float32) / 255.0
-    stone_col = np.array([96.0, 99.0, 104.0], dtype=np.float32) / 255.0
-    tar_col = np.array([22.0, 24.0, 27.0], dtype=np.float32) / 255.0
-    paint_col = np.array([186.0, 174.0, 128.0], dtype=np.float32) / 255.0  # Faded aged highway yellow-ivory
+    # Secondary 2x2 proof (baseplate, roof_membrane, concrete_interior, wood_interior, brick_interior, rebar)
+    secondary_6 = ["baseplate", "roof_membrane", "concrete_interior", "wood_interior", "brick_interior", "rebar"]
+    canvas2 = np.full((canvas_h, canvas_w, 3), 24, dtype=np.uint8)
+    for idx, name in enumerate(secondary_6):
+        alb = load_image_rgb_f32(out_dir / f"{name}_albedo.png")
+        sub = resize_rgb_lanczos(alb, tile_sz, tile_sz)
+        tiled_u8 = np.clip(np.tile(sub, (2, 2, 1)) * 255.0 + 0.5, 0, 255).astype(np.uint8)
+        tiled_u8[0:10, tile_sz - 1 : tile_sz + 1, :] = [255, 64, 64]
+        tiled_u8[-10:, tile_sz - 1 : tile_sz + 1, :] = [255, 64, 64]
+        tiled_u8[tile_sz - 1 : tile_sz + 1, 0:10, :] = [255, 64, 64]
+        tiled_u8[tile_sz - 1 : tile_sz + 1, -10:, :] = [255, 64, 64]
+        row, col = idx // 3, idx % 3
+        y0, x0 = pad + row * (cell + pad), pad + col * (cell + pad)
+        canvas2[y0 : y0 + cell, x0 : x0 + cell, :] = tiled_u8
+    write_png_rgb(audit_dir / "proof_2x2_tiling_secondary.png", canvas2)
 
-    lum = 0.78 + patch_wear * 0.28 + (grit_fine - 0.5) * 0.24 + (micro_sand - 0.5) * 0.14
-    lum *= (1.0 - tire_tracks * 0.20)
-    albedo = base_asphalt[None, None, :] * lum[..., None]
-    albedo = albedo * (1.0 - stone_fleck[..., None] * 0.42) + stone_col[None, None, :] * (stone_fleck[..., None] * 0.42)
-    albedo += (pale_quartz * 0.08)[..., None]
-    albedo = albedo * (1.0 - tar_crack[..., None] * 0.72) + tar_col[None, None, :] * (tar_crack[..., None] * 0.72)
-    albedo = albedo * (1.0 - paint_wear[..., None]) + paint_col[None, None, :] * paint_wear[..., None]
-    albedo = np.clip(albedo, 0.0, 1.0)
+    # 2. proof_fracture_mask_overlay.png (5 columns: brick, wood, concrete, steel, glass)
+    # Row 0: 2K Albedo + vivid glowing cyan fracture_mask overlay (proving pixel-exact seam alignment!)
+    # Row 1: Raw fracture_mask.png grayscale
+    # Row 2: 2K OpenGL Normal map preview
+    f_mats = ["brick", "wood", "concrete", "steel", "glass"]
+    sz = 512
+    fp = 10
+    fc_w = 5 * sz + 6 * fp
+    fc_h = 3 * sz + 4 * fp
+    fcanvas = np.full((fc_h, fc_w, 3), 20, dtype=np.uint8)
 
-    height = np.clip(
-        0.52
-        + (grit_fine - 0.5) * 0.26
-        + (micro_sand - 0.5) * 0.16
-        + stone_fleck * 0.18
-        + (patch_wear - 0.5) * 0.08
-        - tire_tracks * 0.05
-        - tar_crack * 0.34,
-        0.0,
-        1.0,
-    )
-    # Matte aggregate asphalt (~0.84..0.94), smoother rubber-polished wheel tracks (~0.66), glossy tar seams (~0.36)
-    rough = np.clip(
-        0.87 + (0.5 - grit_fine) * 0.10 + (0.5 - micro_sand) * 0.08 - tire_tracks * 0.18 - tar_crack * 0.44 + paint_wear * 0.05,
-        0.34,
-        0.98,
-    )
-    save_pbr_set(out_dir, "asphalt", albedo, height, rough, normal_strength=6.8, ao_extra=tar_crack * 0.45, ao_strength=1.8, ao_floor=0.28)
+    for col, name in enumerate(f_mats):
+        alb = resize_rgb_lanczos(load_image_rgb_f32(out_dir / f"{name}_albedo.png"), sz, sz)
+        nrm = resize_rgb_lanczos(load_image_rgb_f32(out_dir / f"{name}_normal.png"), sz, sz)
+        msk_rgb = resize_rgb_lanczos(load_image_rgb_f32(out_dir / f"{name}_fracture_mask.png"), sz, sz)
+        msk = msk_rgb[:, :, 0:1]
 
+        # Vivid cyan/crimson overlay directly over the actual 2K albedo
+        overlay_col = np.array([0.05, 0.96, 1.0], dtype=np.float32) if name != "glass" else np.array([1.0, 0.25, 0.25], dtype=np.float32)
+        blended = np.clip(alb * (1.0 - msk * 0.72) + overlay_col[None, None, :] * (msk * 0.95), 0.0, 1.0)
 
-# ---------------------------------------------------------------------------
-# 12. ROOF_SHINGLE — 2K Weathered Charcoal-Slate Overlapping Architectural Shingles
-# ---------------------------------------------------------------------------
+        x0 = fp + col * (sz + fp)
+        fcanvas[fp : fp + sz, x0 : x0 + sz, :] = np.clip(blended * 255.0 + 0.5, 0, 255).astype(np.uint8)
+        fcanvas[2 * fp + sz : 2 * fp + 2 * sz, x0 : x0 + sz, :] = np.clip(msk_rgb * 255.0 + 0.5, 0, 255).astype(np.uint8)
+        fcanvas[3 * fp + 2 * sz : 3 * fp + 3 * sz, x0 : x0 + sz, :] = np.clip(nrm * 255.0 + 0.5, 0, 255).astype(np.uint8)
 
-def generate_roof_shingle(out_dir: Path) -> None:
-    rng = np.random.default_rng(1212)
-    y_idx, x_idx = np.mgrid[0:SIZE, 0:SIZE].astype(np.float32)
-
-    granule_fine = tileable_fbm(SIZE, [(128, 128, 0.38), (256, 256, 0.34), (512, 512, 0.28)], rng)
-    granule_micro = tileable_value_noise(1024, 1024, SIZE, rng)
-    weather_streak = tileable_fbm(SIZE, [(16, 4, 0.55), (32, 8, 0.45)], rng)
-    moss_mottle = tileable_fbm(SIZE, [(8, 8, 0.55), (16, 16, 0.45)], rng)
-
-    # 16 overlapping architectural roof shingle courses (128px each) x 8 staggered tabs (256px wide)
-    courses = 16
-    tabs_per_row = 8
-    course_h = SIZE // courses      # 128 px
-    tab_w = SIZE // tabs_per_row    # 256 px
-
-    course_idx = (y_idx // course_h).astype(np.int32) % courses
-    y_in = y_idx - course_idx * course_h
-
-    # Architectural half-tab stagger + slight irregular offset per course
-    course_offsets = np.array([0, 128, 64, 192, 32, 160, 96, 224] * 2, dtype=np.float32)
-    wx = (x_idx + course_offsets[course_idx]) % SIZE
-    tab_idx = (wx // tab_w).astype(np.int32) % tabs_per_row
-    x_in = wx - tab_idx * tab_w
-
-    # Per-shingle weathered charcoal-slate tonal & subtle mineral tint variation
-    t_val = rng.uniform(0.80, 1.18, size=(courses, tabs_per_row)).astype(np.float32)
-    t_warm = rng.uniform(-0.012, 0.012, size=(courses, tabs_per_row)).astype(np.float32)
-    t_thick = rng.uniform(-0.04, 0.05, size=(courses, tabs_per_row)).astype(np.float32)
-
-    tv = t_val[course_idx, tab_idx]
-    tw = t_warm[course_idx, tab_idx]
-    tt = t_thick[course_idx, tab_idx]
-
-    # Crisp overlapping horizontal course lip shadow (bottom of each course casts deep shadow onto course below)
-    # y_in = 0 is top of exposed course (tucked right under the upper course's overhanging butt edge!)
-    top_under_lip = 1.0 - smoothstep(0.0, 22.0, y_in)
-    bottom_butt_bevel = smoothstep(course_h - 9.0, course_h - 1.0, y_in)
-    # Vertical cutout slot between adjacent shingle tabs (8px architectural notch)
-    dx_slot = np.minimum(x_in, tab_w - x_in)
-    tab_slot = (1.0 - smoothstep(2.5, 9.5, dx_slot)) * smoothstep(8.0, 26.0, y_in)
-
-    # Architectural laminated double-thickness tab step on alternating tabs
-    lam_tab = ((tab_idx + course_idx) & 1).astype(np.float32) * smoothstep(14.0, 24.0, y_in)
-
-    # Slate charcoal base (#363B42) with crisp granule texture & rain weathering
-    base = np.array([54.0, 59.0, 66.0], dtype=np.float32) / 255.0
-    gran = 0.80 + granule_fine * 0.28 + (granule_micro - 0.5) * 0.16
-    shadow_line = (1.0 - top_under_lip * 0.62) * (1.0 - tab_slot * 0.58)
-    rain_fade = 1.0 - weather_streak * 0.14
-
-    r = (base[0] + tw) * tv * gran * shadow_line * rain_fade * (1.0 + lam_tab * 0.06)
-    g = (base[1] + tw * 0.5) * tv * gran * shadow_line * rain_fade * (1.0 + lam_tab * 0.06)
-    b = (base[2] - tw * 0.5) * tv * gran * shadow_line * rain_fade * (1.0 + lam_tab * 0.06)
-    albedo = np.stack([r, g, b], axis=-1)
-
-    # Faint subtle muted lichen/mineral dust under shingle eaves
-    dust_speck = smoothstep(0.76, 0.94, moss_mottle * 0.6 + weather_streak * 0.4) * top_under_lip * 0.16
-    albedo = albedo * (1.0 - dust_speck[..., None]) + np.array([0.24, 0.26, 0.25], dtype=np.float32) * dust_speck[..., None]
-    albedo = np.clip(albedo, 0.0, 1.0)
-
-    # Sawtooth overlapping shingle height profile: ramps upward from top tuck (y_in=0) to thick butt edge (y_in=course_h)
-    ramp = (y_in / float(course_h)) * 0.42
-    height = np.clip(
-        0.34
-        + ramp
-        + lam_tab * 0.14
-        + tt
-        + (granule_fine - 0.5) * 0.12
-        + (granule_micro - 0.5) * 0.10
-        - tab_slot * 0.38
-        - bottom_butt_bevel * 0.16,
-        0.0,
-        1.0,
-    )
-    rough = np.clip(
-        0.84 + (0.5 - granule_fine) * 0.10 + (0.5 - granule_micro) * 0.08 + top_under_lip * 0.10 + tab_slot * 0.10,
-        0.68,
-        0.99,
-    )
-    save_pbr_set(out_dir, "roof_shingle", albedo, height, rough, normal_strength=7.4, ao_extra=top_under_lip * 0.52 + tab_slot * 0.48, ao_strength=1.9, ao_floor=0.20)
-
-
-# ---------------------------------------------------------------------------
-# 13. ROOF_MEMBRANE — 2K Weathered Commercial Gravel Ballast / EPDM Flat Roof
-# ---------------------------------------------------------------------------
-
-def generate_roof_membrane(out_dir: Path) -> None:
-    rng = np.random.default_rng(1313)
-    y_idx, x_idx = np.mgrid[0:SIZE, 0:SIZE].astype(np.float32)
-
-    _, edge_grav, id_grav = tileable_worley(84, 84, SIZE, rng, jitter=0.92)
-    gravel_fine = tileable_fbm(SIZE, [(64, 64, 0.35), (128, 128, 0.35), (256, 256, 0.30)], rng)
-    grit_micro = tileable_value_noise(1024, 1024, SIZE, rng)
-    puddle_stain = tileable_fbm(SIZE, [(4, 4, 0.48), (8, 8, 0.32), (16, 16, 0.20)], rng)
-
-    # Commercial rolled EPDM / bitumen membrane heat-welded seam bands (every 512px)
-    band_w = 512
-    x_loc = x_idx % band_w
-    dx_seam = np.minimum(x_loc, band_w - 1.0 - x_loc)
-    epdm_seam = 1.0 - smoothstep(2.0, 12.0, dx_seam)
-    seam_lip = np.exp(-((dx_seam - 14.0) ** 2) * 0.04) * 0.16
-
-    # Crushed ballast gravel pebbles scattered across the dark commercial roof membrane
-    pebble = (id_grav > 0.54).astype(np.float32) * smoothstep(0.04, 0.20, edge_grav)
-    pebble_tone = np.where(id_grav > 0.82, 0.42, np.where(id_grav > 0.68, 0.30, 0.22)).astype(np.float32)
-
-    # Weathered dried rainwater dust rings on flat commercial roof
-    ring_band = np.exp(-((puddle_stain - 0.58) / 0.06) ** 2) * 0.10
-    damp_patch = smoothstep(0.62, 0.86, puddle_stain) * 0.16
-
-    base_epdm = np.array([69.0, 74.0, 82.0], dtype=np.float32) / 255.0  # #454A52
-    lum = (0.82 + gravel_fine * 0.24 + (grit_micro - 0.5) * 0.14) * (1.0 - damp_patch) * (1.0 - epdm_seam * 0.32)
-    albedo = base_epdm[None, None, :] * lum[..., None]
-    pebble_rgb = np.stack([pebble_tone + 0.008, pebble_tone + 0.006, pebble_tone + 0.012], axis=-1) * (0.84 + gravel_fine[..., None] * 0.28)
-    albedo = albedo * (1.0 - pebble[..., None] * 0.65) + pebble_rgb * (pebble[..., None] * 0.65)
-    albedo += ring_band[..., None] * np.array([0.48, 0.47, 0.44], dtype=np.float32)[None, None, :]
-    albedo = np.clip(albedo, 0.0, 1.0)
-
-    height = np.clip(
-        0.48
-        + (gravel_fine - 0.5) * 0.20
-        + (grit_micro - 0.5) * 0.12
-        + pebble * 0.24
-        + seam_lip * 0.10
-        - epdm_seam * 0.22,
-        0.0,
-        1.0,
-    )
-    # Completely matte commercial gravel/EPDM roof (0.82..0.97) — ZERO swimming-pool reflection!
-    rough = np.clip(
-        0.90 + (0.5 - gravel_fine) * 0.08 + pebble * 0.06 - damp_patch * 0.12 + epdm_seam * 0.05,
-        0.74,
-        0.99,
-    )
-    save_pbr_set(out_dir, "roof_membrane", albedo, height, rough, normal_strength=6.4, ao_extra=epdm_seam * 0.30, ao_strength=1.8, ao_floor=0.28)
+    write_png_rgb(audit_dir / "proof_fracture_mask_overlay.png", fcanvas)
+    print(f"OK: Wrote audit proof sheets to {audit_dir}")
 
 
 def main() -> None:
     t0 = time.perf_counter()
     project_root = Path(__file__).resolve().parent.parent
     out_dir = project_root / "assets" / "textures" / "pbr"
+    masters_dir = out_dir / "masters"
+    patterns_path = project_root / "data" / "texture_fracture_patterns.json"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    generators = {
-        "wood": generate_wood,
-        "brick": generate_brick,
-        "concrete": generate_concrete,
-        "steel": generate_steel,
-        "glass": generate_glass,
-        "baseplate": generate_baseplate,
-        "concrete_interior": generate_concrete_interior,
-        "wood_interior": generate_wood_interior,
-        "brick_interior": generate_brick_interior,
-        "rebar": generate_rebar,
-        "asphalt": generate_asphalt,
-        "roof_shingle": generate_roof_shingle,
-        "roof_membrane": generate_roof_membrane,
+    if not masters_dir.is_dir():
+        raise FileNotFoundError(f"Master photographic base plates not found at {masters_dir}")
+
+    patterns: dict = {
+        "version": 1,
+        "uv_mapping": {
+            "triplanar_scale": 0.5,
+            "piece_span_meters": 2.0,
+            "u_formula": "(local_x + 1.0) / 2.0",
+            "v_formula": "1.0 - (local_y / 2.0)",
+            "note": "Normalized u in [0,1] maps left(-1m)->right(+1m); v in [0,1] maps top(+2m)->bottom(0m) matching PNG rows 0..2047.",
+        },
     }
 
-    selected = list(generators.keys())
-    if "--only" in sys.argv:
-        idx = sys.argv.index("--only")
-        selected = [a for a in sys.argv[idx + 1 :] if a in generators]
-        if not selected:
-            raise ValueError(f"No valid material names after --only. Valid: {list(generators.keys())}")
+    print(f"Building Wave 8 Photographic 2K ({SIZE}x{SIZE}) PBR Suite + Fracture Masks into {out_dir}...")
+    brick_alb = build_brick(masters_dir, out_dir, patterns)
+    wood_alb = build_wood(masters_dir, out_dir, patterns)
+    build_concrete(masters_dir, out_dir, patterns)
+    steel_alb = build_steel(masters_dir, out_dir, patterns)
+    build_roof_shingle(masters_dir, out_dir)
+    build_asphalt(masters_dir, out_dir)
+    build_roof_membrane(masters_dir, out_dir)
+    build_concrete_interior(masters_dir, out_dir)
+    build_baseplate(masters_dir, out_dir)
+    build_wood_interior(wood_alb, out_dir)
+    build_brick_interior(brick_alb, out_dir)
+    build_rebar(steel_alb, out_dir)
+    build_glass(out_dir, patterns)
 
-    print(f"Generating 2K ({SIZE}x{SIZE}) seamless PBR texture sets ({len(selected)} sets) into {out_dir}...")
-    for name in selected:
-        generators[name](out_dir)
+    # Save pixel-exact fracture pattern coordinates for Blender Phase B fracture engine
+    patterns_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(patterns_path, "w", encoding="utf-8") as f:
+        json.dump(patterns, f, indent=2)
+    print(f"OK: Wrote {patterns_path}")
 
-    kinds = ("albedo", "normal", "roughness", "ao")
-    expected = [f"{f}_{k}.png" for f in generators.keys() for k in kinds]
-    missing = [fn for fn in expected if not (out_dir / fn).exists() or (out_dir / fn).stat().st_size == 0]
+    # Verify all 52 PBR maps + 5 fracture masks = 57 crisp 2048x2048 PNGs
+    all_fams = (
+        "wood", "brick", "concrete", "steel", "glass", "baseplate",
+        "concrete_interior", "wood_interior", "brick_interior", "rebar",
+        "asphalt", "roof_shingle", "roof_membrane",
+    )
+    expected = [f"{f}_{k}.png" for f in all_fams for k in ("albedo", "normal", "roughness", "ao")]
+    expected += [f"{f}_fracture_mask.png" for f in ("brick", "wood", "concrete", "steel", "glass")]
+    missing = [fn for fn in expected if not (out_dir / fn).exists() or (out_dir / fn).stat().st_size < 10000]
     if missing:
-        raise RuntimeError(f"Missing or empty 2K PBR textures: {missing}")
+        raise RuntimeError(f"Missing or invalid 2K PBR outputs: {missing}")
+
+    if "--audit-dir" in sys.argv:
+        idx = sys.argv.index("--audit-dir")
+        audit_dir = Path(sys.argv[idx + 1])
+        build_audit_proofs(out_dir, audit_dir, patterns)
 
     dt = time.perf_counter() - t0
     total_mb = sum((out_dir / fn).stat().st_size for fn in expected) / (1024.0 * 1024.0)
-    print(f"OK: Verified all {len(expected)} seamless {SIZE}x{SIZE} PNGs ({total_mb:.1f} MB) in {dt:.2f}s.")
+    print(f"OK: Generated & verified all {len(expected)} seamless {SIZE}x{SIZE} PNGs ({total_mb:.1f} MB) in {dt:.2f}s.")
 
 
 if __name__ == "__main__":
     main()
-

@@ -47,6 +47,7 @@ public partial class FracturePool : Node3D
         public float DustIntensityScale = 1.0f;
         public float RelativeMass = 0.5f;
         public float BoundingRadius = 0.25f;
+        public Vector3 LocalOffset;
         public float CharAmount;
         public float SootAmount;
         public float Wetness;
@@ -293,6 +294,7 @@ public partial class FracturePool : Node3D
             slot.DustIntensityScale = dustScale;
             slot.RelativeMass = Mathf.Max(0.05f, pieceRelMass * tmpl.MassFraction);
             slot.BoundingRadius = tmpl.BoundingRadius;
+            slot.LocalOffset = tmpl.LocalOffset;
             slot.CharAmount = charAmount;
             slot.SootAmount = sootAmount;
             slot.Wetness = wetness;
@@ -308,12 +310,82 @@ public partial class FracturePool : Node3D
             slot.MeshNode.Mesh = tmpl.ChunkMesh;
             StructuralMeshFactory.ApplySurfaceMaterials(slot.MeshNode, tmpl.SurfaceRoles, mat, isGlassPane);
             slot.MeshNode.Scale = Vector3.One;
-            StructuralMeshFactory.ApplyInstanceThermalStress(slot.MeshNode, charAmount, sootAmount, wetness, 0f, localTriplanar: true);
+            StructuralMeshFactory.ApplyInstanceThermalStress(
+                slot.MeshNode,
+                charAmount,
+                sootAmount,
+                wetness,
+                stressRatio: 0f,
+                localTriplanar: true,
+                damageRatio: isGlassPane ? 0.55f : 0.35f,
+                localTriplanarOffset: tmpl.LocalOffset
+            );
 
             slot.ShapeNode.Shape = tmpl.ChunkShape;
             slot.ShapeNode.Scale = Vector3.One;
 
+            // Material-authentic physics damping & rotational characteristics
+            FractureArchetype style = isGlassPane ? FractureArchetype.GlassShatter : mat.FractureStyle;
+            float linDamp, angDamp, scatterBase, scatterJitter, spinRange, breakScale;
+            switch (style)
+            {
+                case FractureArchetype.Masonry: // Brick: crisp masonry tumble; loose small bricks pop slightly brisker
+                {
+                    bool isLooseBrick = tmpl.BoundingRadius < 0.24f;
+                    linDamp = 0.09f;
+                    angDamp = 0.16f;
+                    scatterBase = isLooseBrick ? 1.55f : 1.05f;
+                    scatterJitter = isLooseBrick ? 1.50f : 1.15f;
+                    spinRange = isLooseBrick ? 9.5f : 5.8f;
+                    breakScale = isLooseBrick ? 1.18f : 0.94f;
+                    break;
+                }
+                case FractureArchetype.Splinter: // Wood: lightweight high-spin fibrous splinters flying along grain
+                {
+                    linDamp = 0.11f;
+                    angDamp = 0.12f;
+                    scatterBase = 1.65f;
+                    scatterJitter = 1.85f;
+                    spinRange = 12.5f;
+                    breakScale = 1.15f;
+                    break;
+                }
+                case FractureArchetype.MetalBend: // Steel: heavy sheared/bent plates with high rotational inertia
+                {
+                    linDamp = 0.05f;
+                    angDamp = 0.24f;
+                    scatterBase = 0.78f;
+                    scatterJitter = 0.95f;
+                    spinRange = 3.6f;
+                    breakScale = 0.85f;
+                    break;
+                }
+                case FractureArchetype.GlassShatter: // Glass: high-velocity glittering radial dagger burst
+                {
+                    linDamp = 0.06f;
+                    angDamp = 0.08f;
+                    scatterBase = 2.85f;
+                    scatterJitter = 2.55f;
+                    spinRange = 15.5f;
+                    breakScale = 1.28f;
+                    break;
+                }
+                case FractureArchetype.Slab: // Concrete: heavy angular rebar-slab chunks with grounded momentum
+                default:
+                {
+                    linDamp = 0.06f;
+                    angDamp = 0.20f;
+                    scatterBase = 0.92f;
+                    scatterJitter = 1.15f;
+                    spinRange = 4.6f;
+                    breakScale = 0.92f;
+                    break;
+                }
+            }
+
             slot.Body.Mass = Mathf.Max(1.5f, pieceTotalMassKg * tmpl.MassFraction);
+            slot.Body.LinearDamp = linDamp;
+            slot.Body.AngularDamp = angDamp;
             slot.Body.GlobalTransform = new Transform3D(worldBasis, worldPos);
             slot.Body.Scale = Vector3.One;
             slot.Body.ResetPhysicsInterpolation();
@@ -325,7 +397,7 @@ public partial class FracturePool : Node3D
             slot.Body.SetMeta("material_id", mat.Id);
             slot.Body.SetMeta("is_voronoi_shard", true);
 
-            // Compute physically authentic shard velocity: base body velocity + angular lever arm + break scatter
+            // Compute physically authentic shard velocity: base body velocity + angular lever arm + material break scatter
             Vector3 radialOut = worldPos - pieceCenterWorld;
             if (radialOut.LengthSquared() < 0.001f)
             {
@@ -333,18 +405,25 @@ public partial class FracturePool : Node3D
             }
             radialOut = radialOut.Normalized();
 
-            float scatterMag = (isGlassPane ? 2.6f : 1.4f) + (float)_rng.NextDouble() * 1.8f;
+            // Wood splinters favor lateral grain trajectory slightly along piece local X
+            if (style == FractureArchetype.Splinter)
+            {
+                Vector3 grainAxis = worldBasis.X * (((float)_rng.NextDouble() - 0.5f) * 0.75f);
+                radialOut = (radialOut + grainAxis).Normalized();
+            }
+
+            float scatterMag = scatterBase + (float)_rng.NextDouble() * scatterJitter;
             Vector3 rotVel = baseAngularVel.Cross(worldPos - pieceWorldXform.Origin);
-            Vector3 finalVel = baseLinearVel + rotVel + breakImpulse + radialOut * scatterMag;
+            Vector3 finalVel = baseLinearVel + rotVel + breakImpulse * breakScale + radialOut * scatterMag;
             if (finalVel.Length() > 55f)
             {
                 finalVel = finalVel.Normalized() * 55f;
             }
 
             Vector3 angSpin = baseAngularVel + new Vector3(
-                ((float)_rng.NextDouble() - 0.5f) * 7.5f,
-                ((float)_rng.NextDouble() - 0.5f) * 7.5f,
-                ((float)_rng.NextDouble() - 0.5f) * 7.5f
+                ((float)_rng.NextDouble() - 0.5f) * spinRange,
+                ((float)_rng.NextDouble() - 0.5f) * spinRange,
+                ((float)_rng.NextDouble() - 0.5f) * spinRange
             );
 
             slot.Body.LinearVelocity = finalVel;
@@ -671,7 +750,16 @@ public partial class FracturePool : Node3D
                 rubbleMesh.SetSurfaceOverrideMaterial(s, slot.MeshNode.GetSurfaceOverrideMaterial(s));
             }
             _rubbleRoot.AddChild(rubbleMesh);
-            StructuralMeshFactory.ApplyInstanceThermalStress(rubbleMesh, slot.CharAmount, slot.SootAmount, slot.Wetness, 0f, localTriplanar: true);
+            StructuralMeshFactory.ApplyInstanceThermalStress(
+                rubbleMesh,
+                slot.CharAmount,
+                slot.SootAmount,
+                slot.Wetness,
+                stressRatio: 0f,
+                localTriplanar: true,
+                damageRatio: slot.IsGlassPane ? 0.55f : 0.35f,
+                localTriplanarOffset: slot.LocalOffset
+            );
 
             _staticRubble.Add(new RubbleSlot
             {

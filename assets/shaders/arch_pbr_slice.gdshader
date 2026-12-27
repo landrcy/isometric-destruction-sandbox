@@ -1,10 +1,11 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_disabled, diffuse_burley, specular_schlick_ggx;
 
-// Cinema-Grade World/Local Triplanar 2K PBR Architectural Shader (Wave 4)
-// Supports 2K Albedo/Normal/Roughness/AO, micro-parallax depth, micro-detail normal relief,
-// world-space macro weathering (zero tiling), Y-layer CAD slicing, charring embers,
-// smoky soot, glossy wetness, and vivid structural stress heatmap.
+// Wave 8 Reference-Driven Photographic 2K PBR Shader + Texture-Guided Pre-Break Cracks
+// Supports 2K Albedo/Normal/Roughness/AO + Pixel-Exact Fracture Seam Masks (u_fracture_mask_tex),
+// u_local_triplanar_offset for pixel-locked continuity on recentered fractured shards,
+// u_damage_ratio pre-break seam cracking, micro-parallax depth, macro weathering,
+// Y-layer CAD slicing, matte jet-black wood charring, soot, wetness, and stress heatmap.
 
 global uniform float u_slice_y;
 global uniform float u_stress_view;
@@ -15,13 +16,16 @@ instance uniform float u_char = 0.0;
 instance uniform float u_soot = 0.0;
 instance uniform float u_wetness = 0.0;
 instance uniform float u_stress_ratio = 0.0;
+instance uniform float u_damage_ratio = 0.0;
 instance uniform float u_local_triplanar = 0.0;
+instance uniform vec3 u_local_triplanar_offset = vec3(0.0);
 
 // Shared 2K PBR material textures & parameters (live-updated by PbrMaterialFactory)
 uniform sampler2D u_albedo_tex : source_color, filter_linear_mipmap, repeat_enable;
 uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
 uniform sampler2D u_roughness_tex : hint_default_white, filter_linear_mipmap, repeat_enable;
 uniform sampler2D u_ao_tex : hint_default_white, filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_fracture_mask_tex : hint_default_black, filter_linear_mipmap, repeat_enable;
 
 uniform vec4 u_albedo_tint : source_color = vec4(1.0, 1.0, 1.0, 1.0);
 uniform vec3 u_tex_ref_color : source_color = vec3(1.0, 1.0, 1.0);
@@ -31,9 +35,9 @@ uniform float u_metallic : hint_range(0.0, 1.0) = 0.0;
 uniform float u_transmission : hint_range(0.0, 1.0) = 0.0;
 uniform float u_normal_strength : hint_range(0.0, 2.5) = 0.85;
 uniform float u_ao_strength : hint_range(0.0, 2.0) = 0.85;
-uniform float u_parallax_depth : hint_range(0.0, 0.04) = 0.014;
-uniform float u_micro_detail_strength : hint_range(0.0, 1.0) = 0.22;
-uniform float u_macro_weathering : hint_range(0.0, 1.0) = 0.55;
+uniform float u_parallax_depth : hint_range(0.0, 0.04) = 0.012;
+uniform float u_micro_detail_strength : hint_range(0.0, 1.0) = 0.18;
+uniform float u_macro_weathering : hint_range(0.0, 1.0) = 0.48;
 uniform float u_flammable : hint_range(0.0, 1.0) = 0.0;
 uniform float u_force_local_triplanar : hint_range(0.0, 1.0) = 0.0;
 uniform float u_triplanar_scale : hint_range(0.05, 6.0) = 0.5;
@@ -87,7 +91,6 @@ float fbm3(vec3 p) {
 }
 
 vec3 micro_normal_grad(vec3 p) {
-	// Analytic finite-difference micro-grain normal perturbation for crisp telephoto close-ups
 	float e = 0.08;
 	float c = noise3(p);
 	float gx = noise3(p + vec3(e, 0.0, 0.0)) - c;
@@ -113,6 +116,9 @@ vec3 stress_heatmap(float ratio) {
 }
 
 vec3 apply_material_tint(vec3 tex_albedo, vec3 tint_rgb, vec3 ref_rgb) {
+	// When tint matches the authored photographic plate reference color, preserve 100% of
+	// natural multi-tone photographic variation (mortar vs terracotta, rust vs gunmetal).
+	// When edited in F1 Material & Stress Studio, shift smoothly via luminance.
 	float shift = clamp(length(tint_rgb - ref_rgb) * 2.4, 0.0, 1.0);
 	vec3 rel_tinted = tex_albedo * (tint_rgb / max(ref_rgb, vec3(0.08)));
 	float tex_lum = dot(tex_albedo, vec3(0.299, 0.587, 0.114));
@@ -120,16 +126,18 @@ vec3 apply_material_tint(vec3 tex_albedo, vec3 tint_rgb, vec3 ref_rgb) {
 	vec3 lum_tinted = tint_rgb * clamp(tex_lum / ref_lum, 0.20, 1.85);
 	vec3 result = clamp(mix(rel_tinted, lum_tinted, shift), vec3(0.0), vec3(1.0));
 
-	// Filmic AgX architectural micro-contrast & saturation preservation
+	// Subtle filmic AgX micro-contrast preserving real photographic color fidelity
 	float lum = max(dot(result, vec3(0.299, 0.587, 0.114)), 0.001);
-	vec3 contrasted = pow(result, vec3(1.09));
-	return clamp(mix(vec3(pow(lum, 1.09)), contrasted, 1.07), vec3(0.0), vec3(1.0));
+	vec3 contrasted = pow(result, vec3(1.06));
+	return clamp(mix(vec3(pow(lum, 1.06)), contrasted, 1.05), vec3(0.0), vec3(1.0));
 }
 
 void vertex() {
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
-	v_local_pos = VERTEX;
+	// Add u_local_triplanar_offset so COM-recentered fractured chunks stay pixel-locked
+	// to their original intact piece's brick courses, wood planks, formwork & rivet seams!
+	v_local_pos = VERTEX + u_local_triplanar_offset;
 	v_local_normal = normalize(NORMAL);
 }
 
@@ -169,9 +177,10 @@ void fragment() {
 		float sx = tri_nrm.x >= 0.0 ? 1.0 : -1.0;
 		float sz = tri_nrm.z >= 0.0 ? 1.0 : -1.0;
 
-		vec2 uv_x = vec2(-sx * p.z, -p.y);
-		vec2 uv_y = vec2(p.x, p.z);
-		vec2 uv_z = vec2(sz * p.x, -p.y);
+		// Canonical 2.0m-locked UVs (at u_triplanar_scale=0.5: local_x in [-1,+1] -> u in [0,1], local_y in [0,2] -> v in [1,0])
+		vec2 uv_x = vec2(-sx * p.z + 0.5, -p.y);
+		vec2 uv_y = vec2(p.x + 0.5, p.z + 0.5);
+		vec2 uv_z = vec2(sz * p.x + 0.5, -p.y);
 
 		// Sample 2K AO height-cavity map for subtle triplanar micro-parallax depth
 		float ao_x0 = texture(u_ao_tex, uv_x).r;
@@ -191,7 +200,7 @@ void fragment() {
 			uv_z -= vec2(sz * view_tri.x, -view_tri.y) / vz_den * ((1.0 - ao_z0) * u_parallax_depth);
 		}
 
-		// Triplanar 2K Albedo, Roughness & AO
+		// Triplanar 2K Photographic Albedo, Roughness & AO
 		vec3 tex_albedo =
 			texture(u_albedo_tex, uv_x).rgb * w.x +
 			texture(u_albedo_tex, uv_y).rgb * w.y +
@@ -218,13 +227,67 @@ void fragment() {
 		ty.xy *= n_str;
 		tz.xy *= n_str;
 
+		// Texture-Guided Pre-Break Seam Cracks (localized branching ridged failure corridors strictly following u_fracture_mask_tex.r!)
+		float crack_drive = max(clamp(u_damage_ratio, 0.0, 1.0), smoothstep(0.68, 1.0, u_stress_ratio));
+		float crack_intensity = 0.0;
+		float crack_lip = 0.0;
+		if (crack_drive > 0.04) {
+			float f_x = texture(u_fracture_mask_tex, uv_x).r;
+			float f_y = texture(u_fracture_mask_tex, uv_y).r;
+			float f_z = texture(u_fracture_mask_tex, uv_z).r;
+			float fmask = f_x * w.x + f_y * w.y + f_z * w.z;
+
+			// Multi-scale domain-warped RIDGED 3D structural fault corridors so high damage (0.86)
+			// opens realistic branching stair-stepped / jagged failure paths (~25-42% of seams, NEVER 100% uniform black grid!)
+			vec3 warp = vec3(
+				fbm3(tri_pos * 1.10 + vec3(1.7, 5.2, 3.1)) - 0.5,
+				fbm3(tri_pos * 1.10 + vec3(8.3, 2.1, 6.7)) - 0.5,
+				fbm3(tri_pos * 1.10 + vec3(4.9, 9.4, 1.3)) - 0.5
+			) * 0.72;
+			float r1 = 1.0 - abs(fbm3(tri_pos * 0.62 + warp) * 2.0 - 1.0);
+			float r2 = 1.0 - abs(fbm3(tri_pos * 1.28 + vec3(9.3, 4.1, 2.7) + warp * 0.55) * 2.0 - 1.0);
+			float main_fault = pow(clamp(r1, 0.0, 1.0), 2.8);
+			float branch_fault = pow(clamp(r2, 0.0, 1.0), 3.4);
+			float corridor = max(main_fault, branch_fault * 0.84);
+
+			// Smoothly widen & lengthen failure corridors as damage increases from 0.05 -> 1.0
+			float c_lo = mix(0.84, 0.34, crack_drive);
+			float c_hi = c_lo + 0.22;
+			float corridor_mask = smoothstep(c_lo, c_hi, corridor);
+
+			float core_crack = smoothstep(0.42 - crack_drive * 0.14, 0.82 - crack_drive * 0.12, fmask) * corridor_mask;
+			crack_intensity = clamp(core_crack * smoothstep(0.04, 0.20, crack_drive), 0.0, 1.0);
+			// Crisp narrow chipped collar right along the lips of open cracks
+			crack_lip = smoothstep(0.14, 0.48, fmask) * (1.0 - crack_intensity) * corridor_mask * smoothstep(0.12, 0.45, crack_drive);
+
+			if (crack_intensity > 0.01) {
+				// 3D normal-indented crack lip bevels directly from fracture mask finite differences
+				float eps = 0.0024;
+				vec2 gx_c = vec2(
+					texture(u_fracture_mask_tex, uv_x + vec2(eps, 0.0)).r - f_x,
+					texture(u_fracture_mask_tex, uv_x + vec2(0.0, eps)).r - f_x
+				);
+				vec2 gy_c = vec2(
+					texture(u_fracture_mask_tex, uv_y + vec2(eps, 0.0)).r - f_y,
+					texture(u_fracture_mask_tex, uv_y + vec2(0.0, eps)).r - f_y
+				);
+				vec2 gz_c = vec2(
+					texture(u_fracture_mask_tex, uv_z + vec2(eps, 0.0)).r - f_z,
+					texture(u_fracture_mask_tex, uv_z + vec2(0.0, eps)).r - f_z
+				);
+				float c_n = crack_intensity * 4.2;
+				tx.xy += vec2(gx_c.x, -gx_c.y) * c_n;
+				ty.xy += vec2(gy_c.x, -gy_c.y) * c_n;
+				tz.xy += vec2(gz_c.x, -gz_c.y) * c_n;
+			}
+		}
+
 		vec3 n_x = normalize(vec3(tri_nrm.x, tri_nrm.y + tx.y, tri_nrm.z - sx * tx.x));
 		vec3 n_y = normalize(vec3(tri_nrm.x + ty.x, tri_nrm.y, tri_nrm.z - ty.y));
 		vec3 n_z = normalize(vec3(tri_nrm.x + sz * tz.x, tri_nrm.y + tz.y, tri_nrm.z));
 
 		vec3 blended_n = normalize(n_x * w.x + n_y * w.y + n_z * w.z);
 
-		// Add crisp sub-centimeter procedural micro-grain normal relief for telephoto close-ups
 		if (u_micro_detail_strength > 0.005) {
 			vec3 mg = micro_normal_grad(tri_pos * 18.0);
 			blended_n = normalize(blended_n + mg * (u_micro_detail_strength * mix(1.0, 0.35, wet)));
@@ -246,31 +309,51 @@ void fragment() {
 		float specular = 0.5;
 		vec3 emission = vec3(0.0);
 
-		// World-space macro weathering & vertical rain-streak variation (eliminates visible tiling!)
+		// World-space macro weathering & vertical rain-streak variation (eliminates any visible tiling!)
 		if (u_macro_weathering > 0.005) {
 			float macro_n = fbm3(v_world_pos * 0.14 + vec3(2.3, 0.7, 5.1));
 			float rain_n = fbm3(vec3(v_world_pos.x * 0.55, v_world_pos.y * 0.09, v_world_pos.z * 0.55));
 			float vertical_wall = 1.0 - abs(v_world_normal.y);
-			float stain = (macro_n - 0.5) * 0.19 * u_macro_weathering;
-			float rain_darken = smoothstep(0.54, 0.84, rain_n) * vertical_wall * 0.15 * u_macro_weathering;
-			// Natural warm-mineral / cool-stone architectural weathering breakup
+			float stain = (macro_n - 0.5) * 0.16 * u_macro_weathering;
+			float rain_darken = smoothstep(0.54, 0.84, rain_n) * vertical_wall * 0.14 * u_macro_weathering;
 			albedo *= (1.0 + stain - rain_darken);
-			albedo *= mix(vec3(0.985, 0.995, 1.015), vec3(1.03, 1.005, 0.965), clamp(macro_n * u_macro_weathering + 0.15, 0.0, 1.0));
-			roughness = clamp(roughness + (0.5 - macro_n) * 0.16 * u_macro_weathering + rain_darken * 0.14, 0.04, 1.0);
+			albedo *= mix(vec3(0.985, 0.995, 1.012), vec3(1.025, 1.005, 0.970), clamp(macro_n * u_macro_weathering + 0.15, 0.0, 1.0));
+			roughness = clamp(roughness + (0.5 - macro_n) * 0.14 * u_macro_weathering + rain_darken * 0.12, 0.04, 1.0);
 		}
 
-		// Architectural Studio Ambient Occlusion (2K baked cavity AO + Y=0 ground contact + edge bevel)
+		// Architectural Studio Ambient Occlusion (2K cavity AO + Y=0 ground contact + edge bevel)
 		float baked_ao = pow(clamp(tex_ao, 0.15, 1.0), clamp(u_ao_strength, 0.1, 2.0));
 		float ground_contact = mix(0.68, 1.0, smoothstep(0.0, 0.44, max(v_world_pos.y, 0.0)));
 		float hemi_ao = mix(0.83, 1.0, smoothstep(-0.35, 0.85, world_n.y));
 		float bevel_edge = clamp((1.0 - max(max(abs(v_world_normal.x), abs(v_world_normal.y)), abs(v_world_normal.z))) * 2.1, 0.0, 1.0);
-		float combined_ao = clamp(baked_ao * ground_contact * hemi_ao, 0.22, 1.0);
-		albedo *= mix(1.0, combined_ao, 0.68);
-		albedo = mix(albedo, min(albedo * 1.14 + vec3(0.018), vec3(1.0)), bevel_edge * 0.34);
+		float combined_ao = clamp(baked_ao * ground_contact * hemi_ao * (1.0 - crack_intensity * 0.78), 0.14, 1.0);
+		albedo *= mix(1.0, combined_ao, 0.64);
+		albedo = mix(albedo, min(albedo * 1.12 + vec3(0.015), vec3(1.0)), bevel_edge * 0.30);
+
+		// Composite localized texture-guided pre-break cracks + chipped/sheared edge highlights
+		if (crack_lip > 0.01) {
+			if (metallic >= 0.40) {
+				// Bright torn raw-silver metallic specular lip along sheared steel seams
+				albedo = mix(albedo, vec3(0.74, 0.77, 0.81), crack_lip * 0.78);
+				roughness = mix(roughness, 0.22, crack_lip * 0.85);
+				specular = mix(specular, 0.90, crack_lip * 0.80);
+			} else {
+				// Subtle pale dusty chipped mortar/concrete/splintered wood highlight along open crack lips
+				albedo = mix(albedo, min(albedo * 1.24 + vec3(0.045), vec3(0.95)), crack_lip * 0.62);
+				roughness = mix(roughness, 0.94, crack_lip * 0.50);
+			}
+		}
+		if (crack_intensity > 0.01) {
+			vec3 crack_col = vec3(0.016, 0.015, 0.014);
+			albedo = mix(albedo, crack_col, crack_intensity * 0.94);
+			roughness = mix(roughness, 0.97, crack_intensity);
+			specular = mix(specular, 0.10, crack_intensity);
+			metallic *= (1.0 - crack_intensity * 0.85);
+		}
+
 		AO = combined_ao;
 		AO_LIGHT_AFFECT = 0.62;
 
-		// Glazing clearcoat if opaque shader is used with u_transmission > 0
 		if (u_transmission > 0.01) {
 			float ndotv = clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0);
 			float fresnel = pow(1.0 - ndotv, 3.0);
@@ -284,7 +367,6 @@ void fragment() {
 		// Realistic rising smoke soot streaks (vertically stretched dark carbon soot on masonry/concrete/steel)
 		float char_in = clamp(u_char, 0.0, 1.0);
 		float is_flammable = step(0.25, u_flammable);
-		// Non-flammable materials (concrete/brick/steel/asphalt) NEVER get ember cracks — only soot!
 		float soot = clamp(u_soot + (1.0 - is_flammable) * char_in * 0.65, 0.0, 1.0);
 		if (soot > 0.005) {
 			vec3 plume_p = vec3(tri_pos.x * 1.15, tri_pos.y * 0.32, tri_pos.z * 1.15);
@@ -298,34 +380,27 @@ void fragment() {
 		}
 
 		// Realistic matte jet-black charred timber (NO orange lava polka-dot blotches!)
-		// Wood carbonizes smoothly into deep matte charcoal with dark cracked micro-relief and
-		// ultra-thin hairline deep-crevice ember veins (< 4% surface area, strictly on active burn front).
 		if (is_flammable > 0.5 && char_in > 0.005) {
-			// Continuous heat-scorch sweep with subtle vertical wood-grain feathering (not circular leopard spots)
 			float grain_var = (fbm3(vec3(tri_pos.x * 2.2, tri_pos.y * 0.65, tri_pos.z * 2.2)) - 0.5) * 0.28;
-			float height_bias = fract(v_world_pos.y * 0.5) * 0.24; // Char rises naturally from bottom of each piece
+			float height_bias = fract(v_world_pos.y * 0.5) * 0.24;
 			float char_front = char_in * 1.32 - height_bias + grain_var;
 			float char_mask = smoothstep(0.08, 0.42, char_front);
 			float scorch_halo = smoothstep(-0.08, 0.22, char_front) * (1.0 - char_mask);
 
-			// Dark alligator-charcoal micro-cracks (deep dark relief, NOT glowing blotches)
 			float c1 = fbm3(tri_pos * 9.5 + vec3(3.1, 1.7, 6.4));
 			float c2 = fbm3(tri_pos * 19.0 + vec3(8.3, 4.9, 2.1));
 			float hairline_vein = (1.0 - smoothstep(0.004, 0.020, abs(c1 - 0.5)))
 				* (1.0 - smoothstep(0.010, 0.055, abs(c2 - 0.5)));
 			float dark_fissure = 1.0 - smoothstep(0.01, 0.075, abs(c1 - 0.5));
 
-			// Subtle dark espresso heat-scorch transition right ahead of carbonization
 			albedo = mix(albedo, albedo * vec3(0.28, 0.20, 0.14), scorch_halo * 0.85);
 
-			// True matte jet-black carbonized charcoal with fine dark fissure relief
 			vec3 charcoal_col = vec3(0.024, 0.022, 0.021) * (1.0 - dark_fissure * 0.45);
 			albedo = mix(albedo, charcoal_col, char_mask * 0.98);
 			roughness = mix(roughness, 0.96, char_mask);
 			specular = mix(specular, 0.14, char_mask);
 			metallic *= (1.0 - char_mask);
 
-			// Ultra-thin hairline ember veins strictly along the narrow active burn frontier (<4% area)
 			float narrow_front = exp(-pow((char_front - 0.34) * 9.5, 2.0));
 			float active_window = smoothstep(0.08, 0.22, char_in) * (1.0 - smoothstep(0.76, 0.94, char_in));
 			float subtle_flicker = 0.82 + 0.18 * sin(u_sim_time * 7.5 + tri_pos.x * 4.0 + tri_pos.y * 5.0);
@@ -335,7 +410,7 @@ void fragment() {
 			emission += vec3(1.55, 0.28, 0.025) * hairline_glow;
 		}
 
-		// Water wetness: realistic darkened porous albedo + glossy wet sheen (roughness -> 0.14)
+		// Water wetness: darkened porous albedo + glossy wet sheen (roughness -> 0.14)
 		if (wet > 0.005) {
 			float porous = 1.0 - metallic * 0.65;
 			albedo *= mix(1.0, 0.54, wet * porous);

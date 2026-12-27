@@ -123,10 +123,27 @@ public sealed class StructuralMeshFactory
         Mathf.Max(Mathf.Abs(worldPos.X), Mathf.Abs(worldPos.Z)) > halfCore + 1.0f;
 
     public static bool ShouldIncludeRebar(MaterialSpec mat) =>
-        mat.FractureStyle != FractureArchetype.Splinter
-        && mat.FractureStyle != FractureArchetype.GlassShatter
-        && !mat.Id.Equals("wood", StringComparison.OrdinalIgnoreCase)
-        && !mat.Id.Equals("glass", StringComparison.OrdinalIgnoreCase);
+        mat.Id.Equals("concrete", StringComparison.OrdinalIgnoreCase)
+        || mat.FractureStyle == FractureArchetype.Slab;
+
+    public static string ResolveFractureMaterialFamily(MaterialSpec mat)
+    {
+        if (mat.Id.Equals("brick", StringComparison.OrdinalIgnoreCase)) return "brick";
+        if (mat.Id.Equals("wood", StringComparison.OrdinalIgnoreCase)) return "wood";
+        if (mat.Id.Equals("concrete", StringComparison.OrdinalIgnoreCase)) return "concrete";
+        if (mat.Id.Equals("steel", StringComparison.OrdinalIgnoreCase)) return "steel";
+        if (mat.Id.Equals("glass", StringComparison.OrdinalIgnoreCase)) return "glass";
+
+        return mat.FractureStyle switch
+        {
+            FractureArchetype.Masonry => "brick",
+            FractureArchetype.Splinter => "wood",
+            FractureArchetype.Slab => "concrete",
+            FractureArchetype.MetalBend => "steel",
+            FractureArchetype.GlassShatter => "glass",
+            _ => "concrete"
+        };
+    }
 
     public static Color GetMaterialDustTint(MaterialSpec mat)
     {
@@ -168,13 +185,20 @@ public sealed class StructuralMeshFactory
         float sootAmount,
         float wetness,
         float stressRatio,
-        bool localTriplanar = false)
+        bool localTriplanar = false,
+        float damageRatio = 0f,
+        Vector3? localTriplanarOffset = null)
     {
         inst.SetInstanceShaderParameter("u_char", Mathf.Clamp(charAmount, 0f, 1f));
         inst.SetInstanceShaderParameter("u_soot", Mathf.Clamp(sootAmount, 0f, 1f));
         inst.SetInstanceShaderParameter("u_wetness", Mathf.Clamp(wetness, 0f, 1f));
         inst.SetInstanceShaderParameter("u_stress_ratio", Mathf.Clamp(stressRatio, 0f, 1.5f));
+        inst.SetInstanceShaderParameter("u_damage_ratio", Mathf.Clamp(damageRatio, 0f, 1f));
         inst.SetInstanceShaderParameter("u_local_triplanar", localTriplanar ? 1.0f : 0.0f);
+        if (localTriplanarOffset.HasValue)
+        {
+            inst.SetInstanceShaderParameter("u_local_triplanar_offset", localTriplanarOffset.Value);
+        }
     }
 
     public static Material GetSharedPbrMaterial(MaterialSpec spec, SurfaceSlotRole role)
@@ -357,16 +381,16 @@ public sealed class StructuralMeshFactory
             return cached;
 
         float sign = positiveX ? 1.0f : -1.0f;
-        // Start 4mm inside wall end (+-1.0m) for zero butt seam; stop short of neighbor centerline (+-2.0m)
-        // so perpendicular walls meeting at the same corner pillar never poke through or Z-fight!
+        // Start 4mm inside wall end (+-1.0m) for zero butt seam; stop cleanly inside the 0.42m pillar core
+        // (+-1.90m, 11cm past pillar face at +-1.79m) so perpendicular walls meeting at a corner never poke through!
         float xInner = 0.996f * sign;
-        float xOuter = (toPerpendicularWall ? 1.960f : 1.920f) * sign;
+        float xOuter = (toPerpendicularWall ? 1.960f : 1.900f) * sign;
         float width = Mathf.Abs(xOuter - xInner);
         float xCenter = (xInner + xOuter) * 0.5f;
 
-        // Collision box stops strictly before the neighbor pillar face (+-1.81m) so players can still
+        // Collision box stops strictly before the 0.42m pillar face (+-1.79m) so players can still
         // select/rip the corner pillar itself while projectiles/water cannot sneak through the gap.
-        const float colWidth = 0.72f;
+        const float colWidth = 0.70f;
         float colCenterX = (1.00f + colWidth * 0.5f) * sign;
 
         SeamJoinerTemplate tmpl;
@@ -374,31 +398,31 @@ public sealed class StructuralMeshFactory
         {
             var arrMesh = new ArrayMesh();
 
-            // Surface 0: OuterFacade spandrel band matching curtain_wall.glb (inset 4mm to avoid Z-fight)
+            // Surface 0: OuterFacade spandrel band matching Wave 8 0.24m curtain_wall.glb (inset 4mm to avoid Z-fight)
             var stOuter = new SurfaceTool();
             stOuter.Begin(Mesh.PrimitiveType.Triangles);
-            AppendBeveledBox(stOuter, new Vector3(width, 0.256f, 0.212f), 0.008f, new Vector3(xCenter, 0.128f, 0f));
+            AppendBeveledBox(stOuter, new Vector3(width, 0.256f, 0.232f), 0.008f, new Vector3(xCenter, 0.128f, 0f));
             stOuter.Commit(arrMesh);
 
             // Surface 1: FrameMetal slim dark-anodized horizontal rails + intermediate vertical mullion
             var stMetal = new SurfaceTool();
             stMetal.Begin(Mesh.PrimitiveType.Triangles);
-            AppendBeveledBox(stMetal, new Vector3(width, 0.044f, 0.184f), 0.004f, new Vector3(xCenter, 0.28f, 0f));
-            AppendBeveledBox(stMetal, new Vector3(width, 0.038f, 0.154f), 0.004f, new Vector3(xCenter, 1.24f, 0f));
-            AppendBeveledBox(stMetal, new Vector3(width, 0.044f, 0.184f), 0.004f, new Vector3(xCenter, 1.976f, 0f));
-            // Intermediate vertical mullion matching curtain_wall's ~1.0m bay rhythm
-            AppendBeveledBox(stMetal, new Vector3(0.040f, 1.72f, 0.164f), 0.004f, new Vector3(xCenter, 1.13f, 0f));
+            AppendBeveledBox(stMetal, new Vector3(width, 0.044f, 0.204f), 0.004f, new Vector3(xCenter, 0.28f, 0f));
+            AppendBeveledBox(stMetal, new Vector3(width, 0.038f, 0.172f), 0.004f, new Vector3(xCenter, 1.24f, 0f));
+            AppendBeveledBox(stMetal, new Vector3(width, 0.044f, 0.204f), 0.004f, new Vector3(xCenter, 1.976f, 0f));
+            // Intermediate vertical mullion matching curtain_wall's architectural bay rhythm
+            AppendBeveledBox(stMetal, new Vector3(0.042f, 1.72f, 0.184f), 0.004f, new Vector3(xCenter, 1.13f, 0f));
             stMetal.Commit(arrMesh);
 
             // Continuous recessed GlassPane glazing running smoothly into the corner column
-            var glassMesh = BuildBeveledBoxMesh(new Vector3(width, 1.68f, 0.034f), 0.003f, new Vector3(xCenter, 1.13f, 0f));
+            var glassMesh = BuildBeveledBoxMesh(new Vector3(width, 1.68f, 0.036f), 0.003f, new Vector3(xCenter, 1.13f, 0f));
 
             tmpl = new SeamJoinerTemplate
             {
                 MainMesh = arrMesh,
                 SurfaceRoles = [SurfaceSlotRole.OuterFacade, SurfaceSlotRole.FrameMetal],
                 GlassPaneMesh = glassMesh,
-                CollisionShape = new BoxShape3D { Size = new Vector3(colWidth, 1.98f, 0.21f) },
+                CollisionShape = new BoxShape3D { Size = new Vector3(colWidth, 1.98f, 0.23f) },
                 ShapeTransform = new Transform3D(Basis.Identity, new Vector3(colCenterX, 1.0f, 0f))
             };
         }
@@ -429,8 +453,8 @@ public sealed class StructuralMeshFactory
     /// Returns a cached architectural perimeter-trimmed floor_slab mesh &amp; matching Jolt collider.
     /// trimMask bits (in slab-local space): bit0 = -X, bit1 = +X, bit2 = -Z, bit3 = +Z.
     /// Untrimmed sides stay flush at +-1.000m to weld cleanly into interior roof slabs;
-    /// trimmed exterior sides pull in to +-0.240m (flush 5-10cm cornice right over outer walls/pillars)
-    /// and optionally raise a crisp 0.14m-tall x 0.16m-thick OuterFacade cast-concrete parapet coping lip.
+    /// trimmed exterior sides pull in to +-0.260m (flush 5cm cornice right over 0.42m corner pilasters)
+    /// and optionally raise a crisp 0.155m-tall x 0.16m-thick OuterFacade cast-concrete parapet coping lip.
     /// </summary>
     public TrimmedFloorSlabTemplate GetTrimmedFloorSlabTemplate(int trimMask, bool addParapet = true)
     {
@@ -444,10 +468,11 @@ public sealed class StructuralMeshFactory
         bool trimNegZ = (mask & 4) != 0;
         bool trimPosZ = (mask & 8) != 0;
 
-        float minX = trimNegX ? -0.240f : -1.000f;
-        float maxX = trimPosX ? +0.240f : +1.000f;
-        float minZ = trimNegZ ? -0.240f : -1.000f;
-        float maxZ = trimPosZ ? +0.240f : +1.000f;
+        // Crisp 5cm architectural cornice outside 0.42m corner pilasters (+-0.210m) — zero mushroom overhang!
+        float minX = trimNegX ? -0.260f : -1.000f;
+        float maxX = trimPosX ? +0.260f : +1.000f;
+        float minZ = trimNegZ ? -0.260f : -1.000f;
+        float maxZ = trimPosZ ? +0.260f : +1.000f;
 
         float sizeX = Mathf.Max(0.24f, maxX - minX);
         float sizeZ = Mathf.Max(0.24f, maxZ - minZ);
@@ -455,7 +480,7 @@ public sealed class StructuralMeshFactory
         float centerZ = (minZ + maxZ) * 0.5f;
 
         const float slabH = 0.256f;
-        const float parapetH = 0.140f;
+        const float parapetH = 0.155f;
         const float parapetT = 0.160f;
 
         var arrMesh = new ArrayMesh();
@@ -570,18 +595,51 @@ public sealed class StructuralMeshFactory
         return template;
     }
 
+    /// <summary>
+    /// Resolves texture-driven per-material fracture GLBs FIRST:
+    ///   1) res://assets/meshes/fractured/{pieceId}_{materialId}_frac_{a|b}.glb
+    ///   2) res://assets/meshes/fractured/{pieceId}_{materialFamily}_frac_{a|b}.glb (for F1 custom cloned materials)
+    ///   3) Generic piece fallback res://assets/meshes/fractured/{pieceId}_frac_{a|b}.glb
+    ///   4) Procedural material-styled fracture chunks
+    /// </summary>
     public FractureChunkTemplate[] GetFractureTemplates(PieceSpec piece, MaterialSpec mat, int variantSeed)
     {
         string[] paths = piece.FractureVariantPaths;
-        int variantIdx = paths.Length > 0 ? Math.Abs(variantSeed) % paths.Length : 0;
-        string path = paths.Length > 0 ? paths[variantIdx] : string.Empty;
+        int variantIdx = paths.Length > 0 ? Math.Abs(variantSeed) % paths.Length : (Math.Abs(variantSeed) & 1);
+        char variantLetter = (variantIdx & 1) == 0 ? 'a' : 'b';
+        string matId = string.IsNullOrWhiteSpace(mat.Id) ? "concrete" : mat.Id.ToLowerInvariant();
+        string matFamily = ResolveFractureMaterialFamily(mat);
         bool includeRebar = ShouldIncludeRebar(mat);
-        string cacheKey = $"{piece.Id}|v{variantIdx}|r{(includeRebar ? 1 : 0)}|{mat.FractureStyle}|{piece.FractureChunkCount}";
+        string cacheKey = $"{piece.Id}|{matId}|v{variantIdx}|r{(includeRebar ? 1 : 0)}|{piece.FractureChunkCount}";
 
         if (_fractureCache.TryGetValue(cacheKey, out var cached))
             return cached;
 
-        FractureChunkTemplate[]? loaded = !string.IsNullOrEmpty(path) ? TryLoadFractureGlb(path, includeRebar) : null;
+        FractureChunkTemplate[]? loaded = null;
+
+        // 1. Exact per-material texture-driven fracture GLB
+        string matSpecificPath = $"res://assets/meshes/fractured/{piece.Id}_{matId}_frac_{variantLetter}.glb";
+        loaded = TryLoadFractureGlb(matSpecificPath, includeRebar);
+
+        // 2. Cloned F1 custom material inheriting its archetype's texture-driven fracture GLB
+        if (loaded == null && !string.Equals(matFamily, matId, StringComparison.OrdinalIgnoreCase))
+        {
+            string familyPath = $"res://assets/meshes/fractured/{piece.Id}_{matFamily}_frac_{variantLetter}.glb";
+            loaded = TryLoadFractureGlb(familyPath, includeRebar);
+        }
+
+        // 3. Generic piece fracture GLB fallback
+        if (loaded == null)
+        {
+            string genericPath = paths.Length > 0
+                ? paths[variantIdx]
+                : $"res://assets/meshes/fractured/{piece.Id}_frac_{variantLetter}.glb";
+            if (!string.IsNullOrEmpty(genericPath))
+            {
+                loaded = TryLoadFractureGlb(genericPath, includeRebar);
+            }
+        }
+
         var chunks = loaded ?? BuildProceduralFractureChunks(piece, mat, variantSeed, includeRebar);
         _fractureCache[cacheKey] = chunks;
         return chunks;

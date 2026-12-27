@@ -116,6 +116,7 @@ public partial class SandboxBootstrapper : Node3D
         Shot07HologramEdgeDigitize,
         Shot08RewindAndCustomizer,
         Shot09CloseupArchitectureSeams,
+        Shot10TextureFractureCloseup,
         AuditQualityTiers,
         Done
     }
@@ -678,11 +679,35 @@ public partial class SandboxBootstrapper : Node3D
                 if (_phaseFrames == moodFrames)
                 {
                     CaptureShot("09_closeup_architecture_seams.png", services);
+
+                    // Stage the 5-Material Texture-Driven Fracture Showcase right in the wide-open sunlit central plaza
+                    // (diagonal row perpendicular to +45° camera sightline: brick | wood | concrete+rebar | steel | glass!)
+                    StageFiveMaterialTextureFractureShowcase(services);
+                    services.Camera?.FocusOn(new Vector3(1.0f, 1.1f, 0.2f), 16.5f);
+
+                    _verifyPhase = VerifyPhase.Shot10TextureFractureCloseup;
+                    _phaseFrames = 0;
+                    _phaseElapsedSec = 0f;
+                }
+                break;
+
+            case VerifyPhase.Shot10TextureFractureCloseup:
+            {
+                int shatterSettleFrames = softwareVulkan ? 3 : 10;
+                if (_phaseFrames >= shatterSettleFrames)
+                {
+                    CaptureShot("10_texture_fracture_closeup.png", services);
+
+                    // Restore clean showcase snapshot before final 4-tier quality audit
+                    services.QuickLoadSnapshot();
+                    services.Camera?.FocusOn(new Vector3(0f, 2.0f, 0f), 46.0f);
+
                     _verifyPhase = VerifyPhase.AuditQualityTiers;
                     _phaseFrames = 0;
                     _phaseElapsedSec = 0f;
                 }
                 break;
+            }
 
             case VerifyPhase.AuditQualityTiers:
                 if (_phaseFrames == 1)
@@ -701,6 +726,50 @@ public partial class SandboxBootstrapper : Node3D
                     _verifyPhase = VerifyPhase.Done;
                 }
                 break;
+        }
+    }
+
+    private static void StageFiveMaterialTextureFractureShowcase(SandboxServices services)
+    {
+        var structural = services.Structural;
+        if (structural == null) return;
+
+        // 5 side-by-side 2-piece material stations along the central sunlit concrete plaza diagonal (x + z = 0,
+        // perpendicular to the +45° camera sightline!) — completely clear of all 4 showcase buildings!
+        // Each station places:
+        //   - Left piece: intact wall/curtain_wall damaged to ~62% HP loss -> displays texture-guided pre-break seam cracks (u_damage_ratio)!
+        //   - Right piece: freshly fractured with focused kinetic impact -> spills material-specific texture-driven fracture geometry!
+        var stations = new (GridPos CrackedPos, GridPos ShatterPos, string PieceId, string MatId, float PreDamage, float BreakDamage)[]
+        {
+            // 1. Brick: mortar-joint seam cracks + stair-stepped zigzag mortar chunks & loose bricks
+            (new GridPos(-4, 0, 4), new GridPos(-3, 0, 4), "wall", "brick", 75f, 320f),
+            // 2. Wood: horizontal clapboard lap cracks + 5:1 elongated horizontal fibrous wood splinters
+            (new GridPos(-2, 0, 2), new GridPos(-1, 0, 2), "wall", "wood", 47f, 220f),
+            // 3. Concrete: formwork-joint cracks + angular triangular spalling wedges & protruding bent ribbed rebar
+            (new GridPos(0, 0, 0), new GridPos(1, 0, 0), "wall", "concrete", 122f, 480f),
+            // 4. Steel: bolted-seam plate cracks + sheared & bent metallic structural plates
+            (new GridPos(2, 0, -2), new GridPos(3, 0, -2), "wall", "steel", 180f, 680f),
+            // 5. Glass: radial spiderweb cracks + sparkling radial triangular glass daggers
+            (new GridPos(4, 0, -4), new GridPos(5, 0, -4), "wall", "glass", 10f, 90f)
+        };
+
+        foreach (var st in stations)
+        {
+            int crackedId = structural.PlacePiece(st.CrackedPos, 0, st.PieceId, st.MatId, runStressCheck: false);
+            int shatterId = structural.PlacePiece(st.ShatterPos, 0, st.PieceId, st.MatId, runStressCheck: false);
+
+            if (crackedId >= 0)
+            {
+                Vector3 cWorld = new Vector3(st.CrackedPos.X * 2f, 1.0f, st.CrackedPos.Z * 2f);
+                structural.ApplyDamage(crackedId, st.PreDamage, cWorld, Vector3.Zero);
+            }
+
+            if (shatterId >= 0)
+            {
+                Vector3 sWorld = new Vector3(st.ShatterPos.X * 2f, 1.05f, st.ShatterPos.Z * 2f);
+                // Gentle camera-facing kinetic knock so freshly cleaved chunks fan cleanly right in front of each station!
+                structural.ApplyDamage(shatterId, st.BreakDamage, sWorld + new Vector3(0f, 0f, -0.25f), new Vector3(1.8f, 1.4f, 4.2f));
+            }
         }
     }
 

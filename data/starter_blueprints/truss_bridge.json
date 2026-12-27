@@ -105,7 +105,7 @@
         0,
         0
       ],
-      "rot_y": 1,
+      "rot_y": 3,
       "piece": "wall",
       "mat": "concrete"
     },
@@ -115,7 +115,7 @@
         0,
         1
       ],
-      "rot_y": 1,
+      "rot_y": 3,
       "piece": "wall",
       "mat": "concrete"
     },
@@ -125,7 +125,7 @@
         0,
         2
       ],
-      "rot_y": 1,
+      "rot_y": 3,
       "piece": "wall",
       "mat": "concrete"
     },
@@ -225,7 +225,7 @@
         1,
         0
       ],
-      "rot_y": 1,
+      "rot_y": 3,
       "piece": "wall",
       "mat": "concrete"
     },
@@ -235,7 +235,7 @@
         1,
         1
       ],
-      "rot_y": 1,
+      "rot_y": 3,
       "piece": "wall",
       "mat": "concrete"
     },
@@ -245,7 +245,7 @@
         1,
         2
       ],
-      "rot_y": 1,
+      "rot_y": 3,
       "piece": "wall",
       "mat": "concrete"
     },

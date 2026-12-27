@@ -69,8 +69,31 @@ REBAR_PIECE_IDS = frozenset({"wall", "window_wall", "door_wall", "pillar", "floo
 
 
 # ==============================================================================
-# Wave 7 Canonical 13-Piece + 3-Prop Catalog (exact mirror of SandboxDataCatalog.cs)
+# Wave 8 Canonical 13-Piece + 3-Prop Catalog (KitBash3D / ArchViz Proportions)
 # ==============================================================================
+
+WAVE8_CANONICAL_SIZES: Dict[str, Tuple[float, float, float]] = {
+    "wall": (2.00, 2.00, 0.28),
+    "window_wall": (2.00, 2.00, 0.28),
+    "curtain_wall": (2.00, 2.00, 0.24),
+    "door_wall": (2.00, 2.00, 0.28),
+    "pillar": (0.42, 2.00, 0.42),
+    "floor_slab": (2.00, 0.26, 2.00),
+    "road_deck": (2.00, 0.28, 2.00),
+    "beam": (2.00, 0.38, 0.36),
+    "sloped_roof": (2.00, 1.20, 2.06),
+    "stairs": (2.00, 2.00, 2.00),
+    "support_brace": (2.00, 2.00, 0.34),
+    "truss_span": (2.00, 2.00, 0.42),
+    "rooftop_hvac": (2.00, 1.35, 2.00),
+}
+
+
+def resolve_wave8_size(pid: str, raw_size: Sequence[float]) -> List[float]:
+    if pid in WAVE8_CANONICAL_SIZES:
+        return list(WAVE8_CANONICAL_SIZES[pid])
+    return [float(raw_size[0]), float(raw_size[1]), float(raw_size[2])]
+
 
 DEFAULT_PIECES: List[dict] = [
     {
@@ -104,7 +127,7 @@ DEFAULT_PIECES: List[dict] = [
     {
         "id": "curtain_wall",
         "display_name": "Curtain Wall",
-        "size_meters": [2.0, 2.0, 0.22],
+        "size_meters": [2.0, 2.0, 0.24],
         "has_glass_pane": True,
         "bevel_width": 0.012,
         "fracture_chunk_count": 8,
@@ -132,7 +155,7 @@ DEFAULT_PIECES: List[dict] = [
     {
         "id": "pillar",
         "display_name": "Pillar",
-        "size_meters": [0.38, 2.0, 0.38],
+        "size_meters": [0.42, 2.0, 0.42],
         "has_glass_pane": False,
         "bevel_width": 0.014,
         "fracture_chunk_count": 7,
@@ -160,7 +183,7 @@ DEFAULT_PIECES: List[dict] = [
     {
         "id": "road_deck",
         "display_name": "Road Deck",
-        "size_meters": [2.02, 0.34, 2.04],
+        "size_meters": [2.0, 0.28, 2.0],
         "has_glass_pane": False,
         "bevel_width": 0.014,
         "fracture_chunk_count": 10,
@@ -174,7 +197,7 @@ DEFAULT_PIECES: List[dict] = [
     {
         "id": "beam",
         "display_name": "Beam / Girder",
-        "size_meters": [2.0, 0.34, 0.32],
+        "size_meters": [2.0, 0.38, 0.36],
         "has_glass_pane": False,
         "bevel_width": 0.012,
         "fracture_chunk_count": 7,
@@ -216,7 +239,7 @@ DEFAULT_PIECES: List[dict] = [
     {
         "id": "support_brace",
         "display_name": "Support Brace",
-        "size_meters": [2.0, 2.0, 0.28],
+        "size_meters": [2.0, 2.0, 0.34],
         "has_glass_pane": False,
         "bevel_width": 0.012,
         "fracture_chunk_count": 7,
@@ -230,7 +253,7 @@ DEFAULT_PIECES: List[dict] = [
     {
         "id": "truss_span",
         "display_name": "Lattice Truss",
-        "size_meters": [2.0, 2.0, 0.34],
+        "size_meters": [2.0, 2.0, 0.42],
         "has_glass_pane": False,
         "bevel_width": 0.010,
         "fracture_chunk_count": 8,
@@ -244,7 +267,7 @@ DEFAULT_PIECES: List[dict] = [
     {
         "id": "rooftop_hvac",
         "display_name": "Rooftop HVAC",
-        "size_meters": [1.85, 1.35, 1.85],
+        "size_meters": [2.0, 1.35, 2.0],
         "has_glass_pane": False,
         "bevel_width": 0.012,
         "fracture_chunk_count": 7,
@@ -1045,34 +1068,65 @@ def make_bent_rebar_tube(
 
 def build_wall_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
     """
-    2.00x2.00x0.28m slender architectural wall with thin plinth base, two crisp fine
-    horizontal precast reveal joints, subtle top cornice drip, and flush interlocking ends.
+    2.00x2.00x0.28m KitBash3D Pilastered Architectural Wall (ref_brick_factory_bridge!):
+      - Bold +5.5cm water-table plinth (Z=0..0.28m) with crisp 45-degree sloped stone wash cap
+      - Two deep horizontal reveal channels (2.4cm deep x 3.5cm tall)
+      - Bold +6.0cm proud bay-shoulder pilasters (0.17m wide) w/ stepped base & top cap corbels!
+      - Stepped +6.2cm overhanging top cornice belt course w/ underside drip shadow notch!
     """
     w, h, d = size
     hw, hd = w * 0.5, d * 0.5
-    plinth_y = hd + 0.014
-    crown_y = hd + 0.012
-    rev_y = hd - 0.009
+    plinth_y = hd + 0.056
+    crown_y = hd + 0.062
+    crown_mid_y = hd + 0.030
+    drip_y = hd + 0.044
+    rev_y = hd - 0.024
 
-    z_p0 = min(0.095, h * 0.055)
-    z_p1 = z_p0 + 0.022
-    r1_a, r1_b, r1_c, r1_d = h * 0.330, h * 0.336, h * 0.348, h * 0.354
-    r2_a, r2_b, r2_c, r2_d = h * 0.665, h * 0.671, h * 0.683, h * 0.689
-    z_c0 = h - min(0.095, h * 0.055)
-    z_c1 = h - min(0.072, h * 0.042)
+    z_p0 = 0.225
+    z_p1 = 0.280  # Crisp 45-deg wash cap slope (5.5cm rise over 5.6cm run!)
+    r1_a, r1_b, r1_c, r1_d = 0.720, 0.728, 0.763, 0.771
+    r2_a, r2_b, r2_c, r2_d = 1.320, 1.328, 1.363, 1.371
+    z_c0 = h - 0.195
+    z_c1 = h - 0.165
+    z_c2 = h - 0.120
+    z_c3 = h - 0.095
 
     poly_yz = [
         (-plinth_y, 0.0), (-plinth_y, z_p0), (-hd, z_p1),
         (-hd, r1_a), (-rev_y, r1_b), (-rev_y, r1_c), (-hd, r1_d),
         (-hd, r2_a), (-rev_y, r2_b), (-rev_y, r2_c), (-hd, r2_d),
-        (-hd, z_c0), (-crown_y, z_c1), (-crown_y, h),
-        (crown_y, h), (crown_y, z_c1), (hd, z_c0),
+        (-hd, z_c0), (-crown_mid_y, z_c1), (-crown_mid_y, z_c2), (-crown_y, z_c3), (-crown_y, h),
+        (crown_y, h), (crown_y, z_c3), (crown_mid_y, z_c2), (crown_mid_y, z_c1), (hd, z_c0),
         (hd, r2_d), (rev_y, r2_c), (rev_y, r2_b), (hd, r2_a),
         (hd, r1_d), (rev_y, r1_c), (rev_y, r1_b), (hd, r1_a),
         (hd, z_p1), (plinth_y, z_p0), (plinth_y, 0.0),
     ]
     bm = make_extruded_polygon_x(poly_yz, -hw, hw, mat_idx=0)
-    apply_architectural_bevel(bm, min(bevel, 0.006), segments=1, angle_threshold_deg=35.0, keep_x_ends_flush=hw)
+    apply_architectural_bevel(bm, min(bevel, 0.006), segments=1, angle_threshold_deg=30.0, keep_x_ends_flush=hw)
+
+    # Bold +6.0cm proud bay-shoulder pilasters (0.17m wide) + stepped base & cap corbels!
+    # Inset 4mm from ±hw end caps & cleanly stacked in Z so ZERO coplanar faces ever exist!
+    pil_w = 0.170
+    pil_y = hd + 0.060
+    corbel_y = hd + 0.074
+    for sx in (-1.0, 1.0):
+        px0 = (-hw + 0.004) if sx < 0 else (hw - pil_w)
+        px1 = (-hw + pil_w) if sx < 0 else (hw - 0.004)
+        b_px0 = (-hw + 0.004) if sx < 0 else (hw - pil_w - 0.025)
+        b_px1 = (-hw + pil_w + 0.025) if sx < 0 else (hw - 0.004)
+        # Stepped pilaster base plinth block seated cleanly at Z=0.002..z_p0
+        pbase = make_box_bmesh(b_px0, b_px1, -corbel_y, corbel_y, 0.002, z_p0 - 0.002, mat_idx=0)
+        apply_architectural_bevel(pbase, 0.008, segments=1)
+        merge_bmesh_with_material(bm, pbase, mat_idx=0)
+        # Main bold pilaster shaft strictly spanning between base block & top cap corbel!
+        pil = make_box_bmesh(px0, px1, -pil_y, pil_y, z_p0 - 0.008, z_c0 - 0.068, mat_idx=0)
+        apply_architectural_bevel(pil, 0.008, segments=1)
+        merge_bmesh_with_material(bm, pil, mat_idx=0)
+        # Stepped pilaster top capital corbel seated cleanly directly beneath top cornice!
+        pcap = make_box_bmesh(b_px0, b_px1, -corbel_y, corbel_y, z_c0 - 0.074, z_c0 - 0.004, mat_idx=0)
+        apply_architectural_bevel(pcap, 0.007, segments=1)
+        merge_bmesh_with_material(bm, pcap, mat_idx=0)
+
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return bm
 
@@ -1080,27 +1134,32 @@ def build_wall_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
 def get_window_glass_dims(size: Sequence[float]) -> Tuple[float, float, float, float]:
     w, h, _d = size
     open_w = w * (1.0 - 2.0 * WINDOW_JAMB_FRAC)
-    open_h = h * (1.0 - WINDOW_SILL_FRAC - WINDOW_LINTEL_FRAC)
-    inset = WINDOW_FRAME_THICK * 0.82
+    sill = h * WINDOW_SILL_FRAC
+    lintel_y = min(1.66, h * (1.0 - WINDOW_LINTEL_FRAC))
+    open_h = lintel_y - sill
+    inset = WINDOW_FRAME_THICK * 0.85
     pane_w = max(0.14, open_w - 2.0 * inset)
     pane_h = max(0.14, open_h - 2.0 * inset)
-    sill_z = h * WINDOW_SILL_FRAC + inset
+    sill_z = sill + inset
     return pane_w, pane_h, GLASS_THICKNESS, sill_z
 
 
 def build_window_wall_frame_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
     """
-    2.00x2.00x0.28m sleek architectural window wall with:
-      - Slot 0 (`OuterFacade`): slender flush facade matching wall.glb plinth/crown,
-        plus thin projecting exterior stone sill & header lintel.
-      - Slot 1 (`FrameMetal`): razor-slim 0.038m dark-anodized perimeter casing &
-        sleek 2-over-2 architectural mullions!
+    2.00x2.00x0.28m Craftsman ArchViz TRUE 6-over-1 Multi-Pane Window Wall (ref_craftsman_house_arch!):
+      - Slot 0 (`OuterFacade`): matching water-table plinth & distinct top wall cornice belt
+        clearly separated from the overhanging window crown lintel cap, distinct vertical Craftsman
+        jamb casing boards (+3.2cm proud, 0.08m wide), projecting chamfered sill + underside apron!
+      - Slot 1 (`FrameMetal`): deep double-hung sash frame + meeting rail + TRUE 6-over-1 upper
+        3x2 muntin grid (unobstructed clear lower pane!), PLUS solid-backed architectural shutters
+        with 14 tight overlapping louver slats (7 upper + 7 lower, zero see-through gaps!) + strap hinges!
+      - Named child `GlassPane`: deeply recessed glazing!
     """
     w, h, d = size
     hw, hd = w * 0.5, d * 0.5
-    jamb = w * WINDOW_JAMB_FRAC
-    sill = h * WINDOW_SILL_FRAC
-    lintel_y = h * (1.0 - WINDOW_LINTEL_FRAC)
+    jamb = w * WINDOW_JAMB_FRAC       # 0.36m
+    sill = h * WINDOW_SILL_FRAC       # 0.64m
+    lintel_y = 1.66                   # Lowered cleanly to separate crown lintel from top cornice!
     open_hw = hw - jamb
 
     xs = [-hw, -open_hw, open_hw, hw]
@@ -1124,62 +1183,247 @@ def build_window_wall_frame_intact(size: Sequence[float], bevel: float) -> bmesh
         bm.faces.new((back[iz][0], front[iz][0], front[iz + 1][0], back[iz + 1][0])).material_index = 0
         bm.faces.new((front[iz][3], back[iz][3], back[iz + 1][3], front[iz + 1][3])).material_index = 0
 
-    # Deep recessed inner reveal faces
     bm.faces.new((front[1][1], front[1][2], back[1][2], back[1][1])).material_index = 0
     bm.faces.new((back[2][1], back[2][2], front[2][2], front[2][1])).material_index = 0
     bm.faces.new((front[1][1], back[1][1], back[2][1], front[2][1])).material_index = 0
     bm.faces.new((back[1][2], front[1][2], front[2][2], back[2][2])).material_index = 0
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    apply_architectural_bevel(bm, min(bevel, 0.008), segments=1, keep_x_ends_flush=hw)
+    apply_architectural_bevel(bm, min(bevel, 0.007), segments=1, keep_x_ends_flush=hw)
 
-    # Matching slender plinth & crown trim aligning continuously with wall.glb
-    plinth = make_box_bmesh(-hw + 0.002, hw - 0.002, -(hd + 0.014), hd + 0.014, 0.002, min(0.098, h * 0.055), mat_idx=0)
-    apply_architectural_bevel(plinth, 0.005, segments=1, keep_x_ends_flush=hw - 0.002)
+    # Matching water-table plinth & distinct top wall cornice belt (Z=1.89..2.00, 12cm clean separation from window cap!)
+    plinth = make_box_bmesh(-hw + 0.002, hw - 0.002, -(hd + 0.036), hd + 0.036, 0.002, 0.225, mat_idx=0)
+    apply_architectural_bevel(plinth, 0.011, segments=1, keep_x_ends_flush=hw - 0.002)
     merge_bmesh_with_material(bm, plinth, mat_idx=0)
 
-    crown = make_box_bmesh(-hw + 0.002, hw - 0.002, -(hd + 0.012), hd + 0.012, h - min(0.082, h * 0.048), h - 0.002, mat_idx=0)
-    apply_architectural_bevel(crown, 0.005, segments=1, keep_x_ends_flush=hw - 0.002)
+    crown = make_box_bmesh(-hw + 0.002, hw - 0.002, -(hd + 0.032), hd + 0.032, h - 0.110, h - 0.002, mat_idx=0)
+    apply_architectural_bevel(crown, 0.008, segments=1, keep_x_ends_flush=hw - 0.002)
     merge_bmesh_with_material(bm, crown, mat_idx=0)
 
-    # Thin projecting stone exterior sill & header lintel (sleek architectural proportions!)
-    sill_overhang_x = open_hw + 0.072
+    # Distinct Vertical Craftsman Jamb Casing Boards (0.08m wide, +3.2cm proud flanking window reveal! Slot 0)
+    casing_w = 0.080
+    casing_hy = hd + 0.032
+    for sx in (-1.0, 1.0):
+        cx0 = (-open_hw - casing_w) if sx < 0 else (open_hw - 0.004)
+        cx1 = (-open_hw + 0.004) if sx < 0 else (open_hw + casing_w)
+        cas = make_box_bmesh(cx0, cx1, -casing_hy, casing_hy, sill - 0.010, lintel_y + 0.010, mat_idx=0)
+        apply_architectural_bevel(cas, 0.006, segments=1)
+        merge_bmesh_with_material(bm, cas, mat_idx=0)
+
+    # Projecting chamfered sill + underside Craftsman apron trim (Slot 0)
+    sill_overhang_x = open_hw + casing_w + 0.048
     sill_block = make_box_bmesh(
         -sill_overhang_x, sill_overhang_x,
-        -(hd + 0.042), hd + 0.042,
-        sill - 0.058, sill + 0.008,
+        -(hd + 0.072), hd + 0.072,
+        sill - 0.068, sill + 0.008,
         mat_idx=0,
     )
-    apply_architectural_bevel(sill_block, 0.007, segments=1)
+    apply_architectural_bevel(sill_block, 0.011, segments=1)
     merge_bmesh_with_material(bm, sill_block, mat_idx=0)
 
-    lintel_block = make_box_bmesh(
-        -sill_overhang_x, sill_overhang_x,
-        -(hd + 0.032), hd + 0.032,
-        lintel_y - 0.006, min(h - 0.090, lintel_y + 0.075),
+    sill_apron = make_box_bmesh(
+        -(open_hw + casing_w - 0.006), open_hw + casing_w - 0.006,
+        -(hd + 0.042), hd + 0.042,
+        sill - 0.118, sill - 0.060,
         mat_idx=0,
     )
-    apply_architectural_bevel(lintel_block, 0.007, segments=1)
-    merge_bmesh_with_material(bm, lintel_block, mat_idx=0)
+    apply_architectural_bevel(sill_apron, 0.006, segments=1)
+    merge_bmesh_with_material(bm, sill_apron, mat_idx=0)
 
-    # Slim 0.038m dark-anodized FrameMetal casing & sleek mullions (distinct Y depths -> zero coincident edges)
+    # Clearly separated overhanging Craftsman Window Crown Lintel Cap (Z=1.66..1.765, leaving crisp wall strip below 1.89 cornice!)
+    lintel_body = make_box_bmesh(
+        -(open_hw + casing_w + 0.020), open_hw + casing_w + 0.020,
+        -(hd + 0.048), hd + 0.048,
+        lintel_y - 0.006, lintel_y + 0.068,
+        mat_idx=0,
+    )
+    apply_architectural_bevel(lintel_body, 0.007, segments=1)
+    merge_bmesh_with_material(bm, lintel_body, mat_idx=0)
+
+    lintel_cap = make_box_bmesh(
+        -(open_hw + casing_w + 0.056), open_hw + casing_w + 0.056,
+        -(hd + 0.072), hd + 0.072,
+        lintel_y + 0.062, lintel_y + 0.106,
+        mat_idx=0,
+    )
+    apply_architectural_bevel(lintel_cap, 0.008, segments=1)
+    merge_bmesh_with_material(bm, lintel_cap, mat_idx=0)
+
+    # Deep recessed double-hung sash frame + TRUE CRAFTSMAN 6-OVER-1 MUNTIN GRID (Slot 1 = FrameMetal)
+    # ZERO lower vertical bar -> authentic 6 upper panes (3x2) over 1 clean unobstructed lower pane!
     ft = WINDOW_FRAME_THICK
-    frame_hy = min(hd * 0.52, 0.072)
-    jamb_hy = frame_hy * 0.92
+    frame_y0, frame_y1 = -0.055, 0.088
+    jamb_y0, jamb_y1 = -0.048, 0.082
     embed = 0.010
+    mid_z = sill + (lintel_y - sill) * 0.46  # Double-hung horizontal meeting rail
 
-    transom_z = sill + (lintel_y - sill) * 0.64  # Sleek architectural transom proportion (taller lower glass!)
     frame_bars = [
-        make_box_bmesh(-open_hw - embed, open_hw + embed, -frame_hy, frame_hy, sill - embed, sill + ft, mat_idx=1),
-        make_box_bmesh(-open_hw - embed, open_hw + embed, -frame_hy, frame_hy, lintel_y - ft, lintel_y + embed, mat_idx=1),
-        make_box_bmesh(-open_hw - embed, -open_hw + ft, -jamb_hy, jamb_hy, sill + ft - 0.006, lintel_y - ft + 0.006, mat_idx=1),
-        make_box_bmesh(open_hw - ft, open_hw + embed, -jamb_hy, jamb_hy, sill + ft - 0.006, lintel_y - ft + 0.006, mat_idx=1),
-        # Slim 0.030m vertical center mullion
-        make_box_bmesh(-0.015, 0.015, -(frame_hy * 0.70), frame_hy * 0.70, sill + ft - 0.008, lintel_y - ft + 0.008, mat_idx=1),
-        # Slim 0.028m horizontal upper transom bar
-        make_box_bmesh(-open_hw + ft - 0.008, open_hw - ft + 0.008, -(frame_hy * 0.60), frame_hy * 0.60, transom_z - 0.014, transom_z + 0.014, mat_idx=1),
+        make_box_bmesh(-open_hw - embed, open_hw + embed, frame_y0, frame_y1, sill - embed, sill + ft, mat_idx=1),
+        make_box_bmesh(-open_hw - embed, open_hw + embed, frame_y0, frame_y1, lintel_y - ft, lintel_y + embed, mat_idx=1),
+        make_box_bmesh(-open_hw - embed, -open_hw + ft, jamb_y0, jamb_y1, sill + ft - 0.006, lintel_y - ft + 0.006, mat_idx=1),
+        make_box_bmesh(open_hw - ft, open_hw + embed, jamb_y0, jamb_y1, sill + ft - 0.006, lintel_y - ft + 0.006, mat_idx=1),
+        # Bold double-hung meeting rail separating upper 6-pane sash & clear lower 1-pane sash!
+        make_box_bmesh(-open_hw + ft - 0.008, open_hw - ft + 0.008, -0.036, 0.058, mid_z - 0.022, mid_z + 0.022, mat_idx=1),
     ]
+
+    # Upper sash TRUE 6-over-1 muntin grid: 2 slim vertical muntins + 1 horizontal crossbar = 3x2 = 6 crisp panes!
+    inner_w = (open_hw - ft) * 2.0
+    upper_mid_z = (mid_z + (lintel_y - ft)) * 0.50
+    for k in (1, 2):
+        mx = -(open_hw - ft) + inner_w * (k / 3.0)
+        frame_bars.append(
+            make_box_bmesh(mx - 0.012, mx + 0.012, -0.028, 0.044, mid_z + 0.014, lintel_y - ft + 0.006, mat_idx=1)
+        )
+    frame_bars.append(
+        make_box_bmesh(-open_hw + ft - 0.006, open_hw - ft + 0.006, -0.022, 0.038, upper_mid_z - 0.011, upper_mid_z + 0.011, mat_idx=1)
+    )
+
     for bar in frame_bars:
+        apply_architectural_bevel(bar, 0.003, segments=1)
+        merge_bmesh_with_material(bm, bar, mat_idx=1)
+
+    # Solid-Backed Architectural Louvered Side Shutters (14 tight overlapping slats + dark backing -> ZERO ladder gaps!)
+    shutter_inner_x = open_hw + casing_w + 0.008  # Cleanly seated right beside vertical Craftsman jamb casing!
+    shutter_w = min(0.255, hw - shutter_inner_x - 0.016)
+    shutter_z0 = sill + 0.004
+    shutter_z1 = lintel_y - 0.004
+    stile_w = 0.038
+    rail_h = 0.046
+    sh_y0 = -(hd + 0.050)
+    sh_y1 = -(hd - 0.004)
+
+    for sx in (-1.0, 1.0):
+        ix_edge = sx * shutter_inner_x
+        ox_edge = sx * (shutter_inner_x + shutter_w)
+        x_lo, x_hi = min(ix_edge, ox_edge), max(ix_edge, ox_edge)
+
+        # Solid recessed dark shutter backing core panel (eliminates any see-through wood gap behind louvers!)
+        backing = make_box_bmesh(x_lo + 0.008, x_hi - 0.008, sh_y0 + 0.024, sh_y1, shutter_z0 + 0.008, shutter_z1 - 0.008, mat_idx=1)
+        merge_bmesh_with_material(bm, backing, mat_idx=1)
+
+        # Left & right vertical shutter stiles
+        for st_x0, st_x1 in ((x_lo, x_lo + stile_w), (x_hi - stile_w, x_hi)):
+            st = make_box_bmesh(st_x0, st_x1, sh_y0, sh_y1 - 0.002, shutter_z0, shutter_z1, mat_idx=1)
+            apply_architectural_bevel(st, 0.004, segments=1)
+            merge_bmesh_with_material(bm, st, mat_idx=1)
+
+        # Top, bottom & center divider shutter rails
+        sh_mid_z = (shutter_z0 + shutter_z1) * 0.50
+        for rz0, rz1 in (
+            (shutter_z0, shutter_z0 + rail_h),
+            (sh_mid_z - 0.022, sh_mid_z + 0.022),
+            (shutter_z1 - rail_h, shutter_z1),
+        ):
+            rl = make_box_bmesh(x_lo + stile_w - 0.006, x_hi - stile_w + 0.006, sh_y0 + 0.003, sh_y0 + 0.028, rz0, rz1, mat_idx=1)
+            apply_architectural_bevel(rl, 0.003, segments=1)
+            merge_bmesh_with_material(bm, rl, mat_idx=1)
+
+        # 14 TIGHT overlapping angled louver slats (7 upper bay + 7 lower bay!)
+        louver_x0, louver_x1 = x_lo + stile_w - 0.004, x_hi - stile_w + 0.004
+        for bay_z0, bay_z1 in ((shutter_z0 + rail_h + 0.012, sh_mid_z - 0.026), (sh_mid_z + 0.026, shutter_z1 - rail_h - 0.012)):
+            for li in range(7):
+                lz = bay_z0 + (bay_z1 - bay_z0) * ((li + 0.5) / 7.0)
+                slat_poly = [
+                    (sh_y0 + 0.006, lz - 0.015),
+                    (sh_y0 + 0.017, lz - 0.018),
+                    (sh_y0 + 0.030, lz + 0.014),
+                    (sh_y0 + 0.019, lz + 0.017),
+                ]
+                slat = make_extruded_polygon_x(slat_poly, louver_x0, louver_x1, mat_idx=1)
+                merge_bmesh_with_material(bm, slat, mat_idx=1)
+
+        # Wrought-iron shutter strap hinges (top & bottom)
+        for hz in (shutter_z0 + 0.13, shutter_z1 - 0.13):
+            hx0 = (ix_edge - 0.016) if sx > 0 else (ix_edge - 0.095)
+            hx1 = (ix_edge + 0.095) if sx > 0 else (ix_edge + 0.016)
+            hinge = make_box_bmesh(hx0, hx1, sh_y0 - 0.008, sh_y0 + 0.006, hz - 0.014, hz + 0.014, mat_idx=1)
+            merge_bmesh_with_material(bm, hinge, mat_idx=1)
+
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return bm
+
+
+def get_curtain_glass_dims(size: Sequence[float]) -> Tuple[float, float, float, float]:
+    """Returns (pane_w, pane_h, pane_d, z_start) for the deeply recessed 3-pane Manhattan glazing."""
+    w, h, _d = size
+    pil_w = 0.160  # Bold fluted vertical architectural concrete pilasters!
+    pane_w = max(0.30, w - 2.0 * pil_w + 0.02)
+    z_start = 0.40
+    pane_h = max(0.30, h - z_start - 0.045)
+    return pane_w, pane_h, GLASS_THICKNESS, z_start
+
+
+def build_curtain_wall_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
+    """
+    2.00x2.00x0.24m Manhattan Skyscraper Curtain Wall (1:1 match to ref_office_tower_arch!):
+      - Slot 0 (`OuterFacade`): bold continuous vertical fluted stone/concrete facade pilasters
+        on both edges (`pil_w = 0.16m`, `pil_hy = ±0.185m`, deep stepped flutes `2.8cm`!) — ZERO
+        white horizontal concrete bar breaking stacked skyscraper bays!
+      - Slot 1 (`FrameMetal`): continuous full-height dark anodized/granite spandrel band
+        (`Z = 0.00..0.40m`) recessed deeply behind pilasters, bold projecting 3-pane dark
+        vertical mullions (2 interior fins + side channels), transom bar & shadow-box backing!
+      - Separate named child `GlassPane`: recessed ~0.16m behind pilaster fronts!
+    """
+    w, h, d = size
+    hw, hd = w * 0.5, d * 0.5
+    pil_w = 0.160
+    pil_hy = hd + 0.065  # ±0.185m deep bold vertical skyscraper pilasters casting strong shadows!
+
+    bm = bmesh.new()
+
+    # 1. Bold Deep Projecting Vertical Fluted Concrete Pilasters (Slot 0 = OuterFacade, Z = 0..h continuous!)
+    for sx in (-1.0, 1.0):
+        x_out = sx * hw
+        x_in = sx * (hw - pil_w)
+        x_lo, x_hi = min(x_out, x_in), max(x_out, x_in)
+        xm = (x_lo + x_hi) * 0.5
+        fl_hw = 0.032
+        fl_d = 0.028  # Crisp 2.8cm deep stepped vertical shadow flute!
+
+        pil_bm = bmesh.new()
+        pts_xy = [
+            (x_lo, -pil_hy), (xm - fl_hw, -pil_hy), (xm - fl_hw * 0.72, -pil_hy + fl_d),
+            (xm + fl_hw * 0.72, -pil_hy + fl_d), (xm + fl_hw, -pil_hy), (x_hi, -pil_hy),
+            (x_hi, pil_hy), (xm + fl_hw, pil_hy), (xm + fl_hw * 0.72, pil_hy - fl_d),
+            (xm - fl_hw * 0.72, pil_hy - fl_d), (xm - fl_hw, pil_hy), (x_lo, pil_hy),
+        ]
+        r_bot = [pil_bm.verts.new((px, py, 0.0)) for (px, py) in pts_xy]
+        r_top = [pil_bm.verts.new((px, py, h)) for (px, py) in pts_xy]
+        loft_rings_bmesh([r_bot, r_top], pil_bm, mat_idx=0)
+        apply_architectural_bevel(pil_bm, 0.005, segments=1, keep_x_ends_flush=hw)
+        merge_bmesh_with_material(bm, pil_bm, mat_idx=0)
+
+    # 2. Continuous Full-Height Dark FrameMetal Spandrel (Z=0.00..0.40m) + Recessed 3-Pane Mullions!
+    bay_hw = hw - pil_w
+    sp_top = 0.40
+    # Continuous dark bronze/granite spandrel recessed ~11.5cm behind pilaster faces!
+    sp_panel = make_box_bmesh(-(bay_hw + 0.012), bay_hw + 0.012, -0.072, 0.072, 0.0, sp_top, mat_idx=1)
+    apply_architectural_bevel(sp_panel, 0.005, segments=1)
+    merge_bmesh_with_material(bm, sp_panel, mat_idx=1)
+
+    # Recessed shadow-box dark vertical backing strips & projecting 3-pane mullions (distinct Y depths -> 0 coincidence!)
+    m_y0_outer, m_y1_outer = -0.105, 0.088
+    m_y0_rail, m_y1_rail = -0.095, 0.078
+    m_y0_vfin, m_y1_vfin = -0.102, 0.070  # Bold projecting dark vertical mullion fins!
+    m_y0_trans, m_y1_trans = -0.078, 0.060
+    mw = 0.048
+
+    mullions = [
+        # Side dark aluminum jamb channels seated inside the projecting pilasters
+        make_box_bmesh(-bay_hw - 0.010, -bay_hw + mw * 0.85, m_y0_outer, m_y1_outer, sp_top - 0.008, h, mat_idx=1),
+        make_box_bmesh(bay_hw - mw * 0.85, bay_hw + 0.010, m_y0_outer, m_y1_outer, sp_top - 0.008, h, mat_idx=1),
+        # Sill cap rail & top head rail
+        make_box_bmesh(-bay_hw, bay_hw, m_y0_rail, m_y1_rail, sp_top - 0.006, sp_top + 0.040, mat_idx=1),
+        make_box_bmesh(-bay_hw, bay_hw, m_y0_rail, m_y1_rail, h - 0.052, h - 0.001, mat_idx=1),
+        # 2 BOLD projecting dark vertical mullions dividing bay into crisp 3-PANE Manhattan glazing!
+        make_box_bmesh(-bay_hw / 3.0 - mw * 0.52, -bay_hw / 3.0 + mw * 0.52, m_y0_vfin, m_y1_vfin, sp_top + 0.028, h - 0.042, mat_idx=1),
+        make_box_bmesh(bay_hw / 3.0 - mw * 0.52, bay_hw / 3.0 + mw * 0.52, m_y0_vfin, m_y1_vfin, sp_top + 0.028, h - 0.042, mat_idx=1),
+        # Upper horizontal transom bar
+        make_box_bmesh(-bay_hw, bay_hw, m_y0_trans, m_y1_trans, h * 0.78 - 0.018, h * 0.78 + 0.018, mat_idx=1),
+        # Dark interior ceiling/slab shadow-box backing behind recessed GlassPane
+        make_box_bmesh(-bay_hw + 0.006, bay_hw - 0.006, 0.032, 0.068, h - 0.165, h - 0.044, mat_idx=1),
+    ]
+    for bar in mullions:
         apply_architectural_bevel(bar, 0.003, segments=1)
         merge_bmesh_with_material(bm, bar, mat_idx=1)
 
@@ -1187,92 +1431,35 @@ def build_window_wall_frame_intact(size: Sequence[float], bevel: float) -> bmesh
     return bm
 
 
-def get_curtain_glass_dims(size: Sequence[float]) -> Tuple[float, float, float, float]:
-    """Returns (pane_w, pane_h, pane_d, z_start) covering ~85% of the 2x2m Manhattan curtain bay."""
-    w, h, _d = size
-    pane_w = max(0.20, w - 2.0 * CURTAIN_MULLION_W * 0.85)
-    z_start = CURTAIN_SPANDREL_H + 0.022
-    pane_h = max(0.20, h - z_start - 0.028)
-    return pane_w, pane_h, GLASS_THICKNESS, z_start
-
-
-def build_curtain_wall_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
-    """
-    2.00x2.00x0.22m Manhattan floor-to-ceiling skyscraper curtain wall:
-      - Slot 0 (`OuterFacade`): sleek 0.26m floor-edge concrete spandrel band aligning flush
-        with interior `floor_slab`s!
-      - Slot 1 (`FrameMetal`): razor-slim 0.044m dark-anodized vertical & transom aluminum mullions!
-      - Separate named child `GlassPane`: continuous 85% skyscraper glazing!
-    """
-    w, h, d = size
-    hw, hd = w * 0.5, d * 0.5
-    mw = CURTAIN_MULLION_W
-    sp_h = min(CURTAIN_SPANDREL_H, h * 0.20)
-
-    # 1. Clean floor-edge spandrel band (Slot 0 = OuterFacade, flush at X = ±hw)
-    bm = make_box_bmesh(-hw, hw, -hd, hd, 0.0, sp_h, mat_idx=0)
-    apply_architectural_bevel(bm, min(bevel, 0.006), segments=1, keep_x_ends_flush=hw)
-
-    # Subtle shadow reveal cap bar on top of spandrel (Slot 1 = FrameMetal)
-    # Distinct Y depths (0.104, 0.095, 0.086, 0.076) guarantee zero coincident edges!
-    m_hy_outer = min(hd * 0.94, 0.104)
-    m_hy_rail = m_hy_outer * 0.88
-    m_hy_mid = m_hy_outer * 0.80
-    m_hy_transom = m_hy_outer * 0.70
-
-    mullions = [
-        # Left perimeter vertical structural mullion fin
-        make_box_bmesh(-hw + 0.001, -hw + mw, -m_hy_outer, m_hy_outer, sp_h - 0.008, h, mat_idx=1),
-        # Right perimeter vertical structural mullion fin
-        make_box_bmesh(hw - mw, hw - 0.001, -m_hy_outer, m_hy_outer, sp_h - 0.008, h, mat_idx=1),
-        # Bottom glazing sill rail seated onto concrete spandrel
-        make_box_bmesh(-hw + mw - 0.006, hw - mw + 0.006, -m_hy_rail, m_hy_rail, sp_h - 0.006, sp_h + 0.036, mat_idx=1),
-        # Top curtain-wall head rail flush at Z = h
-        make_box_bmesh(-hw + mw - 0.006, hw - mw + 0.006, -m_hy_rail, m_hy_rail, h - 0.038, h - 0.001, mat_idx=1),
-        # Razor-slim center vertical mullion fin (divides 2m bay into sleek 1m glass panels)
-        make_box_bmesh(-mw * 0.50, mw * 0.50, -m_hy_mid, m_hy_mid, sp_h + 0.028, h - 0.030, mat_idx=1),
-        # Slim upper architectural transom rail
-        make_box_bmesh(-hw + mw - 0.006, hw - mw + 0.006, -m_hy_transom, m_hy_transom, h * 0.77 - 0.018, h * 0.77 + 0.018, mat_idx=1),
-        # Wave 7: Dark recessed interior slab spandrel shadow-box backing strips (interior +Y behind GlassPane at Y=0)
-        make_box_bmesh(-hw + mw - 0.004, hw - mw + 0.004, 0.026, m_hy_transom * 0.94, sp_h + 0.028, sp_h + 0.145, mat_idx=1),
-        make_box_bmesh(-hw + mw - 0.004, hw - mw + 0.004, 0.026, m_hy_transom * 0.94, h - 0.145, h - 0.030, mat_idx=1),
-    ]
-    for bar in mullions:
-        apply_architectural_bevel(bar, 0.003, segments=1, keep_x_ends_flush=hw - 0.001)
-        merge_bmesh_with_material(bm, bar, mat_idx=1)
-
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    return bm
-
-
 def get_door_transom_glass_dims(size: Sequence[float]) -> Tuple[float, float, float, float]:
-    """Returns (pane_w, pane_h, pane_d, z_start) for the glazed upper doorway transom."""
     w, h, _d = size
     open_hw = min(DOOR_OPEN_HALF_W, w * 0.34)
     ft = 0.044
     pane_w = max(0.16, (open_hw - ft * 0.85) * 2.0)
-    z0 = DOOR_TRANSOM_Z + 0.022
+    z0 = 1.60
     z1 = min(DOOR_OPEN_H, h - 0.14) - ft * 0.85
-    pane_h = max(0.12, z1 - z0)
+    pane_h = max(0.10, z1 - z0)
     return pane_w, pane_h, GLASS_THICKNESS * 0.90, z0
 
 
 def build_door_wall_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
     """
-    2.00x2.00x0.28m recessed architectural doorway / industrial bay wall:
-      - Slot 0 (`OuterFacade`): slender flush masonry wall around doorway opening,
-        matching plinth/crown, threshold step, and lintel header.
-      - Slot 1 (`FrameMetal`): projecting steel awning canopy with side bracket fins,
-        recessed door jambs & transom bar, and detailed corrugated/paneled steel door
-        leaf with push-bar handle!
-      - Separate named child `GlassPane`: glazed upper transom above door leaf!
+    2.00x2.00x0.28m Industrial Loading Bay & Commercial Entrance Wall (ref_brick_factory_bridge!):
+      - Slot 0 (`OuterFacade`): bold plinth & top cornice belt, doorway-width concrete threshold
+        step (`±(open_hw+0.04)` — ZERO bollard clipping!), and projecting stone lintel header
+        clearly visible behind/above the canopy!
+      - Slot 1 (`FrameMetal`): recessed 8-slat corrugated steel roll-up bay door w/ overhead
+        shutter drum box & guide tracks, BOLDER projecting corrugated steel rain canopy
+        (`0.56m` deep, `±0.80m` wide w/ perimeter C-channel rim & 9 roof ribs) hung on twin bold
+        45° steel tension tie-rods + wall clevises, AND twin stout steel safety bollards cleanly
+        OUTSIDE threshold (`bx=±(open_hw+0.16)`) on visible bolted circular base flanges w/ 4 hex
+        anchor bolts + stepped decorative top collar rings!
     """
     w, h, d = size
     hw, hd = w * 0.5, d * 0.5
-    open_hw = min(DOOR_OPEN_HALF_W, w * 0.34)
-    open_h = min(DOOR_OPEN_H, h - 0.14)
+    open_hw = min(DOOR_OPEN_HALF_W, w * 0.34)  # 0.56m
+    open_h = min(DOOR_OPEN_H, h - 0.14)        # 1.80m
 
-    # 1. Clean 5-quad-strip inverted-U wall frame around doorway opening (zero booleans!)
     xs = [-hw, -open_hw, open_hw, hw]
     zs = [0.0, open_h, h]
     bm = bmesh.new()
@@ -1282,101 +1469,152 @@ def build_door_wall_intact(size: Sequence[float], bevel: float) -> bmesh.types.B
     for iz in range(2):
         for ix in range(3):
             if iz == 0 and ix == 1:
-                continue  # Open doorway bay!
+                continue
             bm.faces.new((front[iz][ix], front[iz][ix + 1], front[iz + 1][ix + 1], front[iz + 1][ix])).material_index = 0
             bm.faces.new((back[iz][ix + 1], back[iz][ix], back[iz + 1][ix], back[iz + 1][ix + 1])).material_index = 0
 
-    # Top edge (iz=2) & bottom left/right bases (iz=0, ix=0 & ix=2)
     for ix in range(3):
         bm.faces.new((front[2][ix], front[2][ix + 1], back[2][ix + 1], back[2][ix])).material_index = 0
     for ix in (0, 2):
         bm.faces.new((back[0][ix], back[0][ix + 1], front[0][ix + 1], front[0][ix])).material_index = 0
-
-    # Left & right outer wall ends
     for iz in range(2):
         bm.faces.new((back[iz][0], front[iz][0], front[iz + 1][0], back[iz + 1][0])).material_index = 0
         bm.faces.new((front[iz][3], back[iz][3], back[iz + 1][3], front[iz + 1][3])).material_index = 0
 
-    # Doorway inner reveals (left jamb, right jamb, head soffit)
     bm.faces.new((front[0][1], back[0][1], back[1][1], front[1][1])).material_index = 0
     bm.faces.new((back[0][2], front[0][2], front[1][2], back[1][2])).material_index = 0
     bm.faces.new((back[1][1], back[1][2], front[1][2], front[1][1])).material_index = 0
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    apply_architectural_bevel(bm, min(bevel, 0.008), segments=1, keep_x_ends_flush=hw)
+    apply_architectural_bevel(bm, min(bevel, 0.007), segments=1, keep_x_ends_flush=hw)
 
-    # Matching plinth on left/right jambs + continuous top crown trim + stone threshold step (Slot 0)
+    # Matching plinth on jambs + bold top cornice belt + projecting stone lintel header + doorway-width threshold (Slot 0)
     for x0, x1 in ((-hw + 0.002, -open_hw - 0.006), (open_hw + 0.006, hw - 0.002)):
-        pl = make_box_bmesh(x0, x1, -(hd + 0.014), hd + 0.014, 0.002, min(0.098, h * 0.055), mat_idx=0)
-        apply_architectural_bevel(pl, 0.004, segments=1)
+        pl = make_box_bmesh(x0, x1, -(hd + 0.032), hd + 0.032, 0.002, 0.215, mat_idx=0)
+        apply_architectural_bevel(pl, 0.009, segments=1)
         merge_bmesh_with_material(bm, pl, mat_idx=0)
 
-    crown = make_box_bmesh(-hw + 0.002, hw - 0.002, -(hd + 0.012), hd + 0.012, h - min(0.082, h * 0.048), h - 0.002, mat_idx=0)
-    apply_architectural_bevel(crown, 0.005, segments=1, keep_x_ends_flush=hw - 0.002)
+    crown = make_box_bmesh(-hw + 0.002, hw - 0.002, -(hd + 0.032), hd + 0.032, h - 0.115, h - 0.002, mat_idx=0)
+    apply_architectural_bevel(crown, 0.008, segments=1, keep_x_ends_flush=hw - 0.002)
     merge_bmesh_with_material(bm, crown, mat_idx=0)
 
-    threshold = make_box_bmesh(-open_hw - 0.04, open_hw + 0.04, -(hd + 0.032), hd + 0.032, 0.0, 0.052, mat_idx=0)
-    apply_architectural_bevel(threshold, 0.006, segments=1)
+    # Projecting sculpted stone lintel header beam clearly visible behind/above canopy!
+    lintel = make_box_bmesh(-(open_hw + 0.14), open_hw + 0.14, -(hd + 0.048), hd + 0.048, open_h - 0.012, open_h + 0.088, mat_idx=0)
+    apply_architectural_bevel(lintel, 0.008, segments=1)
+    merge_bmesh_with_material(bm, lintel, mat_idx=0)
+
+    # Narrow threshold strictly to doorway width (±(open_hw+0.04)) so bollards stand cleanly OUTSIDE with ZERO clipping!
+    threshold = make_box_bmesh(-(open_hw + 0.04), open_hw + 0.04, -(hd + 0.11), hd + 0.03, 0.0, 0.064, mat_idx=0)
+    apply_architectural_bevel(threshold, 0.008, segments=1)
     merge_bmesh_with_material(bm, threshold, mat_idx=0)
 
-    # 2. Dark-anodized FrameMetal doorway casing, transom bar, awning hood & corrugated door leaf (Slot 1)
-    ft = 0.044
-    frame_hy = min(hd * 0.72, 0.100)
-    jamb_hy = frame_hy * 0.92
+    # 2. Recessed 8-Slat Corrugated Steel Roll-Up Bay Door + Overhead Drum Box + Guide Tracks (Slot 1 = FrameMetal)
+    ft = 0.046
+    frame_hy = min(hd * 0.72, 0.098)
+    jamb_hy = frame_hy * 0.90
     embed = 0.010
+    drum_z0 = 1.44
+    drum_z1 = 1.60
 
-    door_metal_parts = [
-        # Head rail
+    metal_parts = [
         make_box_bmesh(-open_hw - embed, open_hw + embed, -frame_hy, frame_hy, open_h - ft, open_h + embed, mat_idx=1),
-        # Left & right vertical door jamb casings
-        make_box_bmesh(-open_hw - embed, -open_hw + ft, -jamb_hy, jamb_hy, 0.045, open_h - ft + 0.006, mat_idx=1),
-        make_box_bmesh(open_hw - ft, open_hw + embed, -jamb_hy, jamb_hy, 0.045, open_h - ft + 0.006, mat_idx=1),
-        # Horizontal transom bar separating door leaf from upper glazed transom
-        make_box_bmesh(-open_hw + ft - 0.008, open_hw - ft + 0.008, -(frame_hy * 0.80), frame_hy * 0.80, DOOR_TRANSOM_Z - 0.022, DOOR_TRANSOM_Z + 0.022, mat_idx=1),
-        # Recessed architectural door leaf core
-        make_box_bmesh(-open_hw + ft - 0.006, open_hw - ft + 0.006, -0.026, 0.026, 0.048, DOOR_TRANSOM_Z - 0.016, mat_idx=1),
+        make_box_bmesh(-open_hw - embed, -open_hw + ft, -jamb_hy, jamb_hy, 0.056, open_h - ft + 0.006, mat_idx=1),
+        make_box_bmesh(open_hw - ft, open_hw + embed, -jamb_hy, jamb_hy, 0.056, open_h - ft + 0.006, mat_idx=1),
+        make_box_bmesh(-open_hw + ft - 0.006, open_hw - ft + 0.006, -0.072, 0.072, drum_z0, drum_z1, mat_idx=1),
+        make_box_bmesh(-open_hw + ft - 0.004, open_hw - ft + 0.004, -0.022, 0.022, 0.060, drum_z0 + 0.008, mat_idx=1),
+        make_box_bmesh(-open_hw + ft + 0.008, open_hw - ft - 0.008, -0.048, 0.048, 0.066, 0.124, mat_idx=1),
     ]
 
-    # 5 horizontal corrugated roll-up / architectural steel door slats on BOTH faces
-    slat_z0 = 0.14
-    slat_z1 = DOOR_TRANSOM_Z - 0.08
-    for i in range(5):
-        t0 = slat_z0 + (slat_z1 - slat_z0) * (i / 5.0) + 0.018
-        t1 = slat_z0 + (slat_z1 - slat_z0) * ((i + 1) / 5.0) - 0.018
-        door_metal_parts.append(
-            make_box_bmesh(-open_hw + ft + 0.025, open_hw - ft - 0.025, -0.036, 0.036, t0, t1, mat_idx=1)
-        )
+    slat_z0 = 0.142
+    slat_z1 = drum_z0 - 0.024
+    for i in range(8):
+        t0 = slat_z0 + (slat_z1 - slat_z0) * (i / 8.0) + 0.014
+        t1 = slat_z0 + (slat_z1 - slat_z0) * ((i + 1) / 8.0) - 0.014
+        metal_parts.append(make_box_bmesh(-open_hw + ft + 0.016, open_hw - ft - 0.016, -0.036, 0.036, t0, t1, mat_idx=1))
 
-    # Sleek steel push-bar handle on front exterior (-Y) face
-    door_metal_parts.append(
-        make_box_bmesh(open_hw - ft - 0.16, open_hw - ft - 0.125, -0.072, -0.030, 0.72, 1.06, mat_idx=1)
-    )
+    for sx in (-1.0, 1.0):
+        hx = sx * 0.24
+        metal_parts.append(make_box_bmesh(hx - 0.048, hx + 0.048, -0.068, -0.030, 0.19, 0.225, mat_idx=1))
 
-    for part in door_metal_parts:
+    for part in metal_parts:
         apply_architectural_bevel(part, 0.003, segments=1)
         merge_bmesh_with_material(bm, part, mat_idx=1)
 
-    # Projecting sloped architectural steel awning canopy over front doorway (-Y = Godot +Z!)
-    awning_poly_yz = [
-        (-hd - 0.24, open_h - 0.02),
-        (-hd + 0.02, open_h - 0.02),
-        (-hd + 0.02, open_h + 0.095),
-        (-hd - 0.24, open_h + 0.035),
-    ]
-    awning = make_extruded_polygon_x(awning_poly_yz, -(open_hw + 0.12), open_hw + 0.12, mat_idx=1)
-    apply_architectural_bevel(awning, 0.005, segments=1)
-    merge_bmesh_with_material(bm, awning, mat_idx=1)
+    # 3. BOLDER Projecting Corrugated Steel Rain Canopy (`0.56m` deep, `±0.80m` wide) + Perimeter C-Channel Rim + Twin 45° Tie-Rods!
+    canopy_hw = open_hw + 0.24  # ±0.80m
+    canopy_y_front = -(hd + 0.56)
+    canopy_y_wall = -(hd - 0.015)
+    canopy_z_wall = 1.66
+    canopy_z_front = 1.52
 
-    # Two slim triangular canopy side support brackets
-    bracket_poly_yz = [
-        (-hd - 0.20, open_h - 0.01),
-        (-hd + 0.01, open_h - 0.01),
-        (-hd + 0.01, open_h - 0.18),
+    canopy_poly = [
+        (canopy_y_front, canopy_z_front),
+        (canopy_y_wall, canopy_z_wall),
+        (canopy_y_wall, canopy_z_wall + 0.056),
+        (canopy_y_front, canopy_z_front + 0.048),
     ]
+    canopy_deck = make_extruded_polygon_x(canopy_poly, -canopy_hw, canopy_hw, mat_idx=1)
+    apply_architectural_bevel(canopy_deck, 0.004, segments=1)
+    merge_bmesh_with_material(bm, canopy_deck, mat_idx=1)
+
+    # Perimeter steel C-channel front fascia beam & side edge lips framing the corrugated canopy!
+    front_fascia = make_box_bmesh(-(canopy_hw + 0.012), canopy_hw + 0.012, canopy_y_front - 0.022, canopy_y_front + 0.016, canopy_z_front - 0.024, canopy_z_front + 0.068, mat_idx=1)
+    apply_architectural_bevel(front_fascia, 0.004, segments=1)
+    merge_bmesh_with_material(bm, front_fascia, mat_idx=1)
     for sx in (-1.0, 1.0):
-        bx = sx * (open_hw + 0.065)
-        br = make_extruded_polygon_x(bracket_poly_yz, bx - 0.014, bx + 0.014, mat_idx=1)
-        merge_bmesh_with_material(bm, br, mat_idx=1)
+        s_rim = make_oriented_box_yz(
+            Vector((sx * (canopy_hw + 0.004), canopy_y_front + 0.006, canopy_z_front + 0.024)),
+            Vector((sx * (canopy_hw + 0.004), canopy_y_wall - 0.006, canopy_z_wall + 0.032)),
+            width_x=0.026, thickness_perp=0.088, mat_idx=1,
+        )
+        apply_architectural_bevel(s_rim, 0.003, segments=1)
+        merge_bmesh_with_material(bm, s_rim, mat_idx=1)
+
+    # 9 Extruded Corrugated Steel Roof Ribs atop canopy!
+    for i in range(9):
+        rx = -canopy_hw + 0.07 + (2.0 * (canopy_hw - 0.07)) * (i / 8.0)
+        rib = make_oriented_box_yz(
+            Vector((rx, canopy_y_front + 0.020, canopy_z_front + 0.054)),
+            Vector((rx, canopy_y_wall - 0.018, canopy_z_wall + 0.060)),
+            width_x=0.028, thickness_perp=0.026, mat_idx=1,
+        )
+        merge_bmesh_with_material(bm, rib, mat_idx=1)
+
+    # Twin bold 45° Diagonal Steel Tension Tie-Rods + Wall Clevis Anchor Plates!
+    for sx in (-1.0, 1.0):
+        tx = sx * (canopy_hw - 0.10)
+        p_canopy = Vector((tx, canopy_y_front + 0.085, canopy_z_front + 0.055))
+        p_wall_anchor = Vector((tx, -hd - 0.020, h - 0.085))
+        clevis = make_box_bmesh(tx - 0.044, tx + 0.044, -(hd + 0.044), -hd + 0.012, h - 0.135, h - 0.035, mat_idx=1)
+        apply_architectural_bevel(clevis, 0.004, segments=1)
+        merge_bmesh_with_material(bm, clevis, mat_idx=1)
+        rod = make_cylinder_segment(p_canopy, p_wall_anchor, radius=0.016, segments=8, mat_idx=1)
+        merge_bmesh_with_material(bm, rod, mat_idx=1)
+        eye = make_box_bmesh(tx - 0.024, tx + 0.024, canopy_y_front + 0.055, canopy_y_front + 0.120, canopy_z_front + 0.042, canopy_z_front + 0.088, mat_idx=1)
+        merge_bmesh_with_material(bm, eye, mat_idx=1)
+
+    # 4. Twin Stout Steel Corner Safety Bumper Bollards cleanly OUTSIDE threshold (ZERO clipping!) w/ bolted base flanges & collar rings!
+    for sx in (-1.0, 1.0):
+        bx = sx * (open_hw + 0.16)  # ±0.72m — 12cm cleanly clear of ±0.60m threshold!
+        by = -(hd + 0.14)           # -0.28m
+        flange = make_cylinder_segment(Vector((bx, by, 0.0)), Vector((bx, by, 0.032)), radius=0.086, segments=14, mat_idx=1)
+        merge_bmesh_with_material(bm, flange, mat_idx=1)
+        # 4 visible hex anchor bolts around base flange
+        for bk in range(4):
+            ang = bk * (math.pi * 0.5) + math.pi * 0.25
+            merge_bmesh_with_material(bm, make_hex_bolt_head(Vector((bx + math.cos(ang) * 0.066, by + math.sin(ang) * 0.066, 0.032)), Vector((0.0, 0.0, 1.0)), 0.011, 0.010, mat_idx=1), mat_idx=1)
+        # Domed steel bollard with stepped top decorative reflective collar rings!
+        bol_bm = make_lathed_bmesh(
+            [
+                (0.052, 0.028), (0.052, 0.52),
+                (0.058, 0.53), (0.058, 0.56), (0.052, 0.57),
+                (0.052, 0.61), (0.058, 0.62), (0.058, 0.65),
+                (0.050, 0.665), (0.042, 0.690), (0.020, 0.708),
+            ],
+            segments=14, cap_bottom=True, cap_top=True, mat_idx=1,
+        )
+        bmesh.ops.translate(bol_bm, verts=bol_bm.verts, vec=Vector((bx, by, 0.0)))
+        merge_bmesh_with_material(bm, bol_bm, mat_idx=1)
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return bm
@@ -1384,35 +1622,42 @@ def build_door_wall_intact(size: Sequence[float], bevel: float) -> bmesh.types.B
 
 def build_pillar_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
     """
-    0.38x2.00x0.38m slender authentic architectural column with crisp chamfered fluting
-    and sleek base/capital bearing collars (NO bloated Minecraft post!).
+    0.42x2.00x0.42m KitBash3D Architectural Column (matching ref_craftsman_house + ref_office_tower!):
+      - Stepped beveled stone/concrete base pedestal plinth (Z = 0.00..0.52m) with overhanging
+        chamfered stone pedestal cap molding!
+      - Gently battered, chamfered & fluted structural shaft (Z = 0.52..1.76m) with recessed
+        vertical architectural channels on all 4 faces!
+      - Stepped decorative capital collar, flared echinus & flush square abacus plate (Z = 1.76..2.00m)!
     """
     w, h, d = size
     hw, hd = w * 0.5, d * 0.5
-    shaft_hw, shaft_hd = hw * 0.80, hd * 0.80
-    mid_hw, mid_hd = hw * 0.90, hd * 0.90
-
-    z_p1 = min(0.085, h * 0.05)
-    z_p2 = min(0.145, h * 0.08)
-    z_neck = min(0.190, h * 0.105)
-    z_cap_flare = h - z_neck
-    z_cap_mid = h - z_p2
-    z_cap_top = h - z_p1
+    ped_hw, ped_hd = hw * 0.90, hd * 0.90
+    shaft_bot_hw, shaft_bot_hd = hw * 0.76, hd * 0.76
+    shaft_top_hw, shaft_top_hd = hw * 0.68, hd * 0.68  # Subtle authentic Craftsman batter taper!
+    neck_hw, neck_hd = hw * 0.84, hd * 0.84
 
     bm = bmesh.new()
-    flute_depth = min(0.016, shaft_hw * 0.11)
-    flute_span = shaft_hw * 0.50
+    flute_depth = min(0.019, shaft_top_hw * 0.13)
+    flute_span = shaft_top_hw * 0.52
 
     spec_rings = [
+        # Stepped stone pedestal base plinth (Z = 0.00..0.52m)
         (0.0, hw, hd, 0.016, 0.0),
-        (z_p1, hw, hd, 0.016, 0.0),
-        (z_p1 + 0.012, mid_hw, mid_hd, 0.020, 0.0),
-        (z_p2, mid_hw, mid_hd, 0.020, 0.0),
-        (z_neck, shaft_hw, shaft_hd, 0.028, flute_depth),
-        (z_cap_flare, shaft_hw, shaft_hd, 0.028, flute_depth),
-        (z_cap_mid, mid_hw, mid_hd, 0.020, 0.0),
-        (z_cap_top - 0.012, mid_hw, mid_hd, 0.020, 0.0),
-        (z_cap_top, hw, hd, 0.016, 0.0),
+        (0.08, hw, hd, 0.016, 0.0),
+        (0.11, ped_hw, ped_hd, 0.018, 0.0),
+        (0.44, ped_hw, ped_hd, 0.018, 0.0),
+        # Overhanging stone pedestal cap molding!
+        (0.46, hw, hd, 0.016, 0.0),
+        (0.52, hw, hd, 0.016, 0.0),
+        (0.54, shaft_bot_hw, shaft_bot_hd, 0.024, 0.0),
+        # Battered fluted structural shaft (Z = 0.56..1.74m)
+        (0.58, shaft_bot_hw, shaft_bot_hd, 0.028, flute_depth),
+        (1.74, shaft_top_hw, shaft_top_hd, 0.028, flute_depth),
+        # Stepped decorative capital collar & flush abacus plate (Z = 1.76..2.00m)
+        (1.78, shaft_top_hw, shaft_top_hd, 0.022, 0.0),
+        (1.82, neck_hw, neck_hd, 0.020, 0.0),
+        (1.88, neck_hw, neck_hd, 0.020, 0.0),
+        (1.91, hw, hd, 0.016, 0.0),
         (h, hw, hd, 0.016, 0.0),
     ]
     rings = [
@@ -1426,46 +1671,46 @@ def build_pillar_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMes
 
 def build_floor_slab_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
     """
-    2.00x0.26x2.00m flush architectural concrete floor/roof deck (no mushroom overhang!):
-      - Slot 0 (`OuterFacade`): flush 2.00m concrete perimeter cornice/coping & underside
-        recessed structural waffle joist coffers.
-      - Slot 1 (`RoofMembrane`): inset commercial weathered dark gravel/EPDM flat-roof deck
-        panel (1.82x1.82m) framed cleanly by a 9cm concrete coping perimeter!
+    2.00x0.26x2.00m flush architectural concrete floor/roof deck:
+      - Slot 0 (`OuterFacade`): flush 2.00m beveled concrete edge cornice + deep 3x3
+        architectural coffered structural concrete waffle joist grid on the underside!
+      - Slot 1 (`RoofMembrane`): edge-to-edge (1.988x1.988m) commercial weathered dark
+        gravel/EPDM flat-roof deck (hairline 6mm seam, zero checkerboard borders!).
     """
-    raw_w, h, raw_d = size
-    # Flush 2.00m alignment even if catalog.json still has nominal 2.02m
-    w = 2.00 if abs(raw_w - 2.02) < 0.03 else raw_w
-    d = 2.00 if abs(raw_d - 2.02) < 0.03 else raw_d
+    w, h, d = size
     hw, hd = w * 0.5, d * 0.5
-    top_plate_z0 = h * 0.36
-    soffit_inset = 0.022
+    top_plate_z0 = h * 0.42  # Upper solid structural deck slab (Z = 0.11..0.26)
+    soffit_inset = 0.020
 
-    # 1. Flush upper architectural concrete slab (Slot 0 = OuterFacade)
     bm = bmesh.new()
     spec_rings = [
-        (top_plate_z0, hw - soffit_inset, hd - soffit_inset, 0.012),
-        (top_plate_z0 + h * 0.16, hw, hd, 0.008),
+        (top_plate_z0, hw - soffit_inset, hd - soffit_inset, 0.010),
+        (top_plate_z0 + h * 0.14, hw, hd, 0.008),
         (h * 0.92, hw, hd, 0.008),
         (h - 0.004, hw - 0.006, hd - 0.006, 0.008),
     ]
     rings = [make_chamfered_square_ring(bm, z, rx, ry, ch) for (z, rx, ry, ch) in spec_rings]
     loft_rings_bmesh(rings, bm, mat_idx=0)
 
-    # 2. Underside structural perimeter & cross-joist coffer ribs (Slot 0 = OuterFacade)
+    # Deep 3x3 architectural waffle coffer ribs (4 X-ribs x 4 Y-ribs forming 9 crisp recessed coffers!)
     rib_top = top_plate_z0 + 0.014
-    rib_w = 0.12
-    for cy in (-(hd - soffit_inset - rib_w * 0.5), 0.0, hd - soffit_inset - rib_w * 0.5):
+    rib_w = 0.095
+    span_x = hw - soffit_inset - rib_w * 0.5
+    span_y = hd - soffit_inset - rib_w * 0.5
+    positions_y = [-span_y, -span_y / 3.0, span_y / 3.0, span_y]
+    positions_x = [-span_x, -span_x / 3.0, span_x / 3.0, span_x]
+
+    for cy in positions_y:
         j = make_box_bmesh(-(hw - soffit_inset), hw - soffit_inset, cy - rib_w * 0.5, cy + rib_w * 0.5, 0.0, rib_top, mat_idx=0)
         apply_architectural_bevel(j, 0.005, segments=1)
         merge_bmesh_with_material(bm, j, mat_idx=0)
 
-    for cx in (-(hw - soffit_inset - rib_w * 0.5), 0.0, hw - soffit_inset - rib_w * 0.5):
+    for cx in positions_x:
         j = make_box_bmesh(cx - rib_w * 0.48, cx + rib_w * 0.48, -(hd - soffit_inset - 0.004), hd - soffit_inset - 0.004, 0.002, rib_top - 0.002, mat_idx=0)
         apply_architectural_bevel(j, 0.005, segments=1)
         merge_bmesh_with_material(bm, j, mat_idx=0)
 
-    # 3. Edge-to-edge weathered commercial dark gravel/EPDM flat-roof deck (Slot 1 = RoofMembrane)
-    # 1.988x1.988m (hairline 6mm seam) so adjacent commercial roof slabs weld seamlessly without checkerboard borders!
+    # Edge-to-edge 1.988x1.988m commercial dark gravel/EPDM flat-roof deck (Slot 1 = RoofMembrane)
     seam_inset = 0.006
     membrane = make_box_bmesh(
         -(hw - seam_inset), hw - seam_inset,
@@ -1482,69 +1727,109 @@ def build_floor_slab_intact(size: Sequence[float], bevel: float) -> bmesh.types.
 
 def build_road_deck_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
     """
-    2.02x0.34x2.04m highway bridge roadway deck:
-      - Slot 0 (`OuterFacade`): structural concrete box deck with chamfered soffit haunch
-        & raised concrete sidewalk curbs along outer edges.
-      - Slot 1 (`AsphaltRoad`): dark weathered asphalt driving surface spanning between curbs.
-      - Slot 2 (`FrameMetal`): sleek tubular galvanized steel highway crash-guardrails
-        with steel stanchion posts along both outer bridge edges!
+    2.00x0.28x2.00m Museum-Grade Highway Bridge Roadway Deck (ref_brick_factory_bridge!):
+      - Slot 0 (`OuterFacade`): concrete deck slab + chamfered raised pedestrian curbs on both edges.
+      - Slot 1 (`AsphaltRoad`): dark weathered highway asphalt driving surface.
+      - Slot 2 (`FrameMetal`): authentic CORRUGATED W-BEAM STEEL HIGHWAY GUARDRAILS mounted on
+        flanged I-beam posts with standoff blockouts, PLUS 3 underside structural steel bridge
+        stringer I-beams & 2 transverse cross-diaphragms!
     """
     w, h, d = size
     hw, hd = w * 0.5, d * 0.5
-    deck_z = h * 0.72         # 0.245m concrete structural deck
-    asphalt_top = h * 0.84    # 0.286m weathered asphalt driving top
-    curb_in_y = hd - 0.21     # 0.21m wide raised concrete curbs on both sides
+    stringer_h = 0.125        # Underside steel bridge I-beam stringers (Z = 0.00..0.125)
+    deck_z0 = stringer_h - 0.008
+    deck_z1 = h * 0.78        # 0.218m concrete deck top
+    asphalt_top = h * 0.88    # 0.246m weathered asphalt driving lane
+    curb_in_y = hd - 0.22     # 0.22m chamfered pedestrian curbs along both edges
 
-    # 1. Structural concrete deck box with chamfered bridge haunch soffit (Slot 0 = OuterFacade)
     bm = bmesh.new()
-    spec_rings = [
-        (0.0, hw - 0.012, hd - 0.065, 0.014),
-        (deck_z * 0.45, hw, hd, 0.010),
-        (deck_z, hw, hd, 0.010),
-    ]
-    rings = [make_chamfered_square_ring(bm, z, rx, ry, ch) for (z, rx, ry, ch) in spec_rings]
-    loft_rings_bmesh(rings, bm, mat_idx=0)
 
-    # Raised concrete sidewalk curbs along outer edges (Slot 0 = OuterFacade)
+    # 1. Underside Structural Steel Bridge Stringer I-Beams + Cross-Diaphragms (Slot 2 = FrameMetal)
+    st_fl_h = 0.022
+    st_fl_hy = 0.062
+    st_web_hy = 0.018
+    for sy_pos in (-0.68, 0.0, 0.68):
+        ib_yz = [
+            (sy_pos - st_fl_hy, 0.0), (sy_pos + st_fl_hy, 0.0), (sy_pos + st_fl_hy, st_fl_h),
+            (sy_pos + st_web_hy, st_fl_h + 0.008), (sy_pos + st_web_hy, stringer_h - st_fl_h - 0.008),
+            (sy_pos + st_fl_hy, stringer_h - st_fl_h), (sy_pos + st_fl_hy, stringer_h),
+            (sy_pos - st_fl_hy, stringer_h), (sy_pos - st_fl_hy, stringer_h - st_fl_h),
+            (sy_pos - st_web_hy, stringer_h - st_fl_h - 0.008), (sy_pos - st_web_hy, st_fl_h + 0.008),
+            (sy_pos - st_fl_hy, st_fl_h),
+        ]
+        st_beam = make_extruded_polygon_x(ib_yz, -hw, hw, mat_idx=2)
+        merge_bmesh_with_material(bm, st_beam, mat_idx=2)
+
+    # Transverse cross-diaphragm bridge beams tying the 3 stringers together
+    for dx in (-0.64, 0.64):
+        diaph = make_box_bmesh(dx - 0.024, dx + 0.024, -0.66, 0.66, 0.024, stringer_h - 0.018, mat_idx=2)
+        merge_bmesh_with_material(bm, diaph, mat_idx=2)
+
+    # 2. Structural Concrete Bridge Deck Slab + Chamfered Raised Pedestrian Curbs (Slot 0 = OuterFacade)
+    deck = make_box_bmesh(-hw, hw, -hd, hd, deck_z0, deck_z1, mat_idx=0)
+    apply_architectural_bevel(deck, 0.007, segments=1, keep_x_ends_flush=hw)
+    merge_bmesh_with_material(bm, deck, mat_idx=0)
+
     for sy in (-1.0, 1.0):
-        y0 = curb_in_y if sy > 0 else -(hd - 0.004)
-        y1 = (hd - 0.004) if sy > 0 else -curb_in_y
-        curb = make_box_bmesh(-hw + 0.002, hw - 0.002, y0, y1, deck_z - 0.010, h, mat_idx=0)
-        apply_architectural_bevel(curb, 0.008, segments=1, keep_x_ends_flush=hw - 0.002)
+        # Chamfered raised pedestrian curb profile extruded flush along X
+        if sy > 0:
+            curb_yz = [(curb_in_y, deck_z1 - 0.01), (hd - 0.002, deck_z1 - 0.01), (hd - 0.002, h), (curb_in_y + 0.025, h)]
+        else:
+            curb_yz = [(-(hd - 0.002), deck_z1 - 0.01), (-curb_in_y, deck_z1 - 0.01), (-(curb_in_y + 0.025), h), (-(hd - 0.002), h)]
+        curb = make_extruded_polygon_x(curb_yz, -hw + 0.002, hw - 0.002, mat_idx=0)
+        apply_architectural_bevel(curb, 0.006, segments=1, keep_x_ends_flush=hw - 0.002)
         merge_bmesh_with_material(bm, curb, mat_idx=0)
 
-    # 2. Weathered dark asphalt highway surface (Slot 1 = AsphaltRoad)
-    asphalt = make_box_bmesh(
-        -hw + 0.001, hw - 0.001,
-        -(curb_in_y + 0.008), curb_in_y + 0.008,
-        deck_z - 0.012, asphalt_top,
-        mat_idx=1,
-    )
+    # 3. Weathered Dark Asphalt Highway Surface (Slot 1 = AsphaltRoad)
+    asphalt = make_box_bmesh(-hw + 0.001, hw - 0.001, -(curb_in_y + 0.008), curb_in_y + 0.008, deck_z1 - 0.010, asphalt_top, mat_idx=1)
     merge_bmesh_with_material(bm, asphalt, mat_idx=1)
 
-    # 3. Galvanized tubular steel highway crash-guardrails & stanchion posts (Slot 2 = FrameMetal)
+    # 4. Authentic CORRUGATED STEEL W-BEAM HIGHWAY CRASH GUARDRAILS on Flanged I-Posts (Slot 2 = FrameMetal)
     post_z0 = h - 0.012
-    post_z1 = h + 0.24   # Sleek low-profile 0.58m highway bridge barrier rail
-    rail_y = hd - 0.068
-    for sy in (-1.0, 1.0):
-        py = sy * rail_y
-        # 3 steel I/box guardrail stanchion posts per 2m span
-        for px in (-hw * 0.74, 0.0, hw * 0.74):
-            post = make_box_bmesh(px - 0.022, px + 0.022, py - 0.024, py + 0.024, post_z0, post_z1, mat_idx=2)
-            apply_architectural_bevel(post, 0.003, segments=1)
-            merge_bmesh_with_material(bm, post, mat_idx=2)
+    post_z1 = h + 0.36  # Realistic 0.64m total barrier height!
+    post_y = hd - 0.070
 
-        # Twin sleek horizontal tubular crash guardrails flush to X = ±hw (connect seamlessly!)
-        inward_y = py - sy * 0.032
-        for rz, rh in ((h + 0.11, 0.044), (h + 0.21, 0.032)):
-            rail = make_box_bmesh(
-                -hw, hw,
-                inward_y - 0.018, inward_y + 0.018,
-                rz - rh * 0.5, rz + rh * 0.5,
-                mat_idx=2,
-            )
-            apply_architectural_bevel(rail, 0.004, segments=1, keep_x_ends_flush=hw)
-            merge_bmesh_with_material(bm, rail, mat_idx=2)
+    for sy in (-1.0, 1.0):
+        py = sy * post_y
+        # 3 Flanged I-beam guardrail stanchion posts + standoff blockouts per 2m span
+        for px in (-0.72, 0.0, 0.72):
+            # Post web & flanges
+            p_web = make_box_bmesh(px - 0.012, px + 0.012, py - 0.032, py + 0.032, post_z0, post_z1, mat_idx=2)
+            merge_bmesh_with_material(bm, p_web, mat_idx=2)
+            for fx in (-0.024, 0.024):
+                p_fl = make_box_bmesh(px + fx - 0.008, px + fx + 0.008, py - 0.038, py + 0.038, post_z0 + 0.002, post_z1 - 0.002, mat_idx=2)
+                merge_bmesh_with_material(bm, p_fl, mat_idx=2)
+            # Base mounting flange plate
+            shoe = make_box_bmesh(px - 0.045, px + 0.045, py - 0.048, py + 0.048, post_z0, post_z0 + 0.022, mat_idx=2)
+            merge_bmesh_with_material(bm, shoe, mat_idx=2)
+            # Standoff blockout bracket facing inward toward roadway
+            by0 = (py - 0.072) if sy > 0 else (py + 0.028)
+            by1 = (py - 0.028) if sy > 0 else (py + 0.072)
+            blk = make_box_bmesh(px - 0.028, px + 0.028, by0, by1, h + 0.14, h + 0.32, mat_idx=2)
+            merge_bmesh_with_material(bm, blk, mat_idx=2)
+
+        # TRUE CORRUGATED W-BEAM CROSS-SECTION (double-peak highway crash rail) extruded flush X in [-hw, +hw]!
+        rail_y_base = py - sy * 0.076  # Inner roadway face of W-beam
+        rz_c = h + 0.23
+        s_in = -sy  # Points inward toward roadway
+        w_thick = 0.016
+        # Trace classic highway W-beam profile (2 protruding ridges + center trough!)
+        w_front = [
+            (rail_y_base, rz_c - 0.105),
+            (rail_y_base + s_in * 0.034, rz_c - 0.075),
+            (rail_y_base + s_in * 0.034, rz_c - 0.035),
+            (rail_y_base + s_in * 0.004, rz_c - 0.012),
+            (rail_y_base + s_in * 0.004, rz_c + 0.012),
+            (rail_y_base + s_in * 0.034, rz_c + 0.035),
+            (rail_y_base + s_in * 0.034, rz_c + 0.075),
+            (rail_y_base, rz_c + 0.105),
+        ]
+        w_back = [(y - s_in * w_thick, z) for (y, z) in reversed(w_front)]
+        w_poly = w_front + w_back
+        if sy > 0:
+            w_poly.reverse()
+        w_rail = make_extruded_polygon_x(w_poly, -hw, hw, mat_idx=2)
+        merge_bmesh_with_material(bm, w_rail, mat_idx=2)
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return bm
@@ -1552,12 +1837,15 @@ def build_road_deck_intact(size: Sequence[float], bevel: float) -> bmesh.types.B
 
 def build_beam_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
     """
-    2.00x0.34x0.32m slender bolted structural steel I-beam girder with flanges, recessed
-    central web, 3 pairs of vertical stiffener ribs, flush end-connection plates, and bolts!
+    2.00x0.38x0.36m Heavy Wide-Flange Structural Steel I-Beam with:
+      - Wide top/bottom flanges + root fillets + recessed central web
+      - 4 pairs of vertical web stiffener plates
+      - Riveted mid-span steel splice plates clamping BOTH web faces with 16 raised hex rivets
+      - Heavy bolted end-connection brackets & flange splice bolts flush at X = ±1.00m!
     """
     w, h, d = size
     hw, hd = w * 0.5, d * 0.5
-    plate_t = 0.022
+    plate_t = 0.026
     flange_h = h * 0.165
     fillet_h = h * 0.055
     web_hd = hd * 0.22
@@ -1572,156 +1860,201 @@ def build_beam_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
     bm = make_extruded_polygon_x(poly_yz, -(hw - plate_t + 0.005), hw - plate_t + 0.005, mat_idx=0)
     apply_architectural_bevel(bm, min(bevel, 0.006), segments=1, angle_threshold_deg=32.0)
 
+    # Bolted end-connection plates + end clip brackets + top flange splice bolts
     for sx in (-1.0, 1.0):
         x0 = -hw if sx < 0 else (hw - plate_t)
         x1 = (-hw + plate_t) if sx < 0 else hw
         end_plate = make_box_bmesh(x0, x1, -hd + 0.002, hd - 0.002, 0.002, h - 0.002, mat_idx=0)
-        apply_architectural_bevel(end_plate, 0.004, segments=1, keep_x_ends_flush=hw)
+        apply_architectural_bevel(end_plate, 0.005, segments=1, keep_x_ends_flush=hw)
         merge_bmesh_with_material(bm, end_plate, mat_idx=0)
 
-        bx = sx * (hw - plate_t - 0.055)
-        for sy in (-1.0, 1.0):
-            bolt_top = make_hex_bolt_head(
-                Vector((bx, sy * (hd * 0.62), h)),
-                Vector((0.0, 0.0, 1.0)),
-                radius=0.017,
-                height=0.012,
-                mat_idx=0,
-            )
-            merge_bmesh_with_material(bm, bolt_top, mat_idx=0)
+        for bx in (sx * (hw - plate_t - 0.048), sx * (hw - plate_t - 0.115)):
+            for sy in (-1.0, 1.0):
+                bolt_top = make_hex_bolt_head(Vector((bx, sy * (hd * 0.62), h)), Vector((0.0, 0.0, 1.0)), 0.017, 0.013, mat_idx=0)
+                merge_bmesh_with_material(bm, bolt_top, mat_idx=0)
 
-    rib_half_t = 0.014
-    for rx in (-hw * 0.50, 0.0, hw * 0.50):
+    # 4 pairs of vertical web stiffener plates along span
+    rib_half_t = 0.015
+    for rx in (-0.72, -0.32, 0.32, 0.72):
         for sy in (-1.0, 1.0):
-            y0 = (web_hd - 0.006) if sy > 0 else -(hd - 0.010)
-            y1 = (hd - 0.010) if sy > 0 else -(web_hd - 0.006)
-            rib = make_box_bmesh(
-                rx - rib_half_t, rx + rib_half_t,
-                y0, y1,
-                flange_h - 0.006, h - flange_h + 0.006,
-                mat_idx=0,
-            )
+            y0 = (web_hd - 0.006) if sy > 0 else -(hd - 0.012)
+            y1 = (hd - 0.012) if sy > 0 else -(web_hd - 0.006)
+            rib = make_box_bmesh(rx - rib_half_t, rx + rib_half_t, y0, y1, flange_h - 0.006, h - flange_h + 0.006, mat_idx=0)
             apply_architectural_bevel(rib, 0.003, segments=1)
             merge_bmesh_with_material(bm, rib, mat_idx=0)
+
+    # Riveted mid-span steel splice plates clamping BOTH sides of the central web + 16 raised hex rivets!
+    sp_hw = 0.22
+    sp_t = 0.022
+    for sy in (-1.0, 1.0):
+        y0 = (web_hd - 0.004) if sy > 0 else -(web_hd + sp_t)
+        y1 = (web_hd + sp_t) if sy > 0 else -(web_hd - 0.004)
+        splice = make_box_bmesh(-sp_hw, sp_hw, y0, y1, flange_h + 0.022, h - flange_h - 0.022, mat_idx=0)
+        apply_architectural_bevel(splice, 0.003, segments=1)
+        merge_bmesh_with_material(bm, splice, mat_idx=0)
+
+        riv_y = sy * (web_hd + sp_t)
+        for rx in (-0.15, -0.05, 0.05, 0.15):
+            for rz in (h * 0.36, h * 0.64):
+                riv = make_hex_bolt_head(Vector((rx, riv_y, rz)), Vector((0.0, sy, 0.0)), 0.014, 0.011, mat_idx=0)
+                merge_bmesh_with_material(bm, riv, mat_idx=0)
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return bm
 
 
+def make_half_round_gutter_x(
+    x0: float, x1: float, center_y: float, center_z: float, r_outer: float, r_inner: float, segs: int = 8, mat_idx: int = 2
+) -> bmesh.types.BMesh:
+    """Closed watertight half-round metal eaves rain gutter trough extruded along X."""
+    outer_pts = []
+    inner_pts = []
+    for i in range(segs + 1):
+        # Arc from -pi (front lip) through -pi/2 (bottom) to 0 (rear lip)
+        ang = -math.pi + (math.pi * i) / segs
+        outer_pts.append((center_y + r_outer * math.cos(ang), center_z + r_outer * math.sin(ang)))
+        inner_pts.append((center_y + r_inner * math.cos(ang), center_z + r_inner * math.sin(ang)))
+    poly_yz = outer_pts + list(reversed(inner_pts))
+    return make_extruded_polygon_x(poly_yz, x0, x1, mat_idx=mat_idx)
+
+
 def build_sloped_roof_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
     """
-    2.00x1.20x2.06m TRUE THIN-PROFILE (~0.17m thick) PITCHED ARCHITECTURAL ROOF SHELL!
-      - Exact flush 2.00m X width (`X in [-1.00, +1.00]`), Godot `Z in [-1.00, +1.06]`
-        (Blender `Y in [-1.06, +1.00]`), `Y_godot in [0.00, 1.20]` (~27-29 deg Craftsman pitch!).
-      - Slot 1 (`RoofShingle`): upper sloped roofing plane, 6 crisp standing-seam ribs,
-        and flush peak ridge cap flashing (renders as dark weathered charcoal-slate shingles!).
-      - Slot 0 (`OuterFacade`): underside timber rafters, eaves soffit, front eaves fascia
-        board, and subtle gable bargeboard edge trim!
+    2.00x1.20x2.06m Craftsman ArchViz Pitched Roof Shell (1:1 match to ref_craftsman_house_arch!):
+      - Slot 1 (`RoofShingle`): thin ~0.10m roof sheathing deck w/ 7 stepped overlapping 3D shingle
+        courses, overhanging dark shingle gable verge drip flashing (ZERO tan wood bleed on top!),
+        and 5 BOLD +5.5cm saddle peak ridge-cap tiles flush edge-to-edge!
+      - Slot 0 (`OuterFacade`): 5 BOLD sculpted Craftsman timber rafter tails (0.066m wide x 0.135m
+        deep) hanging PROUDLY BELOW the open soffit from ridge out to eave (reaching Z=0.0 at seat!)!
+      - Slot 2 (`FrameMetal`): upsized half-round metal eaves rain gutter (r_outer=0.058m) WITH
+        closed end-cap plates and 5 curved steel hanger straps!
     """
-    raw_w, raw_h, raw_d = size
-    # Enforce crisp Wave 7 flush roof bounds even if catalog.json still carries Wave 6 2.04/1.35/2.16
-    w = 2.00 if abs(raw_w - 2.04) < 0.05 else raw_w
-    h = 1.20 if abs(raw_h - 1.35) < 0.20 else raw_h
-    d = 2.06 if abs(raw_d - 2.16) < 0.15 else raw_d
+    w, h, d = size
+    hw = w * 0.5                 # Exact 1.00m flush width
+    eave_y = -(d - 1.00)         # -1.06m Blender (Godot +1.06m overhanging eave)
+    ridge_y = 1.00               # +1.00m Blender (Godot -1.00m flush peak)
+    # Thin ~0.10m roof deck raised cleanly above open soffit so bold 0.135m rafter tails hang PROUDLY below!
+    eave_bot_z = 0.112
+    eave_top_z = 0.212
+    ridge_top_z = h - 0.062      # 1.138m (leaves bold +6.2cm saddle ridge-cap tile profile to 1.20m!)
+    ridge_bot_z = ridge_top_z - 0.108
 
-    hw = w * 0.5                 # 1.00m exact flush width!
-    eave_y = -(d - 1.00)         # -1.06m in Blender (Godot +1.06m overhanging eave)
-    ridge_y = 1.00               # +1.00m in Blender (Godot -1.00m flush gable peak!)
-    eave_top_z = 0.135
-    ridge_top_z = h - 0.052      # 1.148m (leaves crisp headroom for ridge cap flush at 1.20m)
-    shell_vert_t = 0.175         # ~0.155m perpendicular thickness
-    ridge_bot_z = ridge_top_z - shell_vert_t
-    eave_seat_y = eave_y + 0.15
-
-    # 1. Core thin-profile convex sloped roof shell
+    # 1. Thin ~0.10m roof sheathing deck shell (Slot 1 on top & verges, Slot 0 on underside soffit!)
     poly_yz = [
-        (eave_y, 0.0),
-        (eave_seat_y, 0.0),
+        (eave_y, eave_bot_z),
         (ridge_y, ridge_bot_z),
         (ridge_y, ridge_top_z),
         (eave_y, eave_top_z),
     ]
     bm = make_extruded_polygon_x(poly_yz, -hw, hw, mat_idx=0)
-    apply_architectural_bevel(bm, min(bevel, 0.006), segments=1, keep_x_ends_flush=hw)
+    apply_architectural_bevel(bm, min(bevel, 0.005), segments=1, keep_x_ends_flush=hw)
 
-    # Compute exact top slope normal and assign Slot 1 (`RoofShingle`) cleanly across upper plane & top bevels!
     slope_dy = ridge_y - eave_y
     slope_dz = ridge_top_z - eave_top_z
     slope_n = Vector((0.0, -slope_dz, slope_dy)).normalized()
+    # Tag upper slope AND side gable verge strips as dark `RoofShingle` (ZERO tan wood bleed along top-3/4 silhouette!)
     for f in bm.faces:
-        if f.normal.dot(slope_n) > 0.60:
+        if f.normal.dot(slope_n) > 0.45 or abs(f.normal.x) > 0.85:
             f.material_index = 1
 
-    # 2. 6 crisp extruded standing-seam ribs in Slot 1 (`RoofShingle`)
-    rib_half_w = 0.017
-    rib_proud = 0.032
-    rib_embed = 0.016
-    p_eave = Vector((0.0, eave_y + 0.016, eave_top_z + (0.016 / slope_dy) * slope_dz))
-    p_ridge = Vector((0.0, ridge_y - 0.022, ridge_top_z - (0.022 / slope_dy) * slope_dz))
+    # 2. 7 Stepped Overlapping 3D Architectural Shingle Courses across full flush width (Slot 1 = RoofShingle)
+    n_courses = 7
+    course_embed = 0.014
+    course_lip = 0.028
+    for i in range(n_courses):
+        t0 = i / n_courses
+        t1 = (i + 1) / n_courses
+        y0 = eave_y + slope_dy * t0 + 0.003
+        y1 = eave_y + slope_dy * t1 - 0.003
+        z0 = eave_top_z + slope_dz * t0
+        z1 = eave_top_z + slope_dz * t1
+        p_b0 = Vector((0.0, y0, z0)) - slope_n * course_embed
+        p_t0 = Vector((0.0, y0, z0)) + slope_n * course_lip
+        p_t1 = Vector((0.0, y1, z1)) + slope_n * 0.006
+        p_b1 = Vector((0.0, y1, z1)) - slope_n * course_embed
+        course_poly = [(p_b0.y, p_b0.z), (p_b1.y, p_b1.z), (p_t1.y, p_t1.z), (p_t0.y, p_t0.z)]
+        course_bm = make_extruded_polygon_x(course_poly, -hw, hw, mat_idx=1)
+        merge_bmesh_with_material(bm, course_bm, mat_idx=1)
 
-    n_ribs = 6
-    for i in range(n_ribs):
-        tx = -hw + (w * (i + 0.5)) / n_ribs
-        b0 = p_eave - slope_n * rib_embed
-        t0 = p_eave + slope_n * rib_proud
-        b1 = p_ridge - slope_n * rib_embed
-        t1 = p_ridge + slope_n * rib_proud
+    # Dark `RoofShingle` gable verge drip flashing lips flush at X = ±1.00 wrapping 3cm down side edge
+    for sx in (-1.0, 1.0):
+        vx0 = -hw if sx < 0 else (hw - 0.028)
+        vx1 = (-hw + 0.028) if sx < 0 else hw
+        v_poly = [
+            (eave_y - 0.006, eave_top_z - 0.042),
+            (ridge_y, ridge_top_z - 0.042),
+            (ridge_y, ridge_top_z + 0.012),
+            (eave_y - 0.006, eave_top_z + 0.014),
+        ]
+        verge = make_extruded_polygon_x(v_poly, vx0, vx1, mat_idx=1)
+        merge_bmesh_with_material(bm, verge, mat_idx=1)
 
-        rib_bm = bmesh.new()
-        v_e_bl = rib_bm.verts.new((tx - rib_half_w, b0.y, b0.z))
-        v_e_br = rib_bm.verts.new((tx + rib_half_w, b0.y, b0.z))
-        v_e_tr = rib_bm.verts.new((tx + rib_half_w * 0.58, t0.y, t0.z))
-        v_e_tl = rib_bm.verts.new((tx - rib_half_w * 0.58, t0.y, t0.z))
-        v_r_bl = rib_bm.verts.new((tx - rib_half_w, b1.y, b1.z))
-        v_r_br = rib_bm.verts.new((tx + rib_half_w, b1.y, b1.z))
-        v_r_tr = rib_bm.verts.new((tx + rib_half_w * 0.58, t1.y, t1.z))
-        v_r_tl = rib_bm.verts.new((tx - rib_half_w * 0.58, t1.y, t1.z))
+    # 3. 5 BOLD Molded Saddle Peak Ridge-Cap Tiles (+6.2cm proud profile, flush X in [-1, +1]! Slot 1)
+    n_caps = 5
+    cap_step = w / n_caps
+    for i in range(n_caps):
+        cx0 = -hw + i * cap_step + (0.003 if i > 0 else 0.0)
+        cx1 = -hw + (i + 1) * cap_step - (0.003 if i < n_caps - 1 else 0.0)
+        ridge_poly = [
+            (ridge_y - 0.175, ridge_top_z - 0.068),
+            (ridge_y, ridge_top_z - 0.010),
+            (ridge_y, h),
+            (ridge_y - 0.072, h),
+            (ridge_y - 0.175, ridge_top_z + 0.006),
+        ]
+        cap = make_extruded_polygon_x(ridge_poly, cx0, cx1, mat_idx=1)
+        apply_architectural_bevel(cap, 0.006, segments=1, keep_x_ends_flush=hw)
+        merge_bmesh_with_material(bm, cap, mat_idx=1)
 
-        for verts in (
-            (v_e_bl, v_e_br, v_e_tr, v_e_tl), (v_r_bl, v_r_tl, v_r_tr, v_r_br),
-            (v_e_bl, v_e_tl, v_r_tl, v_r_bl), (v_e_br, v_r_br, v_r_tr, v_e_tr),
-            (v_e_tl, v_e_tr, v_r_tr, v_r_tl), (v_e_bl, v_r_bl, v_r_br, v_e_br),
-        ):
-            rib_bm.faces.new(verts).material_index = 1
-        bmesh.ops.recalc_face_normals(rib_bm, faces=rib_bm.faces)
-        merge_bmesh_with_material(bm, rib_bm, mat_idx=1)
-
-    # 3. 5 Exposed underside architectural timber rafter tails in Slot 0 (`OuterFacade`)
-    soffit_p0 = Vector((0.0, eave_seat_y + 0.04, 0.015))
-    soffit_p1 = Vector((0.0, ridge_y - 0.04, ridge_bot_z - 0.015))
-    soffit_dir = (soffit_p1 - soffit_p0).normalized()
+    # 4. 5 BOLD Carved Exposed Underside Craftsman Timber Rafter Tails hanging PROUDLY BELOW open soffit! (Slot 0)
+    soffit_dir = Vector((0.0, slope_dy, slope_dz)).normalized()
     soffit_down = Vector((0.0, soffit_dir.z, -soffit_dir.y)).normalized()
-    rafter_h = 0.078
-    rafter_w = 0.056
+    rafter_h = 0.135
+    rafter_w = 0.066
 
-    for rx in (-0.78, -0.39, 0.0, 0.39, 0.78):
-        rp0 = Vector((rx, eave_y + 0.14, 0.068)) + soffit_down * (rafter_h * 0.25)
-        rp1 = Vector((rx, ridge_y - 0.05, ridge_bot_z + 0.015)) + soffit_down * (rafter_h * 0.25)
-        rafter = make_oriented_box_yz(rp0, rp1, width_x=rafter_w, thickness_perp=rafter_h, mat_idx=0)
-        apply_architectural_bevel(rafter, 0.004, segments=1)
+    for rx in (-0.80, -0.40, 0.0, 0.40, 0.80):
+        # Full-length exposed timber rafter hanging 13.5cm below the thin soffit deck,
+        # sitting cleanly down to Z=0.000 at the wall birdsmouth seat and curving upward into a carved Craftsman tail!
+        r_e_top = Vector((0.0, eave_y + 0.010, eave_bot_z + 0.025))
+        r_r_top = Vector((0.0, ridge_y - 0.012, ridge_bot_z + 0.025))
+        r_r_bot = r_r_top + soffit_down * rafter_h
+        r_seat = Vector((0.0, eave_y + 0.34, 0.000))      # Birdsmouth bearing seat flush at Z=0.000!
+        r_curve = Vector((0.0, eave_y + 0.14, 0.016))     # Sculpted curved Craftsman ogee notch!
+        r_tip = Vector((0.0, eave_y + 0.010, 0.062))      # Carved exposed rafter tail tip!
+        r_poly = [
+            (r_tip.y, r_tip.z),
+            (r_curve.y, r_curve.z),
+            (r_seat.y, r_seat.z),
+            (r_r_bot.y, r_r_bot.z),
+            (r_r_top.y, r_r_top.z),
+            (r_e_top.y, r_e_top.z),
+        ]
+        rafter = make_extruded_polygon_x(r_poly, rx - rafter_w * 0.5, rx + rafter_w * 0.5, mat_idx=0)
+        apply_architectural_bevel(rafter, 0.005, segments=1)
         merge_bmesh_with_material(bm, rafter, mat_idx=0)
 
-    # 4. Flush edge-to-edge peak ridge cap flashing in Slot 1 (`RoofShingle`, flush x in [-1, +1] & ridge_y = +1.00m!)
-    ridge_poly_yz = [
-        (ridge_y - 0.12, ridge_top_z - 0.065),
-        (ridge_y, ridge_top_z - 0.015),
-        (ridge_y, h),
-        (ridge_y - 0.052, h),
-        (ridge_y - 0.12, ridge_top_z - 0.008),
-    ]
-    ridge_cap = make_extruded_polygon_x(ridge_poly_yz, -hw, hw, mat_idx=1)
-    apply_architectural_bevel(ridge_cap, 0.004, segments=1, keep_x_ends_flush=hw)
-    merge_bmesh_with_material(bm, ridge_cap, mat_idx=1)
+    # Recessed eaves sub-fascia header beam tying the rafter tails cleanly underneath the eave deck (Slot 0)
+    sub_fascia = make_box_bmesh(-hw + 0.002, hw - 0.002, eave_y + 0.012, eave_y + 0.056, eave_bot_z - 0.012, eave_top_z - 0.015, mat_idx=0)
+    apply_architectural_bevel(sub_fascia, 0.003, segments=1, keep_x_ends_flush=hw - 0.002)
+    merge_bmesh_with_material(bm, sub_fascia, mat_idx=0)
 
-    # 5. Front eaves fascia trim tucked strictly beneath the dark shingle drip lip (Slot 0 = OuterFacade)
-    fascia = make_box_bmesh(
-        -hw + 0.002, hw - 0.002,
-        eave_y + 0.004, eave_y + 0.042,
-        0.004, eave_top_z - 0.012,
-        mat_idx=0,
-    )
-    apply_architectural_bevel(fascia, 0.004, segments=1, keep_x_ends_flush=hw - 0.002)
-    merge_bmesh_with_material(bm, fascia, mat_idx=0)
+    # 5. Upsized Half-Round Metal Eaves Rain Gutter (r_outer=0.058m) + End-Cap Plates + 5 Steel Hanger Straps (Slot 2 = FrameMetal)
+    gutter_y = eave_y - 0.042
+    gutter_z = eave_top_z - 0.032
+    gutter = make_half_round_gutter_x(-hw, hw, gutter_y, gutter_z, r_outer=0.058, r_inner=0.046, segs=10, mat_idx=2)
+    merge_bmesh_with_material(bm, gutter, mat_idx=2)
+
+    # Closed gutter end-cap plates at both ends (strictly within [-hw, +hw])
+    for sx in (-1.0, 1.0):
+        ex0 = -hw if sx < 0 else (hw - 0.010)
+        ex1 = (-hw + 0.010) if sx < 0 else hw
+        cap_pts = [(gutter_y + 0.056 * math.cos(-math.pi + math.pi * k / 8.0), gutter_z + 0.056 * math.sin(-math.pi + math.pi * k / 8.0)) for k in range(9)]
+        ecap = make_extruded_polygon_x(cap_pts, ex0, ex1, mat_idx=2)
+        merge_bmesh_with_material(bm, ecap, mat_idx=2)
+
+    for bx in (-0.80, -0.40, 0.0, 0.40, 0.80):
+        strap = make_box_bmesh(bx - 0.014, bx + 0.014, gutter_y + 0.030, eave_y + 0.048, gutter_z - 0.062, gutter_z - 0.022, mat_idx=2)
+        merge_bmesh_with_material(bm, strap, mat_idx=2)
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return bm
@@ -1729,29 +2062,27 @@ def build_sloped_roof_intact(size: Sequence[float], bevel: float) -> bmesh.types
 
 def build_stairs_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
     """
-    2.00x2.00x2.00m 8-step OPEN-STRINGER architectural staircase with:
-      - Slot 0 (`OuterFacade`): twin sloped side structural stringer beams (open underneath!),
-        8 individual crisp beveled treads + thin risers, and flush top/bottom landings.
-      - Slot 1 (`FrameMetal`): slim dark-anodized tubular steel handrails & balusters on both sides!
+    2.00x2.00x2.00m Open-Stringer Architectural Staircase with Continuous Parallel Steel Balustrade:
+      - Slot 0 (`OuterFacade`): heavy sloped open-stringer beams + 8 beveled treads w/ bold
+        +2.8cm overhanging nosings + recessed risers.
+      - Slot 1 (`FrameMetal`): continuous parallel tubular steel handrail at +0.84m ABOVE step
+        nosing line (rising cleanly to Z=2.84m at top landing — NEVER collapsing to floor level!),
+        stout top/bottom square newel posts on bolted base plates, sturdy top & mid guardrails,
+        and 6 vertical balusters per side!
     """
     w, h, d = size
     hw, hd = w * 0.5, d * 0.5
     steps = 8
     step_run = d / steps
     step_rise = h / steps
-    stringer_w = 0.088
-    flight_hw = hw - stringer_w + 0.012  # Embed 1.2cm cleanly into side stringers
+    stringer_w = 0.095
+    flight_hw = hw - stringer_w + 0.012
 
     bm = bmesh.new()
 
-    # 1. Twin open-stringer sloped structural beams (Slot 0 = OuterFacade, open soffit underneath!)
     stringer_poly_yz = [
-        (-hd, 0.0),
-        (-hd + 0.34, 0.0),
-        (hd, h - 0.24),
-        (hd, h),
-        (hd - 0.24, h),
-        (-hd, step_rise + 0.08),
+        (-hd, 0.0), (-hd + 0.36, 0.0), (hd, h - 0.24),
+        (hd, h), (hd - 0.26, h), (-hd, step_rise + 0.09),
     ]
     for sx in (-1.0, 1.0):
         x0 = -hw if sx < 0 else (hw - stringer_w)
@@ -1760,21 +2091,19 @@ def build_stairs_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMes
         apply_architectural_bevel(st, 0.006, segments=1, keep_x_ends_flush=hw)
         merge_bmesh_with_material(bm, st, mat_idx=0)
 
-    # 2. 8 Individual thick architectural treads with beveled nosings + recessed structural risers
-    tread_t = 0.068
-    riser_t = 0.042
+    tread_t = 0.072
+    riser_t = 0.044
     for i in range(steps):
         y0 = -hd + i * step_run
-        y1 = y0 + step_run + (0.016 if i < steps - 1 else 0.0)  # Slight overhang nosing
+        y1 = y0 + step_run + (0.018 if i < steps - 1 else 0.0)
         z_top = (i + 1) * step_rise
         z_bot = i * step_rise
 
-        # Horizontal tread slab
-        tread = make_box_bmesh(-flight_hw, flight_hw, y0 - 0.014, min(hd, y1), z_top - tread_t, z_top, mat_idx=0)
-        apply_architectural_bevel(tread, 0.007, segments=1)
+        # Bold +2.8cm overhanging beveled architectural tread nosing!
+        tread = make_box_bmesh(-flight_hw, flight_hw, y0 - 0.028, min(hd, y1), z_top - tread_t, z_top, mat_idx=0)
+        apply_architectural_bevel(tread, 0.008, segments=1)
         merge_bmesh_with_material(bm, tread, mat_idx=0)
 
-        # Vertical riser backing plate (distinct X width by 4mm -> zero coincident edges with tread)
         riser = make_box_bmesh(
             -(flight_hw - 0.004), flight_hw - 0.004,
             y0, y0 + riser_t,
@@ -1783,45 +2112,48 @@ def build_stairs_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMes
         )
         merge_bmesh_with_material(bm, riser, mat_idx=0)
 
-    # 3. Slim dark-anodized tubular steel handrails + vertical balusters on both stringers (Slot 1 = FrameMetal)
-    rail_offset_z = 0.72  # Crisp architectural balustrade height while staying cleanly below top Z=2.0 at landing
+    # Continuous Parallel +0.84m Tubular Steel Handrail Balustrade (Slot 1 = FrameMetal)
+    # Top rail rises parallel to the 45-degree step nosing line all the way to Z = h + 0.84m (2.84m)!
+    rail_h = 0.84
     for sx in (-1.0, 1.0):
         rx = sx * (hw - stringer_w * 0.50)
-        p_bot = Vector((rx, -hd + 0.06, min(h - 0.04, step_rise + rail_offset_z)))
-        p_mid = Vector((rx, hd - 0.56, h - 0.04))
-        p_top = Vector((rx, hd - 0.04, h - 0.04))
+        y_bot = -hd + 0.08
+        y_top = hd - 0.24
+        y_end = hd - 0.04
 
-        # Top handrail sloped + horizontal landing return
-        hr1 = make_cylinder_segment(p_bot, p_mid, radius=0.020, segments=10, mat_idx=1)
-        merge_bmesh_with_material(bm, hr1, mat_idx=1)
-        hr2 = make_cylinder_segment(p_mid, p_top, radius=0.019, segments=10, mat_idx=1)
-        merge_bmesh_with_material(bm, hr2, mat_idx=1)
+        z_str_bot = step_rise + 0.07
+        z_str_top = h
+        p_bot = Vector((rx, y_bot, z_str_bot + rail_h))
+        p_top = Vector((rx, y_top, z_str_top + rail_h))
+        p_end = Vector((rx, y_end, z_str_top + rail_h))
 
-        # Mid horizontal guard bar
-        mr = make_cylinder_segment(
-            p_bot - Vector((0.0, 0.0, 0.30)),
-            p_mid - Vector((0.0, 0.0, 0.30)),
-            radius=0.012,
-            segments=8,
-            mat_idx=1,
-        )
-        merge_bmesh_with_material(bm, mr, mat_idx=1)
+        # Sturdy r=0.028m tubular top handrail + horizontal landing return!
+        merge_bmesh_with_material(bm, make_cylinder_segment(p_bot, p_top, radius=0.028, segments=12, mat_idx=1), mat_idx=1)
+        merge_bmesh_with_material(bm, make_cylinder_segment(p_top, p_end, radius=0.027, segments=12, mat_idx=1), mat_idx=1)
 
-        # 4 slim vertical steel stanchion posts seated into stringer top
-        for k in range(4):
-            t = k / 3.0
-            py = (-hd + 0.09) * (1.0 - t) + (hd - 0.12) * t
-            z_stringer = min(h - 0.05, step_rise + 0.06 + (h - step_rise - 0.06) * t)
-            z_rail_top = min(h - 0.04, step_rise + rail_offset_z + (h - step_rise - rail_offset_z) * min(1.0, t * 1.25))
-            if z_rail_top - z_stringer > 0.08:
-                post = make_cylinder_segment(
-                    Vector((rx, py, z_stringer - 0.02)),
-                    Vector((rx, py, z_rail_top)),
-                    radius=0.014,
-                    segments=8,
-                    mat_idx=1,
-                )
-                merge_bmesh_with_material(bm, post, mat_idx=1)
+        # Twin parallel mid guardrails (at -0.28m and -0.54m below top rail!)
+        for dz in (0.28, 0.54):
+            merge_bmesh_with_material(bm, make_cylinder_segment(p_bot - Vector((0, 0, dz)), p_top - Vector((0, 0, dz)), 0.014, segments=8, mat_idx=1), mat_idx=1)
+            merge_bmesh_with_material(bm, make_cylinder_segment(p_top - Vector((0, 0, dz)), p_end - Vector((0, 0, dz)), 0.014, segments=8, mat_idx=1), mat_idx=1)
+
+        # Stout square bottom & top newel posts on bolted steel base plates!
+        for ny, nz0, nz1 in ((y_bot, z_str_bot - 0.02, p_bot.z + 0.025), (y_top, z_str_top - 0.02, p_top.z + 0.025), (y_end, z_str_top - 0.02, p_end.z + 0.020)):
+            newel = make_box_bmesh(rx - 0.026, rx + 0.026, ny - 0.026, ny + 0.026, nz0, nz1, mat_idx=1)
+            apply_architectural_bevel(newel, 0.004, segments=1)
+            merge_bmesh_with_material(bm, newel, mat_idx=1)
+            plate = make_box_bmesh(rx - 0.044, rx + 0.044, ny - 0.044, ny + 0.044, nz0, nz0 + 0.024, mat_idx=1)
+            merge_bmesh_with_material(bm, plate, mat_idx=1)
+
+        # 5 Intermediate vertical steel balusters + base shoes evenly spaced along flight
+        for k in range(1, 6):
+            t = k / 6.0
+            py = y_bot * (1.0 - t) + y_top * t
+            z_s = z_str_bot * (1.0 - t) + z_str_top * t
+            z_r = p_bot.z * (1.0 - t) + p_top.z * t
+            post = make_cylinder_segment(Vector((rx, py, z_s - 0.02)), Vector((rx, py, z_r)), 0.015, segments=8, mat_idx=1)
+            merge_bmesh_with_material(bm, post, mat_idx=1)
+            shoe = make_box_bmesh(rx - 0.028, rx + 0.028, py - 0.028, py + 0.028, z_s - 0.015, z_s + 0.022, mat_idx=1)
+            merge_bmesh_with_material(bm, shoe, mat_idx=1)
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return bm
@@ -1829,19 +2161,19 @@ def build_stairs_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMes
 
 def build_support_brace_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
     """
-    2.00x2.00x0.28m slender flanged diagonal structural brace with riveted gusset plates!
+    2.00x2.00x0.34m Heavy Flanged Diagonal Structural Brace with Bolted Triangular Steel
+    Gusset Plates, Dense Raised Rivets & 4 Hex Anchor Bolts per Base Shoe!
     """
     w, h, d = size
     hw, hd = w * 0.5, d * 0.5
-    chord_h = h * 0.11       # Sleek 0.22m top chord
-    post_w = w * 0.105       # Sleek 0.21m vertical end posts
-    flange_y = hd * 0.88
-    web_y = hd * 0.32
-    plate_t = 0.022
+    chord_h = h * 0.125
+    post_w = w * 0.120
+    flange_y = hd * 0.86
+    web_y = hd * 0.30
+    plate_t = 0.024
 
     bm = bmesh.new()
 
-    # 1. Slender flanged top chord I-beam
     tf = chord_h * 0.22
     top_poly_yz = [
         (-flange_y, h - chord_h), (flange_y, h - chord_h), (flange_y, h - chord_h + tf),
@@ -1853,7 +2185,6 @@ def build_support_brace_intact(size: Sequence[float], bevel: float) -> bmesh.typ
     apply_architectural_bevel(top_chord, 0.005, segments=1)
     merge_bmesh_with_material(bm, top_chord, mat_idx=0)
 
-    # 2. Slender vertical end-post columns + riveted end plates
     for sx in (-1.0, 1.0):
         px0 = -hw if sx < 0 else (hw - plate_t)
         px1 = (-hw + plate_t) if sx < 0 else hw
@@ -1861,52 +2192,77 @@ def build_support_brace_intact(size: Sequence[float], bevel: float) -> bmesh.typ
         apply_architectural_bevel(end_plate, 0.004, segments=1, keep_x_ends_flush=hw)
         merge_bmesh_with_material(bm, end_plate, mat_idx=0)
 
-        bx0 = (-hw + plate_t - 0.005) if sx < 0 else (hw - post_w - 0.02)
-        bx1 = (-hw + post_w + 0.02) if sx < 0 else (hw - plate_t + 0.005)
-        base_shoe = make_box_bmesh(bx0, bx1, -hd + 0.003, hd - 0.003, 0.0, 0.036, mat_idx=0)
+        bx0 = (-hw + plate_t - 0.005) if sx < 0 else (hw - post_w - 0.048)
+        bx1 = (-hw + post_w + 0.048) if sx < 0 else (hw - plate_t + 0.005)
+        base_shoe = make_box_bmesh(bx0, bx1, -hd + 0.003, hd - 0.003, 0.0, 0.044, mat_idx=0)
         apply_architectural_bevel(base_shoe, 0.004, segments=1)
         merge_bmesh_with_material(bm, base_shoe, mat_idx=0)
 
-        pw_x0 = (-hw + plate_t - 0.005) if sx < 0 else (hw - post_w + 0.028)
-        pw_x1 = (-hw + post_w - 0.028) if sx < 0 else (hw - plate_t + 0.005)
-        merge_bmesh_with_material(bm, make_box_bmesh(pw_x0, pw_x1, -web_y, web_y, 0.030, h - chord_h + 0.012, mat_idx=0), mat_idx=0)
+        # 4 visible hex anchor bolts atop each structural base shoe!
+        for ax in (bx0 + 0.036, bx1 - 0.036):
+            for ay in (-(hd - 0.042), hd - 0.042):
+                merge_bmesh_with_material(bm, make_hex_bolt_head(Vector((ax, ay, 0.044)), Vector((0.0, 0.0, 1.0)), 0.016, 0.013, mat_idx=0), mat_idx=0)
 
-        if_x0 = (-hw + post_w - 0.036) if sx < 0 else (hw - post_w)
-        if_x1 = (-hw + post_w) if sx < 0 else (hw - post_w + 0.036)
-        inner_fl = make_box_bmesh(if_x0, if_x1, -flange_y, flange_y, 0.030, h - chord_h + 0.012, mat_idx=0)
+        pw_x0 = (-hw + plate_t - 0.005) if sx < 0 else (hw - post_w + 0.032)
+        pw_x1 = (-hw + post_w - 0.032) if sx < 0 else (hw - plate_t + 0.005)
+        merge_bmesh_with_material(bm, make_box_bmesh(pw_x0, pw_x1, -web_y, web_y, 0.038, h - chord_h + 0.012, mat_idx=0), mat_idx=0)
+
+        if_x0 = (-hw + post_w - 0.042) if sx < 0 else (hw - post_w)
+        if_x1 = (-hw + post_w) if sx < 0 else (hw - post_w + 0.042)
+        inner_fl = make_box_bmesh(if_x0, if_x1, -flange_y, flange_y, 0.038, h - chord_h + 0.012, mat_idx=0)
         apply_architectural_bevel(inner_fl, 0.004, segments=1)
         merge_bmesh_with_material(bm, inner_fl, mat_idx=0)
 
-    # 3. Slender 45° diagonal flanged I-struts
-    strut_z0 = h * 0.36
-    strut_z1 = h - chord_h + 0.035
-    crown_x = w * 0.05
+    strut_z0 = h * 0.34
+    strut_z1 = h - chord_h + 0.04
+    crown_x = w * 0.055
     for sx in (-1.0, 1.0):
         p_knee = Vector((sx * (hw - post_w + 0.03), 0.0, strut_z0))
         p_crown = Vector((sx * crown_x, 0.0, strut_z1))
         axis = (p_crown - p_knee).normalized()
         perp = Vector((-axis.z, 0.0, axis.x))
 
-        merge_bmesh_with_material(bm, make_oriented_box(p_knee, p_crown, width_y=web_y * 2.0, thickness_perp=0.115, mat_idx=0), mat_idx=0)
+        merge_bmesh_with_material(bm, make_oriented_box(p_knee, p_crown, width_y=web_y * 2.0, thickness_perp=0.130, mat_idx=0), mat_idx=0)
         for side_sign in (-1.0, 1.0):
-            off = perp * (side_sign * 0.068)
-            d_fl = make_oriented_box(p_knee + off, p_crown + off, width_y=flange_y * 1.90, thickness_perp=0.032, mat_idx=0)
+            off = perp * (side_sign * 0.078)
+            d_fl = make_oriented_box(p_knee + off, p_crown + off, width_y=flange_y * 1.90, thickness_perp=0.038, mat_idx=0)
             apply_architectural_bevel(d_fl, 0.003, segments=1)
             merge_bmesh_with_material(bm, d_fl, mat_idx=0)
 
-    # 4. Riveted steel gusset plates at crown & lower knees
     gusset_y = hd
-    gusset_t = 0.018
-    crown_xz = [(-0.28, h - chord_h + 0.04), (0.28, h - chord_h + 0.04), (0.18, h - chord_h - 0.19), (-0.18, h - chord_h - 0.19)]
+    gusset_t = 0.022
+    crown_xz = [(-0.36, h - chord_h + 0.05), (0.36, h - chord_h + 0.05), (0.22, h - chord_h - 0.25), (-0.22, h - chord_h - 0.25)]
     for sy in (-1.0, 1.0):
         y0 = (gusset_y - gusset_t) if sy > 0 else -gusset_y
         y1 = gusset_y if sy > 0 else -(gusset_y - gusset_t)
         gp = make_extruded_polygon_y(crown_xz, y0, y1, mat_idx=0)
-        apply_architectural_bevel(gp, 0.003, segments=1)
+        apply_architectural_bevel(gp, 0.004, segments=1)
         merge_bmesh_with_material(bm, gp, mat_idx=0)
-        for rx in (-0.14, 0.0, 0.14):
-            riv = make_hex_bolt_head(Vector((rx, sy * gusset_y, h - chord_h - 0.08)), Vector((0.0, sy, 0.0)), 0.015, 0.010, mat_idx=0)
-            merge_bmesh_with_material(bm, riv, mat_idx=0)
+        for rx in (-0.22, -0.08, 0.08, 0.22):
+            for rz in (h - chord_h - 0.04, h - chord_h - 0.16):
+                riv = make_hex_bolt_head(Vector((rx, sy * gusset_y, rz)), Vector((0.0, sy, 0.0)), 0.016, 0.012, mat_idx=0)
+                merge_bmesh_with_material(bm, riv, mat_idx=0)
+
+    for sx in (-1.0, 1.0):
+        x_out = sx * (hw - 0.032)
+        x_in = sx * (hw - post_w - 0.24)
+        knee_xz = [
+            (x_out, strut_z0 - 0.22), (x_out, strut_z0 + 0.28),
+            (x_in, strut_z0 + 0.16), (x_in, strut_z0 - 0.08),
+        ]
+        if sx < 0:
+            knee_xz.reverse()
+        for sy in (-1.0, 1.0):
+            y0 = (gusset_y - gusset_t) if sy > 0 else -gusset_y
+            y1 = gusset_y if sy > 0 else -(gusset_y - gusset_t)
+            kg = make_extruded_polygon_y(knee_xz, y0, y1, mat_idx=0)
+            apply_architectural_bevel(kg, 0.004, segments=1)
+            merge_bmesh_with_material(bm, kg, mat_idx=0)
+            for rz in (strut_z0 - 0.10, strut_z0 + 0.02, strut_z0 + 0.14):
+                for rx_off in (0.04, 0.14):
+                    rx = sx * (hw - post_w * 0.45 - rx_off)
+                    riv = make_hex_bolt_head(Vector((rx, sy * gusset_y, rz)), Vector((0.0, sy, 0.0)), 0.015, 0.011, mat_idx=0)
+                    merge_bmesh_with_material(bm, riv, mat_idx=0)
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return bm
@@ -1914,98 +2270,172 @@ def build_support_brace_intact(size: Sequence[float], bevel: float) -> bmesh.typ
 
 def build_truss_span_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
     """
-    2.00x2.00x0.34m authentic slender multi-member Steel Warren Lattice Bridge Truss!
-      - Crisp top & bottom flanged/box steel chords (0.18m deep)
-      - Slender vertical end-posts + center vertical strut
-      - Thin diagonal X-laced Warren lattice web members (airy open silhouette!)
-      - Riveted steel gusset plates at all 6 truss nodes + raised hex rivets!
+    2.00x2.00x0.42m Smithsonian-Grade Riveted Steel Open-Laced Warren Through-Truss (ref_brick_factory_bridge!):
+      - PAIRED PARALLEL OPEN C-CHANNEL TOP & BOTTOM CHORDS (`0.155m` deep, front `-Y` & rear `+Y`
+        channels leaving a crisp open 22cm center throat!) bridged VISIBLY across both open faces
+        by crisp zig-zag diagonal steel lacing straps & horizontal batten tie-plates!
+      - Slim laced/flanged vertical end posts & center strut so triangular truss bays breathe openly!
+      - Crisp flanged Warren diagonal I-struts + X-lacing web diagonals!
+      - 6 SLEEK CHAMFERED TRIANGULAR/TRAPEZOIDAL POLYGONAL GUSSET PLATES hugging the diagonal nodes
+        studded with dense raised hex rivets (ZERO clunky rectangular box slabs!)!
     """
     w, h, d = size
     hw, hd = w * 0.5, d * 0.5
-    chord_h = 0.175
-    flange_y = hd * 0.86   # 0.146m
-    web_y = hd * 0.34      # 0.058m
-    plate_t = 0.022
+    chord_h = 0.155
+    outer_y = hd * 0.90     # 0.189m
+    inner_y = hd * 0.56     # 0.118m -> wide open 23.6cm center throat between paired C-channels!
+    ch_fl = 0.026
 
     bm = bmesh.new()
 
-    # 1. Bottom & Top Steel Flanged Box Chords (Z = 0..chord_h and Z = h-chord_h..h)
-    def add_chord(z0: float, z1: float) -> None:
-        tf = (z1 - z0) * 0.24
-        poly_yz = [
-            (-flange_y, z0), (flange_y, z0), (flange_y, z0 + tf),
-            (web_y, z0 + tf + 0.012), (web_y, z1 - tf - 0.012), (flange_y, z1 - tf),
-            (flange_y, z1), (-flange_y, z1), (-flange_y, z1 - tf),
-            (-web_y, z1 - tf - 0.012), (-web_y, z0 + tf + 0.012), (-flange_y, z0 + tf),
-        ]
-        ch = make_extruded_polygon_x(poly_yz, -hw, hw, mat_idx=0)
-        apply_architectural_bevel(ch, 0.005, segments=1, keep_x_ends_flush=hw)
-        merge_bmesh_with_material(bm, ch, mat_idx=0)
+    # 1. PAIRED PARALLEL OPEN C-CHANNEL TOP & BOTTOM CHORDS + VISIBLE ZIG-ZAG LACING STRAPS!
+    def add_open_laced_chord(z0: float, z1: float) -> None:
+        # Front (-Y) and Rear (+Y) steel C-channels facing inward
+        for sy in (-1.0, 1.0):
+            if sy > 0:
+                c_yz = [
+                    (inner_y, z0), (outer_y, z0), (outer_y, z1), (inner_y, z1),
+                    (inner_y, z1 - ch_fl), (outer_y - ch_fl, z1 - ch_fl),
+                    (outer_y - ch_fl, z0 + ch_fl), (inner_y, z0 + ch_fl),
+                ]
+            else:
+                c_yz = [
+                    (-outer_y, z0), (-inner_y, z0), (-inner_y, z0 + ch_fl), (-outer_y + ch_fl, z0 + ch_fl),
+                    (-outer_y + ch_fl, z1 - ch_fl), (-inner_y, z1 - ch_fl), (-inner_y, z1), (-outer_y, z1),
+                ]
+            ch = make_extruded_polygon_x(c_yz, -hw, hw, mat_idx=0)
+            apply_architectural_bevel(ch, 0.004, segments=1, keep_x_ends_flush=hw)
+            merge_bmesh_with_material(bm, ch, mat_idx=0)
 
-    add_chord(0.0, chord_h)
-    add_chord(h - chord_h, h)
+        # VISIBLE ZIG-ZAG DIAGONAL LACING STRAPS bridging the open top & bottom chord faces!
+        n_zig = 7
+        span_x0, span_x1 = -hw + 0.14, hw - 0.14
+        step_x = (span_x1 - span_x0) / n_zig
+        for face_z in (z1 - 0.012, z0 + 0.012):
+            for zi in range(n_zig):
+                xa = span_x0 + zi * step_x
+                xb = span_x0 + (zi + 1) * step_x
+                ya = -(outer_y - 0.022) if (zi % 2 == 0) else (outer_y - 0.022)
+                yb = (outer_y - 0.022) if (zi % 2 == 0) else -(outer_y - 0.022)
+                # Flat steel lacing bar oriented in XY plane!
+                p_a = Vector((xa, ya, face_z))
+                p_b = Vector((xb, yb, face_z))
+                bar_dir = (p_b - p_a).normalized()
+                bar_perp = Vector((-bar_dir.y, bar_dir.x, 0.0)) * 0.018
+                lbm = bmesh.new()
+                v0 = lbm.verts.new(p_a - bar_perp - Vector((0, 0, 0.009)))
+                v1 = lbm.verts.new(p_a + bar_perp - Vector((0, 0, 0.009)))
+                v2 = lbm.verts.new(p_b + bar_perp - Vector((0, 0, 0.009)))
+                v3 = lbm.verts.new(p_b - bar_perp - Vector((0, 0, 0.009)))
+                u0 = lbm.verts.new(p_a - bar_perp + Vector((0, 0, 0.009)))
+                u1 = lbm.verts.new(p_a + bar_perp + Vector((0, 0, 0.009)))
+                u2 = lbm.verts.new(p_b + bar_perp + Vector((0, 0, 0.009)))
+                u3 = lbm.verts.new(p_b - bar_perp + Vector((0, 0, 0.009)))
+                for verts in ((v0, v3, v2, v1), (u0, u1, u2, u3), (v0, v1, u1, u0), (v1, v2, u2, u1), (v2, v3, u3, u2), (v3, v0, u0, u3)):
+                    lbm.faces.new(verts).material_index = 0
+                bmesh.ops.recalc_face_normals(lbm, faces=lbm.faces)
+                merge_bmesh_with_material(bm, lbm, mat_idx=0)
 
-    # 2. Slender Vertical End Posts (flush at X = ±hw) & Center Vertical Web Post
+        # End horizontal batten tie-plates connecting the two C-channels at X = ±0.92 and X = 0.0
+        for bx in (-hw + 0.075, 0.0, hw - 0.075):
+            for face_z in (z1 - 0.018, z0 + 0.018):
+                bat = make_box_bmesh(bx - 0.065, bx + 0.065, -(outer_y - 0.004), outer_y - 0.004, face_z - 0.012, face_z + 0.012, mat_idx=0)
+                merge_bmesh_with_material(bm, bat, mat_idx=0)
+
+    add_open_laced_chord(0.0, chord_h)
+    add_open_laced_chord(h - chord_h, h)
+
+    # 2. Slim Paired Open-Laced Vertical End Posts & Center Vertical Strut!
     for sx in (-1.0, 1.0):
-        px0 = -hw if sx < 0 else (hw - 0.115)
-        px1 = (-hw + 0.115) if sx < 0 else hw
-        # Recessed post core
-        post = make_box_bmesh(px0, px1, -(flange_y * 0.82), flange_y * 0.82, chord_h - 0.010, h - chord_h + 0.010, mat_idx=0)
-        apply_architectural_bevel(post, 0.004, segments=1, keep_x_ends_flush=hw)
-        merge_bmesh_with_material(bm, post, mat_idx=0)
+        px0 = -hw if sx < 0 else (hw - 0.092)
+        px1 = (-hw + 0.092) if sx < 0 else hw
+        for sy in (-1.0, 1.0):
+            py0 = inner_y if sy > 0 else -(outer_y - 0.008)
+            py1 = (outer_y - 0.008) if sy > 0 else -inner_y
+            post_leg = make_box_bmesh(px0, px1, py0, py1, chord_h - 0.010, h - chord_h + 0.010, mat_idx=0)
+            apply_architectural_bevel(post_leg, 0.004, segments=1, keep_x_ends_flush=hw)
+            merge_bmesh_with_material(bm, post_leg, mat_idx=0)
+        # Cross-tie lattice batten straps linking front & rear end-post legs!
+        for lz in (0.46, 0.82, 1.18, 1.54):
+            tie = make_box_bmesh(px0 + 0.012, px1 - 0.012, -inner_y - 0.010, inner_y + 0.010, lz - 0.022, lz + 0.022, mat_idx=0)
+            merge_bmesh_with_material(bm, tie, mat_idx=0)
 
-    # Slim center vertical strut (X in [-0.048, +0.048])
-    mid_post = make_box_bmesh(-0.048, 0.048, -(flange_y * 0.72), flange_y * 0.72, chord_h - 0.010, h - chord_h + 0.010, mat_idx=0)
+    # Slim central flanged vertical web post
+    mid_post = make_box_bmesh(-0.044, 0.044, -(outer_y * 0.72), outer_y * 0.72, chord_h - 0.010, h - chord_h + 0.010, mat_idx=0)
     apply_architectural_bevel(mid_post, 0.004, segments=1)
     merge_bmesh_with_material(bm, mid_post, mat_idx=0)
 
-    # 3. Thin Diagonal X-Laced Warren Web Members (distinct Y widths so X crossings have ZERO coincident edges!)
-    z_lo = chord_h * 0.72
-    z_hi = h - chord_h * 0.72
-    x_l = -(hw - 0.06)
-    x_r = hw - 0.06
+    # 3. Crisp Flanged Warren Diagonal I-Struts + Slim Counter-Diagonal X-Lacing!
+    z_lo = chord_h * 0.68
+    z_hi = h - chord_h * 0.68
+    x_l = -(hw - 0.055)
+    x_r = hw - 0.055
 
-    # Primary Warren inverted-V diagonals (left-bot -> top-mid -> right-bot)
-    primary_diags = [
+    for p0, p1 in (
         (Vector((x_l, 0.0, z_lo)), Vector((0.0, 0.0, z_hi))),
         (Vector((0.0, 0.0, z_hi)), Vector((x_r, 0.0, z_lo))),
-    ]
-    for p0, p1 in primary_diags:
-        bar = make_oriented_box(p0, p1, width_y=flange_y * 1.38, thickness_perp=0.088, mat_idx=0)
-        apply_architectural_bevel(bar, 0.004, segments=1)
-        merge_bmesh_with_material(bm, bar, mat_idx=0)
+    ):
+        axis = (p1 - p0).normalized()
+        perp = Vector((-axis.z, 0.0, axis.x))
+        merge_bmesh_with_material(bm, make_oriented_box(p0, p1, width_y=0.052, thickness_perp=0.092, mat_idx=0), mat_idx=0)
+        for ss in (-1.0, 1.0):
+            fl = make_oriented_box(p0 + perp * (ss * 0.046), p1 + perp * (ss * 0.046), width_y=outer_y * 1.48, thickness_perp=0.026, mat_idx=0)
+            apply_architectural_bevel(fl, 0.003, segments=1)
+            merge_bmesh_with_material(bm, fl, mat_idx=0)
 
-    # Secondary counter-diagonal X-lacing (left-top -> bot-mid -> right-top, thinner Y depth!)
-    counter_diags = [
+    for p0, p1 in (
         (Vector((x_l, 0.0, z_hi)), Vector((0.0, 0.0, z_lo))),
         (Vector((0.0, 0.0, z_lo)), Vector((x_r, 0.0, z_hi))),
-    ]
-    for p0, p1 in counter_diags:
-        bar = make_oriented_box(p0, p1, width_y=flange_y * 0.92, thickness_perp=0.064, mat_idx=0)
+    ):
+        bar = make_oriented_box(p0, p1, width_y=outer_y * 0.76, thickness_perp=0.054, mat_idx=0)
         apply_architectural_bevel(bar, 0.003, segments=1)
         merge_bmesh_with_material(bm, bar, mat_idx=0)
 
-    # 4. Riveted Steel Gusset Plates at all 6 truss nodes (front & back, proud at Y = ±hd)
-    gusset_t = 0.018
-    node_gussets = [
-        (-hw + 0.012, -hw + 0.25, 0.02, chord_h + 0.16),          # Bottom-left
-        (hw - 0.25, hw - 0.012, 0.02, chord_h + 0.16),            # Bottom-right
-        (-hw + 0.012, -hw + 0.25, h - chord_h - 0.16, h - 0.02),  # Top-left
-        (hw - 0.25, hw - 0.012, h - chord_h - 0.16, h - 0.02),    # Top-right
-        (-0.22, 0.22, 0.02, chord_h + 0.18),                      # Bottom-center
-        (-0.22, 0.22, h - chord_h - 0.18, h - 0.02),              # Top-center
+    # 4. 6 SLEEK CHAMFERED TRIANGULAR / TRAPEZOIDAL POLYGONAL GUSSET PLATES + Dense Rivets! (NO clunky box slabs!)
+    gusset_t = 0.020
+    # Corner gussets (clipped triangular/trapezoidal plates hugging diagonal angles!)
+    corner_polys: List[Tuple[List[Tuple[float, float]], List[Tuple[float, float]]]] = [
+        # Bottom-left trapezoidal corner gusset + rivet coords
+        (
+            [(-hw + 0.010, 0.018), (-hw + 0.34, 0.018), (-hw + 0.34, chord_h + 0.02), (-hw + 0.16, chord_h + 0.24), (-hw + 0.010, chord_h + 0.24)],
+            [(-hw + 0.06, 0.08), (-hw + 0.18, 0.08), (-hw + 0.28, 0.08), (-hw + 0.07, chord_h + 0.14), (-hw + 0.15, chord_h + 0.12)],
+        ),
+        # Bottom-right
+        (
+            [(hw - 0.34, 0.018), (hw - 0.010, 0.018), (hw - 0.010, chord_h + 0.24), (hw - 0.16, chord_h + 0.24), (hw - 0.34, chord_h + 0.02)],
+            [(hw - 0.06, 0.08), (hw - 0.18, 0.08), (hw - 0.28, 0.08), (hw - 0.07, chord_h + 0.14), (hw - 0.15, chord_h + 0.12)],
+        ),
+        # Top-left
+        (
+            [(-hw + 0.010, h - chord_h - 0.24), (-hw + 0.16, h - chord_h - 0.24), (-hw + 0.34, h - chord_h - 0.02), (-hw + 0.34, h - 0.018), (-hw + 0.010, h - 0.018)],
+            [(-hw + 0.06, h - 0.08), (-hw + 0.18, h - 0.08), (-hw + 0.28, h - 0.08), (-hw + 0.07, h - chord_h - 0.14), (-hw + 0.15, h - chord_h - 0.12)],
+        ),
+        # Top-right
+        (
+            [(hw - 0.34, h - chord_h - 0.02), (hw - 0.16, h - chord_h - 0.24), (hw - 0.010, h - chord_h - 0.24), (hw - 0.010, h - 0.018), (hw - 0.34, h - 0.018)],
+            [(hw - 0.06, h - 0.08), (hw - 0.18, h - 0.08), (hw - 0.28, h - 0.08), (hw - 0.07, h - chord_h - 0.14), (hw - 0.15, h - chord_h - 0.12)],
+        ),
+        # Bottom-center clipped pentagon gusset hugging both rising diagonals!
+        (
+            [(-0.30, 0.018), (0.30, 0.018), (0.30, chord_h + 0.02), (0.14, chord_h + 0.22), (-0.14, chord_h + 0.22), (-0.30, chord_h + 0.02)],
+            [(-0.20, 0.08), (-0.07, 0.08), (0.07, 0.08), (0.20, 0.08), (-0.10, chord_h + 0.12), (0.10, chord_h + 0.12)],
+        ),
+        # Top-center clipped pentagon gusset hugging both descending diagonals!
+        (
+            [(-0.30, h - chord_h - 0.02), (-0.14, h - chord_h - 0.22), (0.14, h - chord_h - 0.22), (0.30, h - chord_h - 0.02), (0.30, h - 0.018), (-0.30, h - 0.018)],
+            [(-0.20, h - 0.08), (-0.07, h - 0.08), (0.07, h - 0.08), (0.20, h - 0.08), (-0.10, h - chord_h - 0.12), (0.10, h - chord_h - 0.12)],
+        ),
     ]
-    for gx0, gx1, gz0, gz1 in node_gussets:
-        cx = (gx0 + gx1) * 0.5
-        cz = (gz0 + gz1) * 0.5
+
+    for poly_xz, riv_coords in corner_polys:
         for sy in (-1.0, 1.0):
             y0 = (hd - gusset_t) if sy > 0 else -hd
             y1 = hd if sy > 0 else -(hd - gusset_t)
-            gp = make_box_bmesh(gx0, gx1, y0, y1, gz0, gz1, mat_idx=0)
-            apply_architectural_bevel(gp, 0.003, segments=1)
+            gp = make_extruded_polygon_y(poly_xz, y0, y1, mat_idx=0)
+            apply_architectural_bevel(gp, 0.004, segments=1)
             merge_bmesh_with_material(bm, gp, mat_idx=0)
-            for dx in (-0.055, 0.055):
-                riv = make_hex_bolt_head(Vector((cx + dx, sy * hd, cz)), Vector((0.0, sy, 0.0)), 0.014, 0.010, mat_idx=0)
+            for rx, rz in riv_coords:
+                riv = make_hex_bolt_head(Vector((rx, sy * hd, rz)), Vector((0.0, sy, 0.0)), 0.013, 0.010, mat_idx=0)
                 merge_bmesh_with_material(bm, riv, mat_idx=0)
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
@@ -2014,123 +2444,193 @@ def build_truss_span_intact(size: Sequence[float], bevel: float) -> bmesh.types.
 
 def build_rooftop_hvac_intact(size: Sequence[float], bevel: float) -> bmesh.types.BMesh:
     """
-    1.85x1.35x1.85m detailed rooftop industrial mechanical assembly:
-      - Slot 0 (`OuterFacade`): steel skid rails, twin louvered sheet-metal HVAC chiller
-        cabinets, galvanized air duct trunk + 90-degree roof plenum elbow.
-      - Slot 1 (`FrameMetal`): twin circular recessed exhaust fan shrouds with central hubs
-        & 4 pitched fan blades, cylindrical exhaust vent stack with rain hood, and slim
-        communications antenna mast with dipole crossbars!
+    2.00x1.35x2.00m KitBash3D Rooftop Cooling Tower & Mechanical Assembly (1:1 ref_office_tower_arch!):
+      - Slot 0 (`OuterFacade`): twin galvanized cooling chiller cabinets w/ recessed vertical ribbed
+        sheet-metal side panels + SWEPT 45°/90° MITERED ELBOWED GALVANIZED DUCTWORK w/ slim
+        standing-seam flanges & tapered transitions into both chillers!
+      - Slot 1 (`FrameMetal`): heavy steel service platform w/ 0.10m perimeter toe-kick curb,
+        DARK STRUCTURAL ANGLE-IRON CORNER & EDGE FRAMES on ALL 4 corners + rims of BOTH chillers,
+        8-fin front louver banks + BOTH outer flank louver banks, twin recessed top circular
+        exhaust fan shrouds w/ 4 angled blades & wire safety grilles, ACCESS LADDER ANCHORED
+        BY 3 PAIRS OF HORIZONTAL STANDOFF WALL-BRACKETS + +0.25m top grab rails, and thicker
+        r=0.022m perimeter tubular safety guardrails on bolted stanchion base plates!
     """
     w, h, d = size
-    sx = w / 1.85
-    sy = d / 1.85
+    sx = w / 2.00
+    sy = d / 2.00
     sz = h / 1.35
 
     bm = bmesh.new()
 
-    # 1. Steel curb skid rails supporting HVAC units off the concrete roof deck (Slot 0)
-    for ry in (-0.58 * sy, 0.28 * sy):
-        skid = make_box_bmesh(-0.88 * sx, 0.88 * sx, ry - 0.055 * sy, ry + 0.055 * sy, 0.0, 0.095 * sz, mat_idx=0)
-        apply_architectural_bevel(skid, 0.005, segments=1)
-        merge_bmesh_with_material(bm, skid, mat_idx=0)
+    # 1. Heavy Steel Skid Base Platform + Perimeter 10cm Steel Toe-Kick Curb Rail (Slot 1 = FrameMetal)
+    skid_base = make_box_bmesh(-0.98 * sx, 0.98 * sx, -0.82 * sy, 0.98 * sy, 0.0, 0.075 * sz, mat_idx=1)
+    apply_architectural_bevel(skid_base, 0.008, segments=1)
+    merge_bmesh_with_material(bm, skid_base, mat_idx=1)
+    for ry in (-0.64 * sy, 0.36 * sy):
+        skid = make_box_bmesh(-0.90 * sx, 0.90 * sx, ry - 0.055 * sy, ry + 0.055 * sy, 0.068 * sz, 0.115 * sz, mat_idx=1)
+        apply_architectural_bevel(skid, 0.004, segments=1)
+        merge_bmesh_with_material(bm, skid, mat_idx=1)
+    # 0.10m-tall industrial safety toe-kick curb along rear (+Y) & right (+X) guardrail edges!
+    tk_rear = make_box_bmesh(-0.96 * sx, 0.96 * sx, 0.92 * sy, 0.965 * sy, 0.070 * sz, 0.180 * sz, mat_idx=1)
+    tk_right = make_box_bmesh(0.92 * sx, 0.965 * sx, -0.80 * sy, 0.93 * sy, 0.070 * sz, 0.180 * sz, mat_idx=1)
+    merge_bmesh_with_material(bm, tk_rear, mat_idx=1)
+    merge_bmesh_with_material(bm, tk_right, mat_idx=1)
 
-    # 2. Main Sheet-Metal HVAC Chiller Cabinet (left) + recessed intake louvers (Slot 0)
-    c1_x0, c1_x1 = -0.84 * sx, 0.14 * sx
-    c1_y0, c1_y1 = -0.72 * sy, 0.42 * sy
-    c1_z0, c1_z1 = 0.090 * sz, 0.86 * sz
-    cab1 = make_box_bmesh(c1_x0, c1_x1, c1_y0, c1_y1, c1_z0, c1_z1, mat_idx=0)
-    apply_architectural_bevel(cab1, 0.012, segments=1)
-    merge_bmesh_with_material(bm, cab1, mat_idx=0)
+    # 2. Twin Industrial Louvered Cooling Chiller Cabinets Framed by Dark Structural Angle-Iron!
+    chillers = [
+        (-0.84 * sx, -0.06 * sx, -0.72 * sy, 0.40 * sy, 0.105 * sz, 0.94 * sz),
+        (0.08 * sx, 0.84 * sx, -0.72 * sy, 0.40 * sy, 0.105 * sz, 0.94 * sz),
+    ]
+    for c_idx, (cx0, cx1, cy0, cy1, cz0, cz1) in enumerate(chillers):
+        cab = make_box_bmesh(cx0, cx1, cy0, cy1, cz0, cz1, mat_idx=0)
+        apply_architectural_bevel(cab, 0.010, segments=1)
+        merge_bmesh_with_material(bm, cab, mat_idx=0)
 
-    # Top sheet-metal overhang weather cap lid on main chiller
-    lid1 = make_box_bmesh(c1_x0 - 0.025, c1_x1 + 0.025, c1_y0 - 0.025, c1_y1 + 0.025, c1_z1 - 0.015, c1_z1 + 0.032, mat_idx=0)
-    apply_architectural_bevel(lid1, 0.006, segments=1)
-    merge_bmesh_with_material(bm, lid1, mat_idx=0)
+        # Dark `FrameMetal` structural angle-iron corner posts & top/bottom perimeter frames on BOTH chillers!
+        f_w = 0.036
+        for corner_x in (cx0, cx1):
+            for corner_y in (cy0, cy1):
+                cpost = make_box_bmesh(corner_x - f_w * 0.55, corner_x + f_w * 0.55, corner_y - f_w * 0.55, corner_y + f_w * 0.55, cz0 - 0.005, cz1 + 0.032, mat_idx=1)
+                apply_architectural_bevel(cpost, 0.003, segments=1)
+                merge_bmesh_with_material(bm, cpost, mat_idx=1)
+        # Top & bottom horizontal perimeter angle-iron frames
+        for rim_z0, rim_z1 in ((cz0 - 0.004, cz0 + 0.038), (cz1 - 0.022, cz1 + 0.034)):
+            rim_f = make_box_bmesh(cx0 - 0.018, cx1 + 0.018, cy0 - 0.022, cy0 + 0.014, rim_z0, rim_z1, mat_idx=1)
+            rim_b = make_box_bmesh(cx0 - 0.018, cx1 + 0.018, cy1 - 0.014, cy1 + 0.022, rim_z0, rim_z1, mat_idx=1)
+            rim_l = make_box_bmesh(cx0 - 0.022, cx0 + 0.014, cy0 + 0.010, cy1 - 0.010, rim_z0 + 0.002, rim_z1 - 0.002, mat_idx=1)
+            rim_r = make_box_bmesh(cx1 - 0.014, cx1 + 0.022, cy0 + 0.010, cy1 - 0.010, rim_z0 + 0.002, rim_z1 - 0.002, mat_idx=1)
+            for rp in (rim_f, rim_b, rim_l, rim_r):
+                merge_bmesh_with_material(bm, rp, mat_idx=1)
 
-    # 4 crisp horizontal louver fin slats protruding slightly from front (-Y) face of main chiller
-    for i in range(4):
-        lz = (0.24 + i * 0.135) * sz
-        louver = make_box_bmesh(c1_x0 + 0.10, c1_x1 - 0.10, c1_y0 - 0.032, c1_y0 + 0.012, lz, lz + 0.042 * sz, mat_idx=1)
-        apply_architectural_bevel(louver, 0.003, segments=1)
-        merge_bmesh_with_material(bm, louver, mat_idx=1)
+        # Recessed vertical sheet-metal stiffening ribs on BOTH chillers' rear & side flanks (Slot 0)
+        for ri in range(4):
+            ry_r = cy0 + 0.14 + (cy1 - cy0 - 0.28) * (ri / 3.0)
+            sx_flank = cx0 if c_idx == 0 else cx1
+            rib_side = make_box_bmesh(sx_flank - 0.014, sx_flank + 0.014, ry_r - 0.014, ry_r + 0.014, cz0 + 0.05, cz1 - 0.04, mat_idx=0)
+            merge_bmesh_with_material(bm, rib_side, mat_idx=0)
 
-    # 3. Secondary Air-Handler Cabinet (right) (Slot 0)
-    c2_x0, c2_x1 = 0.28 * sx, 0.86 * sx
-    c2_y0, c2_y1 = -0.62 * sy, 0.26 * sy
-    c2_z0, c2_z1 = 0.090 * sz, 0.68 * sz
-    cab2 = make_box_bmesh(c2_x0, c2_x1, c2_y0, c2_y1, c2_z0, c2_z1, mat_idx=0)
-    apply_architectural_bevel(cab2, 0.010, segments=1)
-    merge_bmesh_with_material(bm, cab2, mat_idx=0)
+        # Recessed dark louver bezel + 8 crisp horizontal intake louver fins on FRONT (-Y) face (Slot 1)
+        lx0, lx1 = cx0 + 0.068, cx1 - 0.068
+        bezel = make_box_bmesh(lx0 - 0.018, lx1 + 0.018, cy0 - 0.016, cy0 + 0.008, 0.18 * sz, 0.86 * sz, mat_idx=1)
+        merge_bmesh_with_material(bm, bezel, mat_idx=1)
+        for li in range(8):
+            lz = (0.21 + li * 0.082) * sz
+            slat = make_box_bmesh(lx0, lx1, cy0 - 0.038, cy0 - 0.008, lz, lz + 0.028 * sz, mat_idx=1)
+            apply_architectural_bevel(slat, 0.003, segments=1)
+            merge_bmesh_with_material(bm, slat, mat_idx=1)
 
-    # Front service louver grille on secondary unit
-    for i in range(3):
-        lz = (0.20 + i * 0.13) * sz
-        l2 = make_box_bmesh(c2_x0 + 0.08, c2_x1 - 0.08, c2_y0 - 0.026, c2_y0 + 0.010, lz, lz + 0.036 * sz, mat_idx=1)
-        merge_bmesh_with_material(bm, l2, mat_idx=1)
+        # Side intake louver banks on BOTH outer flanks (left flank of Chiller A AND right flank of Chiller B!)
+        flank_x = cx0 if c_idx == 0 else cx1
+        flank_dir = -1.0 if c_idx == 0 else 1.0
+        for li in range(6):
+            lz = (0.24 + li * 0.102) * sz
+            fx0 = min(flank_x - flank_dir * 0.008, flank_x + flank_dir * 0.034)
+            fx1 = max(flank_x - flank_dir * 0.008, flank_x + flank_dir * 0.034)
+            # On Chiller A left flank, keep louvers cleanly in rear half (+Y) clear of the vertical access ladder!
+            ly_a = (cy0 + 0.42) if c_idx == 0 else (cy0 + 0.14)
+            ly_b = cy1 - 0.12
+            s_slat = make_box_bmesh(fx0, fx1, ly_a, ly_b, lz, lz + 0.028 * sz, mat_idx=1)
+            apply_architectural_bevel(s_slat, 0.003, segments=1)
+            merge_bmesh_with_material(bm, s_slat, mat_idx=1)
 
-    # 4. Galvanized Rectangular Air Duct Bridge + 90-Degree Elbow into Roof Plenum (Slot 0)
-    duct_h = make_box_bmesh(c1_x1 - 0.03, c2_x0 + 0.03, -0.32 * sy, 0.06 * sy, 0.30 * sz, 0.56 * sz, mat_idx=0)
-    apply_architectural_bevel(duct_h, 0.008, segments=1)
-    merge_bmesh_with_material(bm, duct_h, mat_idx=0)
+        # Top Circular Recessed Exhaust Fan Shroud + Hub + 4 Angled Blades + Wire Safety Grille (Slot 1)
+        fx = (cx0 + cx1) * 0.5
+        fy = (cy0 + cy1) * 0.5
+        fan_z = cz1 + 0.026
+        fan_r = 0.27 * min(sx, sy)
 
-    # Rear galvanized supply duct elbow turning down into roof deck (+Y rear side)
-    duct_back = make_box_bmesh(-0.48 * sx, -0.08 * sx, c1_y1 - 0.03, 0.78 * sy, 0.34 * sz, 0.64 * sz, mat_idx=0)
-    apply_architectural_bevel(duct_back, 0.008, segments=1)
-    merge_bmesh_with_material(bm, duct_back, mat_idx=0)
-
-    duct_drop = make_box_bmesh(-0.46 * sx, -0.10 * sx, 0.52 * sy, 0.76 * sy, 0.0, 0.36 * sz, mat_idx=0)
-    apply_architectural_bevel(duct_drop, 0.007, segments=1)
-    merge_bmesh_with_material(bm, duct_drop, mat_idx=0)
-
-    # 5. Twin Circular Recessed Exhaust Fan Shrouds + Hubs + Pitched Blades on Main Chiller (Slot 1 = FrameMetal)
-    fan_z = c1_z1 + 0.024
-    fan_r = 0.21 * min(sx, sy)
-    for fx in (-0.58 * sx, -0.12 * sx):
-        fy = -0.15 * sy
-        shroud = make_hollow_cylinder_ring(Vector((fx, fy, fan_z)), fan_r, fan_r * 0.80, 0.14 * sz, segments=16, mat_idx=1)
+        shroud = make_hollow_cylinder_ring(Vector((fx, fy, fan_z)), fan_r, fan_r * 0.82, 0.17 * sz, segments=18, mat_idx=1)
         merge_bmesh_with_material(bm, shroud, mat_idx=1)
-        # Central dark motor hub
-        hub = make_cylinder_segment(Vector((fx, fy, fan_z - 0.01)), Vector((fx, fy, fan_z + 0.11 * sz)), fan_r * 0.26, segments=12, mat_idx=1)
+        hub = make_cylinder_segment(Vector((fx, fy, fan_z - 0.01)), Vector((fx, fy, fan_z + 0.12 * sz)), fan_r * 0.24, segments=12, mat_idx=1)
         merge_bmesh_with_material(bm, hub, mat_idx=1)
-        # 4 radial fan blades inside shroud
+
         for b_idx in range(4):
-            ang = b_idx * (math.pi * 0.5) + 0.35
-            bp0 = Vector((fx, fy, fan_z + 0.065 * sz))
-            bp1 = Vector((fx + math.cos(ang) * fan_r * 0.76, fy + math.sin(ang) * fan_r * 0.76, fan_z + 0.078 * sz))
-            blade = make_cylinder_segment(bp0, bp1, radius=0.016, segments=6, mat_idx=1)
-            merge_bmesh_with_material(bm, blade, mat_idx=1)
+            ang = b_idx * (math.pi * 0.5) + 0.40
+            bp0 = Vector((fx + math.cos(ang) * 0.03, fy + math.sin(ang) * 0.03, fan_z + 0.070 * sz))
+            bp1 = Vector((fx + math.cos(ang) * fan_r * 0.78, fy + math.sin(ang) * fan_r * 0.78, fan_z + 0.088 * sz))
+            merge_bmesh_with_material(bm, make_cylinder_segment(bp0, bp1, radius=0.020, segments=6, mat_idx=1), mat_idx=1)
 
-    # 6. Cylindrical Exhaust Vent Stack Pipe + Rain Hood Cap (rear-right, Slot 1 = FrameMetal)
-    vx, vy = 0.54 * sx, 0.56 * sy
-    vent_flange = make_cylinder_segment(Vector((vx, vy, 0.0)), Vector((vx, vy, 0.08 * sz)), 0.155 * sx, segments=14, mat_idx=1)
-    merge_bmesh_with_material(bm, vent_flange, mat_idx=1)
-    vent_pipe = make_cylinder_segment(Vector((vx, vy, 0.07 * sz)), Vector((vx, vy, 1.12 * sz)), 0.098 * sx, segments=14, mat_idx=1)
-    merge_bmesh_with_material(bm, vent_pipe, mat_idx=1)
-    # Conical rain hood cap supported above vent pipe
-    hood = make_lathed_bmesh(
-        [(0.165 * sx, 1.15 * sz), (0.165 * sx, 1.175 * sz), (0.04 * sx, 1.24 * sz)],
-        segments=14,
-        cap_bottom=True,
-        cap_top=True,
-        mat_idx=1,
-    )
-    bmesh.ops.translate(hood, verts=hood.verts, vec=Vector((vx, vy, 0.0)))
-    merge_bmesh_with_material(bm, hood, mat_idx=1)
-    for k in range(3):
-        ang = (2.0 * math.pi * k) / 3.0
-        sp = Vector((vx + math.cos(ang) * 0.082 * sx, vy + math.sin(ang) * 0.082 * sy, 1.09 * sz))
-        st = make_cylinder_segment(sp, sp + Vector((0.0, 0.0, 0.08 * sz)), 0.010, segments=6, mat_idx=1)
-        merge_bmesh_with_material(bm, st, mat_idx=1)
+        grille_z = fan_z + 0.160 * sz
+        grille_ring = make_hollow_cylinder_ring(Vector((fx, fy, grille_z - 0.010)), fan_r * 0.56, fan_r * 0.49, 0.018, segments=16, mat_idx=1)
+        merge_bmesh_with_material(bm, grille_ring, mat_idx=1)
+        for g_ang in (0.0, math.pi * 0.5):
+            gp0 = Vector((fx - math.cos(g_ang) * fan_r * 0.84, fy - math.sin(g_ang) * fan_r * 0.84, grille_z))
+            gp1 = Vector((fx + math.cos(g_ang) * fan_r * 0.84, fy + math.sin(g_ang) * fan_r * 0.84, grille_z))
+            merge_bmesh_with_material(bm, make_cylinder_segment(gp0, gp1, radius=0.009, segments=6, mat_idx=1), mat_idx=1)
 
-    # 7. Slim Communications / Radio Antenna Mast with Twin Dipole Crossbars (rear-left, Slot 1)
-    ax, ay = -0.68 * sx, 0.64 * sy
-    mast_base = make_cylinder_segment(Vector((ax, ay, 0.0)), Vector((ax, ay, 0.12 * sz)), 0.075, segments=10, mat_idx=1)
-    merge_bmesh_with_material(bm, mast_base, mat_idx=1)
-    mast_pole = make_cylinder_segment(Vector((ax, ay, 0.10 * sz)), Vector((ax, ay, h)), 0.022, segments=10, mat_idx=1)
-    merge_bmesh_with_material(bm, mast_pole, mat_idx=1)
-    for cz, span in ((h * 0.80, 0.24), (h * 0.91, 0.16)):
-        crossbar = make_cylinder_segment(Vector((ax - span, ay, cz)), Vector((ax + span, ay, cz)), 0.011, segments=8, mat_idx=1)
-        merge_bmesh_with_material(bm, crossbar, mat_idx=1)
+    # 3. SWEPT 45°/90° MITERED GALVANIZED HVAC DUCTWORK MANIFOLD w/ Tapered Chiller Transitions & Slim Standing-Seam Flanges!
+    # Swept mitered polygonal duct path in XY extruded from Z=0.22..0.54 (matches ref_office_tower_arch bottom-right!)
+    d_z0, d_z1 = 0.22 * sz, 0.54 * sz
+    duct_xy = [
+        (-0.80 * sx, 0.58 * sy), (-0.64 * sx, 0.80 * sy), (0.64 * sx, 0.80 * sy), (0.80 * sx, 0.62 * sy),
+        (0.80 * sx, 0.44 * sy), (0.60 * sx, 0.44 * sy), (0.50 * sx, 0.54 * sy),
+        (-0.50 * sx, 0.54 * sy), (-0.60 * sx, 0.44 * sy), (-0.80 * sx, 0.44 * sy),
+    ]
+    d_bm = bmesh.new()
+    r0 = [d_bm.verts.new((px, py, d_z0)) for (px, py) in duct_xy]
+    r1 = [d_bm.verts.new((px, py, d_z1)) for (px, py) in duct_xy]
+    loft_rings_bmesh([r0, r1], d_bm, mat_idx=0)
+    apply_architectural_bevel(d_bm, 0.008, segments=1)
+    merge_bmesh_with_material(bm, d_bm, mat_idx=0)
+
+    # Tapered galvanized transition boots plugging cleanly from swept manifold into Chiller A & B rears!
+    for dx in (-0.46 * sx, 0.46 * sx):
+        boot_bm = bmesh.new()
+        b_r0 = [
+            boot_bm.verts.new((dx - 0.19 * sx, 0.38 * sy, 0.20 * sz)),
+            boot_bm.verts.new((dx + 0.19 * sx, 0.38 * sy, 0.20 * sz)),
+            boot_bm.verts.new((dx + 0.19 * sx, 0.38 * sy, 0.56 * sz)),
+            boot_bm.verts.new((dx - 0.19 * sx, 0.38 * sy, 0.56 * sz)),
+        ]
+        b_r1 = [
+            boot_bm.verts.new((dx - 0.13 * sx, 0.56 * sy, 0.25 * sz)),
+            boot_bm.verts.new((dx + 0.13 * sx, 0.56 * sy, 0.25 * sz)),
+            boot_bm.verts.new((dx + 0.13 * sx, 0.56 * sy, 0.51 * sz)),
+            boot_bm.verts.new((dx - 0.13 * sx, 0.56 * sy, 0.51 * sz)),
+        ]
+        loft_rings_bmesh([b_r0, b_r1], boot_bm, mat_idx=0)
+        merge_bmesh_with_material(bm, boot_bm, mat_idx=0)
+
+    # Vertical 90-deg plenum drop-elbow plunging cleanly into the roof skid!
+    drop = make_box_bmesh(-0.79 * sx, -0.54 * sx, 0.48 * sy, 0.74 * sy, 0.06 * sz, d_z0 + 0.02, mat_idx=0)
+    apply_architectural_bevel(drop, 0.006, segments=1)
+    merge_bmesh_with_material(bm, drop, mat_idx=0)
+
+    # Slim 1.2cm galvanized standing-seam flange lips along swept duct trunk (Slot 0 — NOT clunky thick black bands!)
+    for fx in (-0.42 * sx, 0.0, 0.42 * sx):
+        lip = make_box_bmesh(fx - 0.008, fx + 0.008, 0.525 * sy, 0.815 * sy, d_z0 - 0.014, d_z1 + 0.014, mat_idx=0)
+        merge_bmesh_with_material(bm, lip, mat_idx=0)
+
+    # 4. Vertical Steel Maintenance Access Ladder ANCHORED BY 3 PAIRS OF WALL STANDOFF BRACKETS + +0.25m Top Grab Rails! (Slot 1)
+    lad_x = -0.92 * sx
+    for ly in (-0.54 * sy, -0.22 * sy):
+        # Side ladder rails extending +0.25m ABOVE chiller top roof (Z = 1.24*sz) as safety grab-rails!
+        rail = make_cylinder_segment(Vector((lad_x, ly, 0.06 * sz)), Vector((lad_x, ly, 1.22 * sz)), 0.016, segments=8, mat_idx=1)
+        merge_bmesh_with_material(bm, rail, mat_idx=1)
+        # Curved top return handle plugging cleanly into Chiller A roof deck
+        ret = make_cylinder_segment(Vector((lad_x, ly, 1.21 * sz)), Vector((-0.80 * sx, ly, 1.21 * sz)), 0.015, segments=8, mat_idx=1)
+        merge_bmesh_with_material(bm, ret, mat_idx=1)
+        ret_dn = make_cylinder_segment(Vector((-0.80 * sx, ly, 1.21 * sz)), Vector((-0.80 * sx, ly, 0.94 * sz)), 0.015, segments=8, mat_idx=1)
+        merge_bmesh_with_material(bm, ret_dn, mat_idx=1)
+        # 3 Pairs of Horizontal Standoff Mounting Wall-Brackets solidly bolting ladder to Chiller A!
+        for bz in (0.24 * sz, 0.56 * sz, 0.86 * sz):
+            brk = make_box_bmesh(lad_x - 0.006, -0.82 * sx, ly - 0.016, ly + 0.016, bz - 0.016, bz + 0.016, mat_idx=1)
+            merge_bmesh_with_material(bm, brk, mat_idx=1)
+    for r_i in range(5):
+        rz = (0.18 + r_i * 0.175) * sz
+        rung = make_cylinder_segment(Vector((lad_x, -0.54 * sy, rz)), Vector((lad_x, -0.22 * sy, rz)), 0.011, segments=6, mat_idx=1)
+        merge_bmesh_with_material(bm, rung, mat_idx=1)
+
+    # 5. Thicker Perimeter Tubular Steel Rooftop Safety Guardrails (r=0.022m) + Bolted Stanchion Base Plates! (Slot 1)
+    guard_z_top = 1.06 * sz
+    guard_z_mid = 0.62 * sz
+    for gz in (guard_z_top, guard_z_mid):
+        merge_bmesh_with_material(bm, make_cylinder_segment(Vector((-0.94 * sx, 0.94 * sy, gz)), Vector((0.94 * sx, 0.94 * sy, gz)), 0.022, segments=10, mat_idx=1), mat_idx=1)
+        merge_bmesh_with_material(bm, make_cylinder_segment(Vector((0.94 * sx, 0.94 * sy, gz)), Vector((0.94 * sx, -0.78 * sy, gz)), 0.022, segments=10, mat_idx=1), mat_idx=1)
+    for px, py in ((-0.94 * sx, 0.94 * sy), (0.0, 0.94 * sy), (0.94 * sx, 0.94 * sy), (0.94 * sx, 0.10 * sy), (0.94 * sx, -0.78 * sy)):
+        merge_bmesh_with_material(bm, make_cylinder_segment(Vector((px, py, 0.06 * sz)), Vector((px, py, guard_z_top + 0.015)), 0.022, segments=10, mat_idx=1), mat_idx=1)
+        bp = make_box_bmesh(px - 0.042, px + 0.042, py - 0.042, py + 0.042, 0.065 * sz, 0.105 * sz, mat_idx=1)
+        merge_bmesh_with_material(bm, bp, mat_idx=1)
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return bm
@@ -2143,110 +2643,258 @@ def build_glass_pane_bmesh(pane_w: float, pane_h: float, pane_d: float) -> bmesh
 
 
 # ==============================================================================
-# Interactive Prop Builders (Watertight Beveled Industrial Props)
+# Interactive Prop Builders (Wave 8 Round 2 Multi-Material Industrial Props)
 # ==============================================================================
 
 def build_explosive_barrel_intact(radius: float, height: float) -> bmesh.types.BMesh:
+    """
+    Authentic corrugated 55-gallon industrial steel drum:
+      - Slot 0 (`Mat_ExplosiveBarrel`): crimson painted steel drum w/ 2 bold rolling hoops, chimes & side weld rib
+      - Slot 1 (`FrameMetal`): metallic gunmetal dual threaded steel bung plugs (2" main + 3/4" vent w/ hex wrench boss)!
+    """
     r = radius
     h = height
-    r_body = r * 0.925
+    r_body = r * 0.915
     r_chime = r * 0.985
     r_rib = r * 1.00
     profile = [
-        (r_body * 0.94, 0.0), (r_chime, 0.008), (r_chime, h * 0.042),
-        (r_body, h * 0.062), (r_body, h * 0.300),
-        (r_rib, h * 0.320), (r_rib, h * 0.362), (r_body, h * 0.382),
-        (r_body, h * 0.618), (r_rib, h * 0.638), (r_rib, h * 0.680),
-        (r_body, h * 0.700), (r_body, h * 0.938),
-        (r_chime, h * 0.958), (r_chime, h * 0.992),
-        (r_body * 0.96, h), (r_body * 0.90, h), (r_body * 0.88, h * 0.968),
+        (r_body * 0.93, 0.0), (r_chime, 0.010), (r_chime, h * 0.048),
+        (r_body, h * 0.068), (r_body, h * 0.285),
+        (r_rib, h * 0.308), (r_rib, h * 0.358), (r_body, h * 0.382),
+        (r_body, h * 0.618), (r_rib, h * 0.642), (r_rib, h * 0.692),
+        (r_body, h * 0.715), (r_body, h * 0.932),
+        (r_chime, h * 0.952), (r_chime, h * 0.992),
+        (r_body * 0.96, h), (r_body * 0.89, h), (r_body * 0.87, h * 0.962),
     ]
-    bm = make_lathed_bmesh(profile, segments=24, cap_bottom=True, cap_top=True, mat_idx=0)
-    bung = make_lathed_bmesh(
-        [(r * 0.14, h * 0.960), (r * 0.14, h * 0.992), (r * 0.11, h * 1.000)],
-        segments=12, cap_bottom=True, cap_top=True, mat_idx=0,
+    bm = make_lathed_bmesh(profile, segments=28, cap_bottom=True, cap_top=True, mat_idx=0)
+
+    # Metallic steel dual threaded bung plugs (Slot 1 = FrameMetal for crisp metallic contrast!)
+    bung_lg = make_lathed_bmesh(
+        [(r * 0.16, h * 0.956), (r * 0.16, h * 0.988), (r * 0.125, h * 0.998)],
+        segments=14, cap_bottom=True, cap_top=True, mat_idx=1,
     )
-    bmesh.ops.translate(bung, verts=bung.verts, vec=Vector((r * 0.42, 0.0, 0.0)))
-    merge_bmesh_with_material(bm, bung, mat_idx=0)
+    bmesh.ops.translate(bung_lg, verts=bung_lg.verts, vec=Vector((r * 0.44, 0.0, 0.0)))
+    merge_bmesh_with_material(bm, bung_lg, mat_idx=1)
+    merge_bmesh_with_material(bm, make_hex_bolt_head(Vector((r * 0.44, 0.0, h * 0.992)), Vector((0.0, 0.0, 1.0)), r * 0.09, h * 0.014, mat_idx=1), mat_idx=1)
+
+    bung_sm = make_lathed_bmesh(
+        [(r * 0.10, h * 0.956), (r * 0.10, h * 0.986), (r * 0.075, h * 0.995)],
+        segments=12, cap_bottom=True, cap_top=True, mat_idx=1,
+    )
+    bmesh.ops.translate(bung_sm, verts=bung_sm.verts, vec=Vector((-r * 0.44, 0.0, 0.0)))
+    merge_bmesh_with_material(bm, bung_sm, mat_idx=1)
+
+    seam = make_box_bmesh(-0.008, 0.008, r_body - 0.006, r_body + 0.012, h * 0.075, h * 0.925, mat_idx=0)
+    merge_bmesh_with_material(bm, seam, mat_idx=0)
+
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return bm
 
 
 def build_fuel_tank_intact(radius: float, height: float) -> bmesh.types.BMesh:
+    """
+    Industrial Pressurized Steel Fuel Vessel (r=0.56m, h=1.85m matching FuelTankBody collider & top exhaust):
+      - Slot 0 (`Mat_FuelTank`): safety-orange welded pressure shell w/ true hemispherical domes & weld seams!
+      - Slot 1 (`FrameMetal`): ALL dark gunmetal mechanical steel fittings —
+        * 4 STOUT ANGLED FLANGED SUPPORT LEGS w/ triangular steel gusset webs & heavy bolted base plates!
+        * NEW BOLTED CIRCULAR SIDE MANWAY INSPECTION HATCH on front flank w/ domed cover & 10 hex flange bolts!
+        * Twin vertical exterior pressure pipe manifolds w/ top/bottom elbow returns & pipe clamps!
+        * Top protective steel valve collar, pressure riser stem, spoked 4-spoke hand-wheel valve & gauge dial!
+    """
     r = radius
-    r_shell = r * 0.985
+    r_shell = r * 0.96
     h = height
-    z_foot_top = h * 0.085
-    z_bot_dome0 = h * 0.070
-    z_cyl0 = h * 0.22
-    z_cyl1 = h * 0.74
-    z_top_dome1 = h * 0.885
-    z_valve_top = h * 0.975
-
-    profile: List[Tuple[float, float]] = [(r_shell * 0.80, 0.0), (r_shell * 0.84, 0.012), (r_shell * 0.76, z_foot_top)]
-    for i in range(1, 6):
-        ang = (i / 5.0) * (math.pi * 0.5)
-        profile.append((r_shell * (0.74 + 0.26 * math.sin(ang)), z_bot_dome0 + (z_cyl0 - z_bot_dome0) * (1.0 - math.cos(ang))))
-
+    z_bot_dome0 = h * 0.115
+    z_cyl0 = h * 0.26
+    z_cyl1 = h * 0.72
+    z_top_dome1 = h * 0.865
+    z_valve_top = h * 0.960
     z_mid = (z_cyl0 + z_cyl1) * 0.5
-    profile.extend([
-        (r, z_cyl0 + 0.015), (r_shell, z_cyl0 + 0.045),
-        (r_shell, z_mid - 0.025), (r, z_mid), (r_shell, z_mid + 0.025),
-        (r_shell, z_cyl1 - 0.045), (r, z_cyl1 - 0.015), (r_shell, z_cyl1),
-    ])
 
-    for i in range(1, 6):
-        ang = (i / 5.0) * (math.pi * 0.5)
-        profile.append((r_shell * (0.24 + 0.76 * math.cos(ang)), z_cyl1 + (z_top_dome1 - z_cyl1) * math.sin(ang)))
+    # 1. Painted Safety-Orange Welded Pressure Vessel Body & Hemispherical Domes ONLY (Slot 0)
+    profile: List[Tuple[float, float]] = [(r_shell * 0.24, z_bot_dome0)]
+    for i in range(1, 7):
+        ang = (i / 6.0) * (math.pi * 0.5)
+        profile.append((r_shell * (0.24 + 0.76 * math.sin(ang)), z_bot_dome0 + (z_cyl0 - z_bot_dome0) * (1.0 - math.cos(ang))))
 
     profile.extend([
-        (r_shell * 0.24, z_top_dome1 + h * 0.03), (r_shell * 0.14, z_top_dome1 + h * 0.04),
-        (r_shell * 0.14, z_valve_top), (r_shell * 0.26, z_valve_top + h * 0.008),
-        (r_shell * 0.26, h), (r_shell * 0.21, h),
+        (r, z_cyl0 + 0.014), (r_shell, z_cyl0 + 0.042),
+        (r_shell, z_mid - 0.022), (r, z_mid), (r_shell, z_mid + 0.022),
+        (r_shell, z_cyl1 - 0.042), (r, z_cyl1 - 0.014), (r_shell, z_cyl1),
     ])
 
-    bm = make_lathed_bmesh(profile, segments=24, cap_bottom=True, cap_top=True, mat_idx=0)
-    add_torus_loop_to_bmesh(
-        bm,
-        center=Vector((0.0, 0.0, z_top_dome1 + h * 0.022)),
-        major_rx=r_shell * 0.42, major_rz=h * 0.065, minor_r=r_shell * 0.048,
-        major_segs=16, minor_segs=8, mat_idx=0,
+    for i in range(1, 7):
+        ang = (i / 6.0) * (math.pi * 0.5)
+        profile.append((r_shell * (0.22 + 0.78 * math.cos(ang)), z_cyl1 + (z_top_dome1 - z_cyl1) * math.sin(ang)))
+
+    bm = make_lathed_bmesh(profile, segments=28, cap_bottom=True, cap_top=True, mat_idx=0)
+
+    # 2. 4 STOUT ANGLED FLANGED STRUCTURAL SUPPORT LEGS + Triangular Gusset Webs + Bolted Base Plates (Slot 1 = FrameMetal)
+    for k in range(4):
+        ang = k * (math.pi * 0.5) + math.pi * 0.25
+        ca, sa = math.cos(ang), math.sin(ang)
+        rx_out, ry_out = ca * (r_shell * 0.92), sa * (r_shell * 0.92)
+        rx_in, ry_in = ca * (r_shell * 0.76), sa * (r_shell * 0.76)
+
+        # Heavy square bolted anchor base plate seated flush on Z = 0.0
+        foot = make_box_bmesh(rx_out - 0.095, rx_out + 0.095, ry_out - 0.095, ry_out + 0.095, 0.0, 0.048, mat_idx=1)
+        apply_architectural_bevel(foot, 0.006, segments=1)
+        merge_bmesh_with_material(bm, foot, mat_idx=1)
+        # 2 visible hex anchor bolts per base plate
+        tx_t, ty_t = -sa, ca
+        for ts in (-0.058, 0.058):
+            merge_bmesh_with_material(bm, make_hex_bolt_head(Vector((rx_out + tx_t * ts, ry_out + ty_t * ts, 0.048)), Vector((0.0, 0.0, 1.0)), 0.016, 0.014, mat_idx=1), mat_idx=1)
+
+        # Stout angled structural leg column (r=0.052m!) + welded triangular steel gusset web into bottom dome!
+        leg_col = make_cylinder_segment(Vector((rx_out * 0.96, ry_out * 0.96, 0.036)), Vector((rx_in, ry_in, z_cyl0 + 0.04)), 0.052, segments=10, mat_idx=1)
+        merge_bmesh_with_material(bm, leg_col, mat_idx=1)
+        gusset_rib = make_cylinder_segment(Vector((rx_out * 0.80, ry_out * 0.80, 0.042)), Vector((rx_in * 0.68, ry_in * 0.68, z_bot_dome0 + 0.06)), 0.034, segments=8, mat_idx=1)
+        merge_bmesh_with_material(bm, gusset_rib, mat_idx=1)
+
+    # Ring tie-beam linking all 4 heavy steel legs near bottom for industrial vessel rigidity!
+    leg_ring = make_hollow_cylinder_ring(Vector((0.0, 0.0, 0.14)), r_shell * 0.88, r_shell * 0.81, 0.055, segments=24, mat_idx=1)
+    merge_bmesh_with_material(bm, leg_ring, mat_idx=1)
+
+    # 3. NEW BOLTED CIRCULAR SIDE MANWAY INSPECTION HATCH on Front (-Y) Flank w/ 10 Hex Bolts! (Slot 1 = FrameMetal)
+    hatch_z = z_mid - 0.08
+    hatch_r = 0.21
+    # Neck collar + bolted flange plate + domed hatch cover oriented along -Y
+    h_neck = make_cylinder_segment(Vector((0.0, -(r_shell - 0.05), hatch_z)), Vector((0.0, -(r_shell + 0.055), hatch_z)), hatch_r * 0.84, segments=20, mat_idx=1)
+    merge_bmesh_with_material(bm, h_neck, mat_idx=1)
+    h_flange = make_cylinder_segment(Vector((0.0, -(r_shell + 0.038), hatch_z)), Vector((0.0, -(r_shell + 0.072), hatch_z)), hatch_r, segments=20, mat_idx=1)
+    merge_bmesh_with_material(bm, h_flange, mat_idx=1)
+    h_cover = make_cylinder_segment(Vector((0.0, -(r_shell + 0.066), hatch_z)), Vector((0.0, -(r_shell + 0.095), hatch_z)), hatch_r * 0.72, segments=18, mat_idx=1)
+    merge_bmesh_with_material(bm, h_cover, mat_idx=1)
+    # 10 visible hex bolts ringing the manway hatch flange!
+    for bk in range(10):
+        bang = (2.0 * math.pi * bk) / 10.0
+        bx_h = math.cos(bang) * (hatch_r * 0.86)
+        bz_h = hatch_z + math.sin(bang) * (hatch_r * 0.86)
+        merge_bmesh_with_material(bm, make_hex_bolt_head(Vector((bx_h, -(r_shell + 0.072), bz_h)), Vector((0.0, -1.0, 0.0)), 0.015, 0.014, mat_idx=1), mat_idx=1)
+
+    # 4. Twin Vertical Exterior Steel Pressure / Level Pipe Manifolds w/ Elbow Returns & Clamps (Slot 1 = FrameMetal)
+    for sx in (-1.0, 1.0):
+        px = sx * (r_shell + 0.040)
+        pipe = make_cylinder_segment(Vector((px, 0.0, z_cyl0 + 0.03)), Vector((px, 0.0, z_cyl1 - 0.03)), radius=0.026, segments=10, mat_idx=1)
+        merge_bmesh_with_material(bm, pipe, mat_idx=1)
+        for ez in (z_cyl0 + 0.04, z_cyl1 - 0.04):
+            elb = make_cylinder_segment(Vector((px, 0.0, ez)), Vector((sx * (r_shell - 0.04), 0.0, ez)), radius=0.025, segments=10, mat_idx=1)
+            merge_bmesh_with_material(bm, elb, mat_idx=1)
+        for cz in (z_cyl0 + 0.20, z_mid, z_cyl1 - 0.20):
+            clamp = make_box_bmesh(min(px, sx * (r_shell - 0.02)), max(px, sx * (r_shell - 0.02)), -0.038, 0.038, cz - 0.022, cz + 0.022, mat_idx=1)
+            merge_bmesh_with_material(bm, clamp, mat_idx=1)
+
+    # 5. Top Bolted Valve Collar, Pressure Manifold Riser, Spoked Hand-Wheel Valve & Pressure Gauge (Slot 1 = FrameMetal)
+    riser_bm = make_lathed_bmesh(
+        [
+            (r_shell * 0.30, z_top_dome1 - 0.015), (r_shell * 0.30, z_top_dome1 + 0.025),
+            (r_shell * 0.16, z_top_dome1 + 0.035), (r_shell * 0.16, z_valve_top),
+            (r_shell * 0.12, h * 0.992),
+        ],
+        segments=18, cap_bottom=True, cap_top=True, mat_idx=1,
     )
+    merge_bmesh_with_material(bm, riser_bm, mat_idx=1)
+
+    add_torus_loop_to_bmesh(
+        bm, center=Vector((0.0, 0.0, z_top_dome1 + h * 0.028)),
+        major_rx=r_shell * 0.44, major_rz=h * 0.068, minor_r=r_shell * 0.046,
+        major_segs=18, minor_segs=8, mat_idx=1,
+    )
+
+    wheel_z = h * 0.968
+    wheel_r = r_shell * 0.28
+    wheel_rim = make_hollow_cylinder_ring(Vector((0.0, 0.0, wheel_z - 0.015)), wheel_r, wheel_r - 0.030, 0.030, segments=16, mat_idx=1)
+    merge_bmesh_with_material(bm, wheel_rim, mat_idx=1)
+    for k in range(4):
+        ang = k * (math.pi * 0.5)
+        sp = make_cylinder_segment(
+            Vector((math.cos(ang) * 0.030, math.sin(ang) * 0.030, wheel_z)),
+            Vector((math.cos(ang) * (wheel_r - 0.010), math.sin(ang) * (wheel_r - 0.010), wheel_z)),
+            0.012, segments=6, mat_idx=1,
+        )
+        merge_bmesh_with_material(bm, sp, mat_idx=1)
+
+    gauge = make_cylinder_segment(Vector((0.0, -r_shell * 0.12, z_top_dome1 + h * 0.058)), Vector((0.0, -r_shell * 0.30, z_top_dome1 + h * 0.058)), 0.048, segments=14, mat_idx=1)
+    merge_bmesh_with_material(bm, gauge, mat_idx=1)
+
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return bm
 
 
 def build_drop_weight_intact(radius: float, height: float) -> bmesh.types.BMesh:
-    half_w = radius * 0.96
+    """
+    Heavy Cast-Iron Demolition Drop-Weight Block:
+      - Reinforced beveled striking base plate & tapered chamfered cast-iron core
+      - 8 Proud Chamfered Vertical Structural Load Ribs (2 ribs per face!)
+      - Bolted Double-Ear Forged Steel Lifting Clevis Bracket + Horizontal Forged Clevis Pin
+      - Heavy Forged Steel Shackle Lifting Loop Ring!
+    """
+    half_w = radius * 0.94
     h = height
-    body_top = h * 0.78
-    pad_top = h * 0.835
+    body_top = h * 0.76
+    pad_top = h * 0.82
 
     bm = bmesh.new()
     spec_rings = [
         (0.0, half_w * 0.96, half_w * 0.96, half_w * 0.14),
-        (h * 0.04, half_w, half_w, half_w * 0.15),
+        (h * 0.045, half_w, half_w, half_w * 0.15),
         (h * 0.18, half_w, half_w, half_w * 0.15),
-        (h * 0.24, half_w * 0.93, half_w * 0.93, half_w * 0.18),
-        (body_top * 0.94, half_w * 0.78, half_w * 0.78, half_w * 0.17),
-        (body_top, half_w * 0.72, half_w * 0.72, half_w * 0.16),
-        (pad_top, half_w * 0.34, half_w * 0.34, half_w * 0.07),
+        (h * 0.24, half_w * 0.90, half_w * 0.90, half_w * 0.18),
+        (body_top * 0.94, half_w * 0.76, half_w * 0.76, half_w * 0.17),
+        (body_top, half_w * 0.70, half_w * 0.70, half_w * 0.16),
+        (pad_top, half_w * 0.38, half_w * 0.38, half_w * 0.07),
     ]
     rings = [make_chamfered_square_ring(bm, z, rx, ry, ch) for (z, rx, ry, ch) in spec_rings]
     loft_rings_bmesh(rings, bm, mat_idx=0)
-    apply_architectural_bevel(bm, 0.018, segments=1, angle_threshold_deg=26.0)
+    apply_architectural_bevel(bm, 0.016, segments=1, angle_threshold_deg=26.0)
 
-    minor_r = max(0.038, half_w * 0.048)
-    ring_rz = max(0.04, (h - pad_top - minor_r) * 0.65)
+    # 8 Proud Chamfered Vertical Cast-Iron Structural Load Ribs (2 on each of the 4 sloped faces!)
+    for s_face in (-1.0, 1.0):
+        for off in (-half_w * 0.30, half_w * 0.30):
+            # Front/Back (±Y) faces
+            rib_fb = make_oriented_box_yz(
+                Vector((off, s_face * (half_w * 0.93), h * 0.20)),
+                Vector((off, s_face * (half_w * 0.76), body_top * 0.95)),
+                width_x=0.11, thickness_perp=0.12, mat_idx=0,
+            )
+            apply_architectural_bevel(rib_fb, 0.012, segments=1)
+            merge_bmesh_with_material(bm, rib_fb, mat_idx=0)
+
+            # Left/Right (±X) faces
+            rib_lr = make_oriented_box(
+                Vector((s_face * (half_w * 0.93), off, h * 0.20)),
+                Vector((s_face * (half_w * 0.76), off, body_top * 0.95)),
+                width_y=0.11, thickness_perp=0.12, mat_idx=0,
+            )
+            apply_architectural_bevel(rib_lr, 0.012, segments=1)
+            merge_bmesh_with_material(bm, rib_lr, mat_idx=0)
+
+    # Bolted Double-Ear Forged Steel Lifting Clevis Bracket + Forged Horizontal Clevis Pin!
+    ear_z0 = pad_top - 0.02
+    ear_z1 = pad_top + 0.14
+    for sy in (-1.0, 1.0):
+        ey0 = (sy * 0.11 - 0.032) if sy > 0 else (sy * 0.11 - 0.032)
+        ear = make_box_bmesh(-0.11, 0.11, sy * 0.11 - 0.030, sy * 0.11 + 0.030, ear_z0, ear_z1, mat_idx=0)
+        apply_architectural_bevel(ear, 0.008, segments=1)
+        merge_bmesh_with_material(bm, ear, mat_idx=0)
+
+    # Horizontal Forged Steel Clevis Pin connecting the twin ears
+    pin_z = pad_top + 0.085
+    clevis_pin = make_cylinder_segment(Vector((0.0, -0.18, pin_z)), Vector((0.0, 0.18, pin_z)), radius=0.036, segments=12, mat_idx=0)
+    merge_bmesh_with_material(bm, clevis_pin, mat_idx=0)
+
+    # Heavy Forged Steel Shackle Loop Ring seated cleanly around the clevis pin (top flush with `h`)
+    minor_r = max(0.036, half_w * 0.044)
+    ring_rz = max(0.045, (h - pin_z - minor_r) * 0.56)
     ring_center_z = h - minor_r - ring_rz
     add_torus_loop_to_bmesh(
-        bm,
-        center=Vector((0.0, 0.0, ring_center_z)),
-        major_rx=half_w * 0.22, major_rz=ring_rz, minor_r=minor_r,
+        bm, center=Vector((0.0, 0.0, ring_center_z)),
+        major_rx=half_w * 0.21, major_rz=ring_rz, minor_r=minor_r,
         major_segs=18, minor_segs=8, mat_idx=0,
     )
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return bm
+
 
 
 # ==============================================================================
@@ -3175,7 +3823,7 @@ def inspect_glb_summary(filepath: Path) -> Tuple[int, List[str], List[str], List
 def build_intact_piece_glb(piece: dict, out_dir: Path, bevel_override: Optional[float] = None) -> dict:
     clear_scene()
     pid = piece["id"]
-    size = [float(x) for x in piece.get("size_meters", [2.0, 2.0, 0.28])]
+    size = resolve_wave8_size(pid, piece.get("size_meters", [2.0, 2.0, 0.28]))
     bevel = float(bevel_override if bevel_override is not None else piece.get("bevel_width", 0.014))
     mats = get_canonical_materials()
 
@@ -3209,7 +3857,7 @@ def build_intact_piece_glb(piece: dict, out_dir: Path, bevel_override: Optional[
     elif pid == "road_deck":
         main_mats = [mats[MAT_OUTER_FACADE], mats[MAT_ASPHALT_ROAD], mats[MAT_FRAME_METAL]]
     elif pid == "sloped_roof":
-        main_mats = [mats[MAT_OUTER_FACADE], mats[MAT_ROOF_SHINGLE]]
+        main_mats = [mats[MAT_OUTER_FACADE], mats[MAT_ROOF_SHINGLE], mats[MAT_FRAME_METAL]]
     elif pid == "floor_slab":
         main_mats = [mats[MAT_OUTER_FACADE], mats[MAT_ROOF_MEMBRANE]]
     else:
@@ -3238,12 +3886,14 @@ def build_intact_piece_glb(piece: dict, out_dir: Path, bevel_override: Optional[
         ok_g, status_g = check_bmesh_watertight(glass_bm, f"intact/{pid}:GlassPane")
         if not ok_g:
             raise RuntimeError(f"Watertight check failed: {status_g}")
-        apply_box_projected_uvs(glass_bm, world_offset=Vector((0.0, 0.0, z_start)))
+        # Deeply recess curtain_wall glazing behind projecting fluted pilasters (0.18m architectural reveal!)
+        y_recess = 0.015 if pid == "curtain_wall" else (0.016 if pid == "window_wall" else 0.0)
+        apply_box_projected_uvs(glass_bm, world_offset=Vector((0.0, y_recess, z_start)))
         glass_obj = finalize_bmesh_to_object(
             name="GlassPane",
             bm=glass_bm,
             materials=[mats[MAT_GLASS_PANE]],
-            location=Vector((0.0, 0.0, z_start)),
+            location=Vector((0.0, y_recess, z_start)),
             smooth_angle_deg=35.0,
             use_weighted_normals=False,
             extras={"piece_id": "glass_pane", "is_glass_pane": True},
@@ -3270,22 +3920,27 @@ def build_intact_prop_glb(prop: dict, out_dir: Path) -> dict:
     radius = float(prop.get("radius", 0.38))
     height = float(prop.get("height", 1.05))
     albedo_hex = str(prop.get("albedo_hex", "#9EA4AA"))
+    frame_metal = make_pbr_material(MAT_FRAME_METAL, albedo_hex="#262A30", roughness=0.34, metallic=0.84)
 
     if pid == "explosive_barrel":
         bm = build_explosive_barrel_intact(radius, height)
-        mat = make_pbr_material("Mat_ExplosiveBarrel", albedo_hex=albedo_hex, roughness=0.42, metallic=0.38)
+        mat = make_pbr_material("Mat_ExplosiveBarrel", albedo_hex=albedo_hex, roughness=0.40, metallic=0.42)
+        prop_mats = [mat, frame_metal]
         smooth_deg = 42.0
     elif pid == "fuel_tank":
         bm = build_fuel_tank_intact(radius, height)
-        mat = make_pbr_material("Mat_FuelTank", albedo_hex=albedo_hex, roughness=0.38, metallic=0.32)
+        mat = make_pbr_material("Mat_FuelTank", albedo_hex=albedo_hex, roughness=0.36, metallic=0.38)
+        prop_mats = [mat, frame_metal]
         smooth_deg = 44.0
     elif pid == "drop_weight":
         bm = build_drop_weight_intact(radius, height)
         mat = make_pbr_material("Mat_DropWeight", albedo_hex=albedo_hex, roughness=0.48, metallic=0.78)
+        prop_mats = [mat]
         smooth_deg = 36.0
     else:
         bm = build_explosive_barrel_intact(radius, height)
         mat = make_pbr_material(f"Mat_{pid}", albedo_hex=albedo_hex, roughness=0.5, metallic=0.3)
+        prop_mats = [mat]
         smooth_deg = 40.0
 
     ok, status = check_bmesh_watertight(bm, f"intact/{pid}")
@@ -3296,7 +3951,7 @@ def build_intact_prop_glb(prop: dict, out_dir: Path) -> dict:
     obj = finalize_bmesh_to_object(
         name=f"{pid}_mesh",
         bm=bm,
-        materials=[mat],
+        materials=prop_mats,
         smooth_angle_deg=smooth_deg,
         use_weighted_normals=True,
         extras={"prop_id": pid, "radius": radius, "height": height},
@@ -3446,7 +4101,7 @@ def parse_cli_args() -> argparse.Namespace:
     argv = sys.argv
     script_args = argv[argv.index("--") + 1 :] if "--" in argv else []
     parser = argparse.ArgumentParser(
-        description="Headless Blender Wave 6 Zero-Roblox Architectural Piece & Triangular Fracture Forge"
+        description="Headless Blender Wave 8 KitBash3D Architectural Piece & Texture-Driven Fracture Forge"
     )
     parser.add_argument("--piece", type=str, default="all", help="Single piece/prop ID to rebuild or 'all'")
     parser.add_argument("--chunks", type=int, default=None, help="Override fracture chunk count N")
@@ -3456,6 +4111,7 @@ def parse_cli_args() -> argparse.Namespace:
     parser.add_argument("--catalog", type=str, default=None, help="Optional path to data/pieces/catalog.json")
     parser.add_argument("--props", type=str, default=None, help="Optional path to data/pieces/props.json")
     parser.add_argument("--out-dir", type=str, default=None, help="Output meshes dir (default: <repo>/assets/meshes)")
+    parser.add_argument("--intact-only", action="store_true", help="Only rebuild intact architectural & prop GLBs")
     return parser.parse_args(script_args)
 
 
@@ -3470,14 +4126,14 @@ def main() -> int:
     target = args.piece.strip().lower()
 
     print(
-        f"[FractureForge] Wave 6 Zero-Roblox Forge | Blender {bpy.app.version_string} "
-        f"| target='{target}' | shrink={args.shrink:.4f}m | out='{out_dir}'"
+        f"[FractureForge] Wave 8 ArchViz Forge | Blender {bpy.app.version_string} "
+        f"| target='{target}' | intact_only={args.intact_only} | shrink={args.shrink:.4f}m | out='{out_dir}'"
     )
 
     built_intact: List[dict] = []
     built_fractured: List[dict] = []
 
-    # 1. All 13 Architectural Pieces (intact + frac_a + frac_b)
+    # 1. All 13 Architectural Pieces (intact + optional generic frac_a + frac_b)
     for pid, spec in pieces.items():
         if target != "all" and target != pid.lower():
             continue
@@ -3490,7 +4146,10 @@ def main() -> int:
             f"bounds={intact_info['bounds_godot']} {intact_info['status']}"
         )
 
-        size = [float(x) for x in spec.get("size_meters", [2.0, 2.0, 0.28])]
+        if args.intact_only:
+            continue
+
+        size = resolve_wave8_size(pid, spec.get("size_meters", [2.0, 2.0, 0.28]))
         bevel = float(args.bevel if args.bevel is not None else spec.get("bevel_width", 0.014))
         n_chunks = int(args.chunks if args.chunks is not None else spec.get("fracture_chunk_count", 8))
         grain = [float(x) for x in spec.get("grain_stretch", [1.0, 1.0, 1.0])]
@@ -3518,9 +4177,9 @@ def main() -> int:
             )
 
     # 2. Shattered Window / Curtain Glass Pane (`glass_pane_frac_a.glb`: 16 triangular daggers!)
-    if target in ("all", "window_wall", "curtain_wall", "glass_pane"):
+    if (not args.intact_only) and target in ("all", "window_wall", "curtain_wall", "glass_pane"):
         ww_spec = pieces.get("window_wall", DEFAULT_PIECES[1])
-        ww_size = [float(x) for x in ww_spec.get("size_meters", [2.0, 2.0, 0.28])]
+        ww_size = resolve_wave8_size("window_wall", ww_spec.get("size_meters", [2.0, 2.0, 0.28]))
         pane_w, pane_h, pane_d, _z0 = get_window_glass_dims(ww_size)
         glass_chunks = int(args.chunks) if (target == "glass_pane" and args.chunks is not None) else GLASS_CHUNK_COUNT
         g_info = build_fractured_variant_glb(
