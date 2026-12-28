@@ -171,19 +171,19 @@ public sealed partial class ExplosionBoomSystem : Node3D
             AddSpark(spawnPos, dir * speed, life, thick, 1.15f + NextRand01() * 0.65f, isCinderHead: false);
         }
 
-        // Layer 4: 14-18 flaming arcing smoking cinder projectiles streaking outward from the fireball
-        int cinderCount = Math.Clamp((int)MathF.Round((15.0f + impulseNorm * 2.5f) * MathF.Min(1.1f, _sparkBudgetScale)), 8, 20);
+        // Layer 4: 8-12 flaming arcing smoking cinder projectiles streaking outward from the fireball
+        int cinderCount = Math.Clamp((int)MathF.Round((9.0f + impulseNorm * 1.8f) * MathF.Min(1.05f, _sparkBudgetScale)), 6, 12);
         for (int i = 0; i < cinderCount; i++)
         {
             Vector3 dir = RandomHemisphereDirection(minUp: 0.34f, maxUp: 0.88f);
             float speed = 13.0f + NextRand01() * 15.0f;
             Vector3 spawnPos = corePos + dir * 0.6f;
-            float life = 0.75f + NextRand01() * 0.95f;
+            float life = 0.70f + NextRand01() * 0.85f;
             AddCinder(spawnPos, dir * speed, life);
         }
 
         // Layer 5: Radial ground-hugging shock-dust collar injected directly into PyroVolumeCore
-        pyro?.InjectShockDustCollar(new SysVec3(groundAnchor.X, 0.2f, groundAnchor.Z), clampedRadius, 1.72f);
+        pyro?.InjectShockDustCollar(new SysVec3(groundAnchor.X, 0.2f, groundAnchor.Z), clampedRadius * 0.88f, 0.85f);
 
         // Layer 6: Intense dynamic blast flash OmniLight3D (energy 24.0, range 34m, 0.45s decay)
         if (_allowDynamicLights)
@@ -308,7 +308,7 @@ public sealed partial class ExplosionBoomSystem : Node3D
                 pyro.InjectCinderTrail(
                     new SysVec3(c.Pos.X, c.Pos.Y, c.Pos.Z),
                     heat: lifeLeft > 0.35f ? (1.85f * lifeLeft) : 0f,
-                    smokeAmount: 0.42f * (0.35f + 0.65f * lifeLeft)
+                    smokeAmount: 0.14f * (0.35f + 0.65f * lifeLeft)
                 );
                 volumeTouched = true;
             }

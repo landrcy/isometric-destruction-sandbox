@@ -28,8 +28,8 @@ public partial class SandboxServices : Node
     public WorldEnvironment? StudioEnvironment { get; set; }
     public DirectionalLight3D? StudioSun { get; set; }
 
-    public SandboxMode ActiveMode { get; private set; } = SandboxMode.Build;
-    public ToolKind ActiveTool { get; private set; } = ToolKind.Cannon;
+    public SandboxMode ActiveMode { get; private set; } = SandboxMode.Tool;
+    public ToolKind ActiveTool { get; private set; } = ToolKind.ExplosiveBarrel;
     public string SelectedPieceId { get; set; } = "wall";
     public string SelectedMaterialId { get; set; } = "concrete";
     public string SelectedPropId { get; set; } = "explosive_barrel";
@@ -407,15 +407,19 @@ public partial class SandboxServices : Node
         Props?.ApplyBlastToProps(blast);
         FluidWater?.ApplyBlastImpulse(blast);
 
-        // Inject real spherical fireball + radial shockwave + Hollywood BOOM VFX!
-        float fireballRadius = Mathf.Clamp(blast.Radius * 0.72f, 2.2f, 8.2f);
-        ElementalFire?.InjectExplosionVolume(gOrigin, fireballRadius, 4.6f, 2.8f, Mathf.Clamp(blast.Impulse * 0.055f, 14f, 38f));
-        ElementalFire?.SpawnExplosionBoom(gOrigin, blast.Radius, blast.Impulse);
-        ElementalFire?.SpawnDustPlume(gOrigin, blast.Radius * 1.15f, 1.45f, new Color(0.68f, 0.64f, 0.59f));
-        ElementalFire?.SpawnGroundScorch(new Vector3(gOrigin.X, 0.02f, gOrigin.Z), blast.Radius * 0.85f);
+        // Inject crisp punchy fireball + shockwave + light translucent dust (never blanks out voxel rubble!)
+        float fireballRadius = Mathf.Clamp(blast.Radius * 0.54f, 1.8f, 4.2f);
+        ElementalFire?.InjectExplosionVolume(gOrigin, fireballRadius, 4.2f, 1.65f, Mathf.Clamp(blast.Impulse * 0.045f, 12f, 26f));
+        ElementalFire?.SpawnExplosionBoom(gOrigin, blast.Radius * 0.85f, blast.Impulse);
+        ElementalFire?.SpawnDustPlume(gOrigin, blast.Radius * 0.85f, 0.72f, new Color(0.68f, 0.64f, 0.59f));
+        ElementalFire?.SpawnGroundScorch(new Vector3(gOrigin.X, 0.02f, gOrigin.Z), blast.Radius * 0.80f);
 
         if (blast.FireSplashRadius > 0.25f)
-            ElementalFire?.IgniteAt(gOrigin, blast.FireSplashRadius, 1.35f);
+        {
+            ElementalFire?.IgniteAt(gOrigin, blast.FireSplashRadius * 0.72f, 1.05f);
+            if (Structural is IVoxelSandboxEngine voxel)
+                voxel.IgniteVoxelsAt(gOrigin, blast.FireSplashRadius * 0.85f, 2.0f);
+        }
 
         float trauma = Mathf.Clamp(blast.Radius / 10.5f, 0.28f, 1.0f);
         Camera?.AddTrauma(trauma);
@@ -428,6 +432,12 @@ public partial class SandboxServices : Node
     public void QuickSaveSnapshot()
     {
         if (Structural == null) return;
+        if (Structural is IVoxelSandboxEngine voxel)
+        {
+            Audio?.PlayUiClick(1.25f);
+            StatusToastRequested?.Invoke($"Voxel City Ready ({voxel.TotalSolidVoxels:N0} voxels) [F9 Reset]");
+            return;
+        }
         _quickSnapshot = Structural.ExportToBlueprint("quick_snapshot", "arena");
         if (Props != null) _quickSnapshot.Props = Props.ExportProps();
         try
@@ -445,6 +455,18 @@ public partial class SandboxServices : Node
 
     public void QuickLoadSnapshot()
     {
+        if (Structural is IVoxelSandboxEngine voxel)
+        {
+            ElementalFire?.ExtinguishAll();
+            FluidWater?.ClearAllWater();
+            Props?.ClearProps();
+            TimeRewind?.ClearHistory();
+            voxel.StampVoxelShowcaseCity();
+            Audio?.PlayUiClick(0.88f);
+            StatusToastRequested?.Invoke($"Voxel City Restored ({voxel.TotalSolidVoxels:N0} voxels) [F9]");
+            return;
+        }
+
         if (_quickSnapshot == null)
         {
             var path = Path.Combine(UserArenasDir, "_quicksave.json");

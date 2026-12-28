@@ -36,7 +36,10 @@ public enum ToolKind
     WreckingBall = 2,
     GodHand = 3,
     WaterTool = 4,
-    DropWeight = 5
+    DropWeight = 5,
+    ExplosiveBarrel = 6,
+    SpawnFire = 7,
+    MetalAnvil = 8
 }
 
 public enum WaterMode

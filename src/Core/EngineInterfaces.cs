@@ -50,6 +50,33 @@ public interface IStructuralEngine
     IEnumerable<int> GetAllActiveNodeIds();
 }
 
+/// <summary>
+/// Extended runtime contract for the Teardown-style 0.125m micro-voxel destruction engine.
+/// Enables kinetic Metal Anvil penetration, continuous static resting weight/pressure registration,
+/// voxel-by-voxel fire ignition, and brick-mortar / internal-fracture telemetry.
+/// </summary>
+public interface IVoxelSandboxEngine : IStructuralEngine
+{
+    bool ApplyAnvilPenetration(
+        Vector3 footCenterWorld,
+        Vector3 halfExtentsMeters,
+        float massKg,
+        float downwardSpeedMps,
+        out float remainingDownwardSpeedMps,
+        out int voxelsBroken);
+
+    void RegisterExternalWeightLoad(Vector3 worldCenter, float footprintRadiusMeters, float weightNewtons);
+    void IgniteVoxelsAt(Vector3 worldPos, float radiusMeters, float heatIntensity);
+    void StampVoxelShowcaseCity();
+
+    int TotalSolidVoxels { get; }
+    int ActiveVoxelIslandCount { get; }
+    int WholeBricksPoppedCount { get; }
+    int InternalBrickFracturesCount { get; }
+    int AnvilPenetrationsCount { get; }
+    int BurningVoxelCount { get; }
+}
+
 public interface IFluidWaterEngine
 {
     void EmitHoseStream(Vector3 origin, Vector3 velocity, int count);

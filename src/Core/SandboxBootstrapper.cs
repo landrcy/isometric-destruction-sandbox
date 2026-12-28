@@ -42,7 +42,7 @@ public partial class SandboxBootstrapper : Node3D
         ("DestructionSandbox.Camera.IsoCameraRig", "IsoCameraRig"),
         ("DestructionSandbox.Audio.DynamicAudioEngine", "DynamicAudioEngine"),
         ("DestructionSandbox.Rewind.TimeRewindEngine", "TimeRewindEngine"),
-        ("DestructionSandbox.Structural.StructuralEngine", "StructuralEngine"),
+        ("DestructionSandbox.Voxel.VoxelSandboxEngine", "VoxelSandboxEngine"),
         ("DestructionSandbox.Fluid.GpuWaterEngine", "GpuWaterEngine"),
         ("DestructionSandbox.Elemental.ElementalFireEngine", "ElementalFireEngine"),
         ("DestructionSandbox.Props.PropManager", "PropManager"),
@@ -152,6 +152,7 @@ public partial class SandboxBootstrapper : Node3D
     private string? _recordVideoDir;
     private bool _recordingVideo;
     private bool _videoLongMode;
+    private bool _videoKeyframesOnly;
     private int _videoTargetFrames = VideoTotalFrames;
     private int _videoFrame;
     private int _videoSavedFrames;
@@ -186,23 +187,27 @@ public partial class SandboxBootstrapper : Node3D
         services.Camera?.FocusOn(new Vector3(0f, 2.0f, 0f), 46.0f);
         services.QuickSaveSnapshot();
 
-        // 6. Check for CLI cinema video capture (--record-video=<dir> / --record-video-long=<dir>) or 11-shot verification
+        // 6. Check for CLI cinema video capture (--record-video=<dir> / --record-video-long=<dir> / --verify-voxel-shots=<dir>) or 11-shot verification
         string? longDir = ParseCliDirArg("--record-video-long");
-        _recordVideoDir = !string.IsNullOrWhiteSpace(longDir) ? longDir : ParseCliDirArg("--record-video");
+        string? voxelShotsDir = ParseCliDirArg("--verify-voxel-shots");
+        _recordVideoDir = !string.IsNullOrWhiteSpace(longDir)
+            ? longDir
+            : (!string.IsNullOrWhiteSpace(voxelShotsDir) ? voxelShotsDir : ParseCliDirArg("--record-video"));
         if (!string.IsNullOrWhiteSpace(_recordVideoDir))
         {
             Directory.CreateDirectory(_recordVideoDir);
             _recordingVideo = true;
-            _videoLongMode = !string.IsNullOrWhiteSpace(longDir);
+            _videoKeyframesOnly = !string.IsNullOrWhiteSpace(voxelShotsDir) && string.IsNullOrWhiteSpace(longDir);
+            _videoLongMode = !string.IsNullOrWhiteSpace(longDir) || _videoKeyframesOnly;
             _videoTargetFrames = _videoLongMode ? VideoLongTotalFrames : VideoTotalFrames;
             _videoFrame = 0;
             _videoSavedFrames = 0;
-            // Clean cinema presentation without HUD clutter during video capture
+            // Clean cinema presentation without HUD clutter during video capture (keep HUD on for shot 0 in keyframe audit? Keep clean cinema!)
             if (services.HudVisible)
                 services.ToggleHudVisible();
             services.Governor.AutoGovernorEnabled = false;
             services.ApplyQualityTier(QualityTier.High);
-            GD.Print($"[SandboxBootstrapper] Cinema video capture armed ({_videoTargetFrames} frames @ {VideoFps}fps, long={_videoLongMode}) -> {_recordVideoDir}");
+            GD.Print($"[SandboxBootstrapper] Cinema video capture armed ({_videoTargetFrames} frames @ {VideoFps}fps, long={_videoLongMode}, keyframesOnly={_videoKeyframesOnly}) -> {_recordVideoDir}");
             return;
         }
 
@@ -396,6 +401,15 @@ public partial class SandboxBootstrapper : Node3D
         services.ElementalFire?.ExtinguishAll();
         services.FluidWater?.ClearAllWater();
         services.TimeRewind?.ClearHistory();
+
+        if (structural is IVoxelSandboxEngine voxelEngine)
+        {
+            voxelEngine.StampVoxelShowcaseCity();
+            _initialPieces = voxelEngine.TotalSolidVoxels;
+            _initialProps = services.Props?.ExportProps().Count ?? 0;
+            GD.Print($"[SandboxBootstrapper] Stamped Teardown-Style Micro-Voxel City: {_initialPieces:N0} voxels across 4 buildings, {_initialProps} starter barrels.");
+            return;
+        }
 
         string starterDir = services.StarterBlueprintsDir;
         int totalPieces = 0;
@@ -596,13 +610,32 @@ public partial class SandboxBootstrapper : Node3D
             services.Camera?.FocusOn(target, size);
         }
 
-        // Capture frame_0000.jpg .. frame_{N-1}.jpg at JPG quality 0.92
-        Image? img = CaptureRawViewportImage();
-        if (img != null)
+        if (_videoKeyframesOnly)
         {
-            string framePath = Path.Combine(_recordVideoDir, $"frame_{f:D4}.jpg");
-            if (img.SaveJpg(framePath, 0.92f) == Error.Ok)
-                _videoSavedFrames++;
+            if (f == 0)
+            {
+                services.SetTool(ToolKind.MetalAnvil);
+                if (!services.HudVisible)
+                    services.ToggleHudVisible();
+            }
+            else if (f == 3 && services.HudVisible)
+            {
+                services.ToggleHudVisible();
+            }
+        }
+
+        // Capture frame_0000.jpg .. frame_{N-1}.jpg at JPG quality 0.92 (or 12 key moments in --verify-voxel-shots mode)
+        bool shouldCaptureFrame = !_videoKeyframesOnly
+            || f == 2 || f == 8 || f == 76 || f == 108 || f == 138 || f == 184 || f == 214 || f == 272 || f == 322 || f == 372 || f == 408 || f == 598;
+        if (shouldCaptureFrame)
+        {
+            Image? img = CaptureRawViewportImage();
+            if (img != null)
+            {
+                string framePath = Path.Combine(_recordVideoDir, $"frame_{f:D4}.jpg");
+                if (img.SaveJpg(framePath, 0.92f) == Error.Ok)
+                    _videoSavedFrames++;
+            }
         }
 
         int currentPulv = services.Structural?.ActivePulverizedCount ?? 0;
@@ -619,178 +652,206 @@ public partial class SandboxBootstrapper : Node3D
                     rw.RewindSpeedMultiplier = 1.8f;
             }
             _recordingVideo = false;
-            GD.Print($"[VIDEO_CAPTURE_DONE] frames={_videoFrame}, saved={_videoSavedFrames}, fps={VideoFps}, long={_videoLongMode}, peak_pulverized={_peakPulverizedCount}, static={services.Structural?.StaticPieceCount ?? 0}, water={services.FluidWater?.ActiveParticleCount ?? 0}");
+            string voxelExtra = services.Structural is IVoxelSandboxEngine vx
+                ? $", voxels={vx.TotalSolidVoxels}, islands={vx.ActiveVoxelIslandCount}, whole_bricks={vx.WholeBricksPoppedCount}, brick_fractures={vx.InternalBrickFracturesCount}, anvil_punches={vx.AnvilPenetrationsCount}, burning={vx.BurningVoxelCount}"
+                : string.Empty;
+            GD.Print($"[VIDEO_CAPTURE_DONE] frames={_videoFrame}, saved={_videoSavedFrames}, fps={VideoFps}, long={_videoLongMode}, peak_pulverized={_peakPulverizedCount}, static={services.Structural?.StaticPieceCount ?? 0}, water={services.FluidWater?.ActiveParticleCount ?? 0}{voxelExtra}");
             GetTree().Quit(0);
         }
     }
 
+    private static void DropShowcaseAnvil(SandboxServices services, Vector3 targetWorldPos, float dropHeightMeters, float massKg)
+    {
+        if (services.Props == null) return;
+        Vector3 spawnPos = new(targetWorldPos.X, MathF.Max(targetWorldPos.Y + 7.5f, dropHeightMeters), targetWorldPos.Z);
+        Node3D node = services.Props.SpawnProp("drop_weight", spawnPos, rotDeg: 25f);
+        if (node is DestructionSandbox.Props.VoxelAnvilBody anvil)
+        {
+            anvil.ConfigureAnvilMass(massKg);
+        }
+    }
+
     /// <summary>
-    /// 6-Act 25.0s (600 frames @ 24fps, true 1.0x real-time) feature showcase:
-    ///   Act 1 (0..78,   0.00-3.25s): Hero architectural overview glide across all 4 buildings
-    ///   Act 2 (79..168, 3.29-7.00s): Craftsman Cabin fire, slow rising/spreading/fading smoke & gravity collapse
-    ///   Act 3 (169..264,7.04-11.00s): Brick Warehouse Hollywood chain-reaction explosion & clearing smoke
-    ///   Act 4 (265..336,11.04-14.00s): 4-Story Office Tower corner pillar demolition & structural collapse wave
-    ///   Act 5 (337..415,14.04-17.29s): 3-stage Recursive Shatter-to-Pure-Dust + Bridge SSFR Water Flood & Steam
-    ///   Act 6 (416..599,17.33-25.00s): Continuous 2.0x Time Rewind restoring all 307 pieces cleanly back to pristine!
-    /// All destruction spans [3.33s..17.29s] = 13.96s (safely inside the 15.0s rewind buffer!).
+    /// 6-Act 25.0s (600 frames @ 24fps, true 1.0x real-time) Teardown-style Micro-Voxel Showcase:
+    ///   Act 1 (0..60,   0.00-2.50s): Hero architectural overview glide across all 4 0.125m micro-voxel buildings
+    ///   Act 2 (61..156, 2.54-6.50s): Brick Warehouse — medium side-wall blast pops WHOLE running-bond bricks along mortar seams,
+    ///                                then unobstructed 3.5t Forged Metal Anvil smashes glass skylight &amp; roof,
+    ///                                then heavy front-bay barrel blast fractures bricks mid-body (zero disappearing!)
+    ///   Act 3 (157..246,6.54-10.25s): Timber Cabin — voxel-by-voxel fire chars wood planks + 3.5t Anvil collapses gable roof &amp; stone chimney
+    ///   Act 4 (247..346,10.29-14.42s): 4-Story Office Tower — 8.0t Mega-Anvil punches floor-by-floor + corner barrel weight collapse
+    ///   Act 5 (347..424,14.46-17.67s): Steel Truss Bridge — 3.5t Anvil holds on StructuralSteel, then pier barrel + 8.0t Anvil buckles span
+    ///   Act 6 (425..599,17.71-25.00s): Continuous 2.15x Time Rewind restoring 100% of micro-voxels cleanly back to pristine!
+    /// All destruction spans [2.75s..17.67s] = 14.92s (safely inside the 15.0s rewind buffer!).
     /// </summary>
     private void StepLongPreviewTimeline(SandboxServices services, int f)
     {
-        // Act 1 (0..78, 3.25s): Stately establishing sweep across Craftsman Cabin, Office Tower, Steel Truss Bridge & Brick Warehouse
-        if (f <= 78)
+        IVoxelSandboxEngine? voxel = services.Structural as IVoxelSandboxEngine;
+
+        // Act 1 (0..60, 2.50s): Stately establishing sweep across all 4 detailed micro-voxel buildings
+        if (f <= 60)
         {
-            float t = f / 78.0f;
+            float t = f / 60.0f;
             float smooth = t * t * (3f - 2f * t);
             Vector3 target = new Vector3(
-                Mathf.Lerp(-7.5f, -5.5f, smooth),
-                Mathf.Lerp(3.0f, 3.2f, smooth),
-                Mathf.Lerp(-2.5f, 8.5f, smooth));
-            float size = Mathf.Lerp(46.0f, 31.0f, smooth);
+                Mathf.Lerp(-3.5f, 9.6f, smooth),
+                Mathf.Lerp(3.2f, 2.5f, smooth),
+                Mathf.Lerp(-2.0f, 5.4f, smooth));
+            float size = Mathf.Lerp(47.0f, 23.5f, smooth);
             services.Camera?.FocusOn(target, size);
         }
-        // Act 2 (79..168, 3.75s): Craftsman Cabin blaze, smooth rising/meandering/spreading/fading smoke & gravity collapse
-        else if (f <= 168)
+        // Act 2 (61..156, 4.00s): Brick Warehouse — whole mortar-popped bricks -> 3.5t Anvil skylight smash -> heavy mid-brick shatter!
+        else if (f <= 156)
         {
-            if (f == 80)
+            if (f == 66)
             {
-                services.ElementalFire?.IgniteAt(new Vector3(-10.8f, 1.5f, 13.6f), 4.8f, 2.3f);
-                services.ElementalFire?.IgniteAt(new Vector3(-11.2f, 3.0f, 12.2f), 4.0f, 2.1f);
-            }
-            else if (f == 116)
-            {
-                // Mid-burn collapse so timber & roof/metal crash down under true gravity while smoke rises & spreads
+                // Moderate single blast right against the solid East terracotta brick pier (x=14.05, z=5.95, away from front barrels!)
+                // Pops 40+ WHOLE intact running-bond bricks cleanly out with crisp stair-stepped wall edges!
                 services.TriggerBlast(new BlastEvent(
-                    WorldOrigin: new NumVec3(-10.5f, 1.6f, 12.8f),
-                    Radius: 4.4f,
-                    Impulse: 280f,
-                    StructuralDamage: 245f,
-                    FireSplashRadius: 3.4f
+                    WorldOrigin: new NumVec3(14.05f, 1.85f, 5.95f),
+                    Radius: 3.45f,
+                    Impulse: 195f,
+                    StructuralDamage: 138f,
+                    FireSplashRadius: 0f
+                ));
+            }
+            else if (f == 84)
+            {
+                // Heavy 3,500 kg Forged Metal Anvil dropped cleanly onto the intact glass skylight & warehouse roof!
+                DropShowcaseAnvil(services, new Vector3(10.0f, 5.0f, 5.0f), dropHeightMeters: 12.8f, massKg: 3500f);
+            }
+            else if (f == 130)
+            {
+                // Heavy front-bay barrel detonation -> fractures bricks mid-body in blast core while outer ring pops whole bricks!
+                services.TriggerBlast(new BlastEvent(
+                    WorldOrigin: new NumVec3(11.45f, 1.05f, 8.70f),
+                    Radius: 4.3f,
+                    Impulse: 340f,
+                    StructuralDamage: 295f,
+                    FireSplashRadius: 2.0f
                 ));
             }
 
-            float t = (f - 79) / 89.0f;
+            float t = (f - 61) / 95.0f;
             float smooth = t * t * (3f - 2f * t);
             Vector3 target = new Vector3(
-                Mathf.Lerp(-5.5f, 7.5f, smooth),
-                Mathf.Lerp(3.2f, 3.4f, smooth),
-                Mathf.Lerp(8.5f, 7.5f, smooth));
-            float size = Mathf.Lerp(31.0f, 36.0f, smooth);
+                Mathf.Lerp(9.6f, 10.2f, smooth),
+                Mathf.Lerp(2.5f, 2.2f, smooth),
+                Mathf.Lerp(5.4f, 5.2f, smooth));
+            float size = Mathf.Lerp(23.5f, 21.5f, smooth);
             services.Camera?.FocusOn(target, size);
         }
-        // Act 3 (169..264, 4.00s): Brick Warehouse Hollywood chain-reaction BOOM + watching smoke rise, spread & thin out
-        else if (f <= 264)
+        // Act 3 (157..246, 3.75s): Timber Craftsman Cabin — voxel-by-voxel fire, rising wispy smoke, 3.5t Anvil & stone chimney fall!
+        else if (f <= 246)
         {
-            if (f == 172)
+            if (f == 158)
             {
-                TriggerWarehouseHollywoodBoom(services);
+                // Ignite cedar timber planks & porch posts voxel-by-voxel + warm rising smoke
+                voxel?.IgniteVoxelsAt(new Vector3(-11.0f, 1.6f, 10.6f), 3.6f, 3.2f);
+                voxel?.IgniteVoxelsAt(new Vector3(-12.5f, 2.4f, 8.8f), 3.2f, 3.0f);
+                services.ElementalFire?.IgniteAt(new Vector3(-11.0f, 1.8f, 10.4f), 3.2f, 1.45f);
+                services.ElementalFire?.SpawnBurningFuelPuddle(new Vector3(-10.8f, 0.04f, 11.4f), 1.55f, 13.0f);
+            }
+            else if (f == 194)
+            {
+                // Drop 3,500 kg Forged Metal Anvil onto the burning gable roof -> punches straight through rafters & collapses roof/chimney!
+                DropShowcaseAnvil(services, new Vector3(-11.2f, 4.6f, 8.6f), dropHeightMeters: 15.5f, massKg: 3500f);
             }
 
-            float t = (f - 169) / 95.0f;
+            float t = (f - 157) / 89.0f;
             float smooth = t * t * (3f - 2f * t);
             Vector3 target = new Vector3(
-                Mathf.Lerp(7.5f, 3.5f, smooth),
-                Mathf.Lerp(3.4f, 4.0f, smooth),
-                Mathf.Lerp(7.5f, 3.0f, smooth));
-            float size = Mathf.Lerp(36.0f, 41.0f, smooth);
+                Mathf.Lerp(9.6f, -11.0f, Mathf.Min(1f, smooth * 2.4f)),
+                Mathf.Lerp(2.2f, 2.5f, smooth),
+                Mathf.Lerp(5.4f, 8.8f, Mathf.Min(1f, smooth * 2.4f)));
+            float size = Mathf.Lerp(22.0f, 23.5f, smooth);
             services.Camera?.FocusOn(target, size);
         }
-        // Act 4 (265..336, 3.00s): 4-Story Glass & Concrete Office Tower corner pillar demolition & collapse cascade
-        else if (f <= 336)
+        // Act 4 (247..346, 4.17s): 4-Story Concrete & Glass Office Tower — 8t Mega-Anvil floor-by-floor smash + corner weight collapse!
+        else if (f <= 346)
         {
-            if (f == 268)
+            if (f == 250)
             {
-                // Cut the front-right corner support columns of the Office Tower (GridPos -11,0,-5 -> world X=-22..-12, Z=-10..0)
-                services.Structural?.ApplyBlast(new BlastEvent(
-                    WorldOrigin: new NumVec3(-13.6f, 1.4f, -1.6f),
+                // Drop an 8,000 kg Mega Forged Metal Anvil directly onto the 4-story Tower roof bay!
+                DropShowcaseAnvil(services, new Vector3(-12.75f, 12.25f, -4.75f), dropHeightMeters: 21.5f, massKg: 8000f);
+            }
+            else if (f == 296)
+            {
+                // Detonate ground-floor corner Explosive Barrels to undermine the reinforced concrete corner columns
+                services.TriggerBlast(new BlastEvent(
+                    WorldOrigin: new NumVec3(-10.6f, 1.0f, -2.85f),
+                    Radius: 5.0f,
+                    Impulse: 440f,
+                    StructuralDamage: 360f,
+                    FireSplashRadius: 1.5f
+                ));
+            }
+            else if (f == 306)
+            {
+                services.TriggerBlast(new BlastEvent(
+                    WorldOrigin: new NumVec3(-14.5f, 1.0f, -2.35f),
                     Radius: 4.8f,
-                    Impulse: 390f,
-                    StructuralDamage: 380f,
+                    Impulse: 410f,
+                    StructuralDamage: 340f,
                     FireSplashRadius: 0f
                 ));
-                services.ElementalFire?.SpawnDustPlume(new Vector3(-13.6f, 1.6f, -1.6f), 3.4f, 1.15f, new Color(0.78f, 0.76f, 0.72f));
-            }
-            else if (f == 280)
-            {
-                services.Structural?.ApplyBlast(new BlastEvent(
-                    WorldOrigin: new NumVec3(-13.6f, 1.4f, -7.8f),
-                    Radius: 4.4f,
-                    Impulse: 350f,
-                    StructuralDamage: 350f,
-                    FireSplashRadius: 0f
-                ));
-                services.ElementalFire?.SpawnDustPlume(new Vector3(-13.6f, 1.6f, -7.8f), 3.2f, 1.05f, new Color(0.78f, 0.76f, 0.72f));
             }
 
-            float t = (f - 265) / 71.0f;
+            float t = (f - 247) / 99.0f;
             float smooth = t * t * (3f - 2f * t);
             Vector3 target = new Vector3(
-                Mathf.Lerp(3.5f, -9.5f, smooth),
-                Mathf.Lerp(4.0f, 4.4f, smooth),
-                Mathf.Lerp(3.0f, -4.5f, smooth));
-            float size = Mathf.Lerp(41.0f, 34.0f, smooth);
+                Mathf.Lerp(-11.0f, -14.2f, Mathf.Min(1f, smooth * 2.2f)),
+                Mathf.Lerp(2.5f, 5.6f, Mathf.Min(1f, smooth * 2.2f)),
+                Mathf.Lerp(8.8f, -6.2f, Mathf.Min(1f, smooth * 2.2f)));
+            float size = Mathf.Lerp(23.5f, 29.5f, smooth);
             services.Camera?.FocusOn(target, size);
         }
-        // Act 5 (337..415, 3.29s): 3-Stage Recursive Shatter-to-Pure-Dust + Bridge Pier Cut + Glossy SSFR Water Flood & Steam
-        else if (f <= 415)
+        // Act 5 (347..424, 3.25s): 16m Steel Warren-Truss Bridge — 3.5t Steel Durability Hold -> Pier Blast + 8t Mega-Anvil Collapse!
+        else if (f <= 424)
         {
-            if (f == 338)
+            if (f == 348)
             {
-                services.Structural?.PlacePiece(new GridPos(0, 0, 0), 0, "wall", "brick", runStressCheck: false);
-                services.Structural?.PlacePiece(new GridPos(1, 0, 0), 0, "wall", "wood", runStressCheck: false);
-                services.Structural?.PlacePiece(new GridPos(2, 0, 0), 0, "wall", "concrete", runStressCheck: false);
-
-                // Clean structural cut on the Steel Truss Bridge left pier + small ember bed for rising steam
-                var bridgeOrigin = new NumVec3(0.4f, 1.8f, -16.0f);
-                services.Structural?.ApplyBlast(new BlastEvent(bridgeOrigin, Radius: 4.0f, Impulse: 340f, StructuralDamage: 270f, FireSplashRadius: 0f));
-                services.ElementalFire?.IgniteAt(new Vector3(7.5f, 3.8f, -15.5f), 2.8f, 1.4f);
+                // 3.5t Anvil lands on intact Steel Truss Bridge -> asphalt crunches, StructuralSteel truss HOLDS!
+                DropShowcaseAnvil(services, new Vector3(7.0f, 6.625f, -15.75f), dropHeightMeters: 12.2f, massKg: 3500f);
             }
-            else if (f == 344)
+            else if (f == 372)
             {
-                // Stage 1: texture-aligned fracture chunks
-                services.Structural?.ApplyBlast(new BlastEvent(new NumVec3(2.0f, 1.0f, 0.0f), 4.2f, 220f, 460f, 0f));
-            }
-            else if (f == 368)
-            {
-                // Stage 2: crush chunks into crumbs + SSFR water flood #1 across the bridge
-                services.Structural?.ApplyDamageToDebrisAt(new Vector3(2.0f, 0.6f, 0.5f), 5.5f, 110f, 75f, allowInstantPulverize: false);
-                int bridgeBurst = IsHeadlessDummy() ? 240 : (IsSoftwareVulkan() ? 950 : 2800);
-                services.FluidWater?.EmitFloodBurst(new Vector3(8.0f, 5.8f, -16.0f), bridgeBurst, 2.1f);
-            }
-            else if (f == 392)
-            {
-                // Stage 3: further break chunks into solid micro-crumbs (no instant dust vaporization; older rubble fades to dust after resting) + water flood #2
-                services.Structural?.ApplyDamageToDebrisAt(new Vector3(2.0f, 0.6f, 0.5f), 5.8f, 160f, 95f, allowInstantPulverize: false);
-
-                int bridgeBurst2 = IsHeadlessDummy() ? 180 : (IsSoftwareVulkan() ? 700 : 2000);
-                services.FluidWater?.EmitFloodBurst(new Vector3(11.0f, 5.4f, -16.0f), bridgeBurst2, 1.9f);
+                // Detonate centered inside the left stone pier arch (Z=-15.75) -> blows BOTH pier legs so 16m bridge snaps & pitches into crater!
+                services.TriggerBlast(new BlastEvent(
+                    WorldOrigin: new NumVec3(0.35f, 1.35f, -15.75f),
+                    Radius: 4.9f,
+                    Impulse: 440f,
+                    StructuralDamage: 380f,
+                    FireSplashRadius: 1.5f
+                ));
+                DropShowcaseAnvil(services, new Vector3(5.8f, 6.625f, -15.75f), dropHeightMeters: 14.5f, massKg: 8000f);
             }
 
-            float t = (f - 337) / 78.0f;
+            float t = (f - 347) / 77.0f;
             float smooth = t * t * (3f - 2f * t);
             Vector3 target = new Vector3(
-                Mathf.Lerp(-9.5f, 3.5f, smooth),
-                Mathf.Lerp(4.4f, 1.8f, smooth),
-                Mathf.Lerp(-4.5f, -5.5f, smooth));
-            float size = Mathf.Lerp(34.0f, 31.0f, smooth);
+                Mathf.Lerp(-14.2f, 6.5f, Mathf.Min(1f, smooth * 2.2f)),
+                Mathf.Lerp(5.6f, 3.4f, smooth),
+                Mathf.Lerp(-6.2f, -15.5f, Mathf.Min(1f, smooth * 2.2f)));
+            float size = Mathf.Lerp(29.5f, 27.5f, smooth);
             services.Camera?.FocusOn(target, size);
         }
-        // Act 6 (416..599, 7.67s @ 2.0x rewind = 15.33s rewound): Full continuous Time Rewind restoring EVERY structure cleanly!
+        // Act 6 (425..599, 7.29s @ 2.15x rewind = 15.68s rewound): Full continuous Time Rewind restoring EVERY micro-voxel cleanly!
         else
         {
-            if (f == 416 && services.TimeRewind != null)
+            if (f == 425 && services.TimeRewind != null)
             {
                 if (services.TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw)
-                    rw.RewindSpeedMultiplier = 2.0f;
+                    rw.RewindSpeedMultiplier = 2.15f;
                 services.TimeRewind.SetRewindHeld(true);
             }
 
-            float t = (f - 416) / 183.0f;
+            float t = (f - 425) / 174.0f;
             float smooth = t * t * (3f - 2f * t);
             Vector3 target = new Vector3(
-                Mathf.Lerp(3.5f, 0.0f, smooth),
-                Mathf.Lerp(1.8f, 2.2f, smooth),
-                Mathf.Lerp(-5.5f, 0.0f, smooth));
-            float size = Mathf.Lerp(31.0f, 47.0f, smooth);
+                Mathf.Lerp(6.5f, -1.5f, smooth),
+                Mathf.Lerp(3.4f, 3.0f, smooth),
+                Mathf.Lerp(-15.5f, -1.5f, smooth));
+            float size = Mathf.Lerp(27.5f, 47.0f, smooth);
             services.Camera?.FocusOn(target, size);
         }
     }

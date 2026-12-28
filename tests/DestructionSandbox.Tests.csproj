@@ -18,5 +18,14 @@
     <Compile Include="../src/Fluid/FluidSpatialCore.cs" LinkBase="Engine/Fluid" />
     <Compile Include="../src/Elemental/ThermalHeatCore.cs" LinkBase="Engine/Elemental" />
     <Compile Include="../src/Rewind/TimeRewindCore.cs" LinkBase="Engine/Rewind" />
+    <Compile Include="../src/Voxel/VoxelTypes.cs" LinkBase="Engine/Voxel" />
+    <Compile Include="../src/Voxel/VoxelMaterialTable.cs" LinkBase="Engine/Voxel" />
+    <Compile Include="../src/Voxel/VoxelChunk.cs" LinkBase="Engine/Voxel" />
+    <Compile Include="../src/Voxel/VoxelWorldCore.cs" LinkBase="Engine/Voxel" />
+    <Compile Include="../src/Voxel/VoxelDestructionSolver.cs" LinkBase="Engine/Voxel" />
+    <Compile Include="../src/Voxel/VoxelStructuralSolver.cs" LinkBase="Engine/Voxel" />
+    <Compile Include="../src/Voxel/VoxelFireSolver.cs" LinkBase="Engine/Voxel" />
+    <Compile Include="../src/Voxel/VoxelGreedyMesher.cs" LinkBase="Engine/Voxel" />
+    <Compile Include="../src/Voxel/VoxelArchitectureBuilder.cs" LinkBase="Engine/Voxel" />
   </ItemGroup>
 </Project>

@@ -6,6 +6,7 @@ using System.Linq;
 using System.Reflection;
 using DestructionSandbox.Core;
 using DestructionSandbox.Data;
+using DestructionSandbox.Tools;
 using Godot;
 
 namespace DestructionSandbox.UI;
@@ -74,9 +75,8 @@ public partial class MinimalSandboxHud : CanvasLayer
     private readonly Dictionary<ToolKind, Button> _toolButtons = new();
     private Button _detonateInlineBtn = null!;
     private Button _detonateHeaderBtn = null!;
-    private HBoxContainer _waterModeGroup = null!;
-    private Button _waterHoseBtn = null!;
-    private Button _waterFloodBtn = null!;
+    private HBoxContainer _anvilTierGroup = null!;
+    private Button[] _anvilTierButtons = Array.Empty<Button>();
 
     // 2. Top-Right Wind Dial
     private PanelContainer _windCard = null!;
@@ -122,7 +122,7 @@ public partial class MinimalSandboxHud : CanvasLayer
     private int _lastSliceLayer = int.MinValue;
     private string _lastMaterialId = "";
     private string _lastPieceId = "";
-    private WaterMode _lastWaterMode = WaterMode.FireHose;
+    private int _lastAnvilTierIndex = -1;
     private int _lastArmedC4Count = -1;
     private float _c4PollAccum;
 
@@ -276,14 +276,14 @@ public partial class MinimalSandboxHud : CanvasLayer
             UpdatePieceSelectionVisuals();
         }
 
-        var wMode = svc.Catalog.Tools.Water.Mode;
-        if (_lastWaterMode != wMode)
+        int anvilTier = ToolController.Instance?.Anvil?.SelectedTierIndex ?? AnvilTool.DefaultTierIndex;
+        if (_lastAnvilTierIndex != anvilTier)
         {
-            _lastWaterMode = wMode;
-            UpdateWaterModeVisuals();
+            _lastAnvilTierIndex = anvilTier;
+            UpdateAnvilTierVisuals();
         }
 
-        // Poll C4 armed count at 10Hz via cached ToolController binding
+        // Poll placed explosive barrel / armed charge count at 10Hz via ToolController
         _c4PollAccum += unscaledDt;
         if (_c4PollAccum >= 0.10f)
         {
@@ -709,7 +709,7 @@ public partial class MinimalSandboxHud : CanvasLayer
             (SandboxMode.Build, "Build", "Live physics piece snapping with instant stress preview"),
             (SandboxMode.PrebuiltStamp, "Prebuilts", "Stamp starter or custom JSON blueprints & manage arenas"),
             (SandboxMode.PropPlace, "Props", "Place explosive barrels, fuel tanks, and drop-weights"),
-            (SandboxMode.Tool, "Tools", "Demolition tools: Cannon, C4, Wrecking Ball, God-Hand, Water, Drop-Weight")
+            (SandboxMode.Tool, "Tools", "Focused voxel demolition weapons: [1] Explosive Barrel, [2] Spawn Fire, [3] Metal Anvil")
         ];
 
         foreach (var (mode, label, tip) in modes)
@@ -730,7 +730,7 @@ public partial class MinimalSandboxHud : CanvasLayer
             modeRow.AddChild(btn);
         }
 
-        // Right-aligned Build context controls (Materials + Rotate + Y-Slice) & armed C4 alert badge
+        // Right-aligned Build context controls (Materials + Rotate + Y-Slice) & armed barrel alert badge
         var spacer = new Control
         {
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
@@ -773,7 +773,7 @@ public partial class MinimalSandboxHud : CanvasLayer
         _buildMetaStrip.AddChild(sliceUp);
         modeRow.AddChild(_buildMetaStrip);
 
-        _detonateHeaderBtn = UiThemeFactory.CreatePillButton("Detonate [G]", false, "Detonate all armed C4 charges (G)", 11, 10, 4);
+        _detonateHeaderBtn = UiThemeFactory.CreatePillButton("Detonate (G)", false, "Detonate all placed explosive barrels (G)", 11, 10, 4);
         UiThemeFactory.ApplyAccentButtonStyle(
             _detonateHeaderBtn,
             UiThemeFactory.AccentVermilion,
@@ -910,29 +910,42 @@ public partial class MinimalSandboxHud : CanvasLayer
     private Control BuildToolsRow()
     {
         var row = new HBoxContainer();
-        row.AddThemeConstantOverride("separation", 4);
+        row.AddThemeConstantOverride("separation", 5);
 
-        (ToolKind Tool, string Label, string Tip)[] tools =
+        (ToolKind Tool, string Label, string Tip, Color Swatch)[] tools =
         [
-            (ToolKind.Cannon, "Cannon", "Click-drag slingshot cannon with ballistic arc"),
-            (ToolKind.RemoteC4, "C4", "Stick remote C4 charges onto surfaces · Press G to detonate"),
-            (ToolKind.WreckingBall, "Wrecking Ball", "Click-drag overhead crane anchor to swing 650 kg wrecking ball"),
-            (ToolKind.GodHand, "God-Hand", "Lift/fling debris or hold-pull intact pieces to rip them free"),
-            (ToolKind.WaterTool, "Water", "GPU PBF Fire Hose & Flood Dump · RMB toggles mode"),
-            (ToolKind.DropWeight, "Drop-Weight", "Click to drop a 1,400 kg demolition weight from overhead")
+            (
+                ToolKind.ExplosiveBarrel,
+                "[1] Explosive Barrel",
+                "Left-click to place physical explosive barrels · Right-click or G to detonate chain reactions",
+                UiThemeFactory.AccentVermilion
+            ),
+            (
+                ToolKind.SpawnFire,
+                "[2] Spawn Fire",
+                "Click or hold-drag to ignite voxels, spawn burning fuel puddles, and cook off barrels",
+                UiThemeFactory.AccentAmber
+            ),
+            (
+                ToolKind.MetalAnvil,
+                "[3] Metal Anvil",
+                "Left-click to drop a heavy forged cast-iron anvil from overhead · R or Right-click cycles weight",
+                new Color(0.54f, 0.59f, 0.65f, 1.0f)
+            )
         ];
 
-        foreach (var (tool, label, tip) in tools)
+        foreach (var (tool, label, tip, swatch) in tools)
         {
             var t = tool;
             var btn = UiThemeFactory.CreatePillButton(label, true, tip, 11, 10, 5);
+            btn.Icon = UiThemeFactory.BuildSwatchTexture(swatch, 9);
             btn.Pressed += () => Services?.SetTool(t);
             _toolButtons[t] = btn;
             row.AddChild(btn);
 
-            if (t == ToolKind.RemoteC4)
+            if (t == ToolKind.ExplosiveBarrel)
             {
-                _detonateInlineBtn = UiThemeFactory.CreatePillButton("Detonate [G]", false, "Trigger armed C4 charges (G)", 11, 9, 5);
+                _detonateInlineBtn = UiThemeFactory.CreatePillButton("Detonate (G)", false, "Detonate placed explosive barrels (G)", 11, 9, 5);
                 UiThemeFactory.ApplyAccentButtonStyle(
                     _detonateInlineBtn,
                     UiThemeFactory.AccentVermilion,
@@ -944,20 +957,30 @@ public partial class MinimalSandboxHud : CanvasLayer
                 row.AddChild(_detonateInlineBtn);
             }
 
-            if (t == ToolKind.WaterTool)
+            if (t == ToolKind.MetalAnvil)
             {
-                _waterModeGroup = new HBoxContainer { Visible = false };
-                _waterModeGroup.AddThemeConstantOverride("separation", 3);
+                _anvilTierGroup = new HBoxContainer { Visible = false };
+                _anvilTierGroup.AddThemeConstantOverride("separation", 3);
+                _anvilTierGroup.AddChild(UiThemeFactory.CreateHairlineVDivider(18f));
 
-                _waterHoseBtn = UiThemeFactory.CreatePillButton("Hose", true, "High-pressure Fire Hose stream (shatters glass, extinguishes fire)", 10, 7, 4);
-                _waterHoseBtn.Pressed += () => SetWaterMode(WaterMode.FireHose);
+                (string PillLabel, string TierTip)[] tierPills =
+                [
+                    ("1.5t", "1,500 kg — Standard Cast-Iron Anvil"),
+                    ("3.5t", "3,500 kg — Heavy Forged Anvil (Default)"),
+                    ("8.0t", "8,000 kg — Mega Industrial Drop-Anvil")
+                ];
 
-                _waterFloodBtn = UiThemeFactory.CreatePillButton("Flood", true, "Instant massive Flood Dump water burst", 10, 7, 4);
-                _waterFloodBtn.Pressed += () => SetWaterMode(WaterMode.FloodDump);
+                _anvilTierButtons = new Button[tierPills.Length];
+                for (int i = 0; i < tierPills.Length; i++)
+                {
+                    int idx = i;
+                    var tierBtn = UiThemeFactory.CreatePillButton(tierPills[i].PillLabel, true, tierPills[i].TierTip, 10, 7, 4);
+                    tierBtn.Pressed += () => SelectAnvilWeightTier(idx);
+                    _anvilTierButtons[i] = tierBtn;
+                    _anvilTierGroup.AddChild(tierBtn);
+                }
 
-                _waterModeGroup.AddChild(_waterHoseBtn);
-                _waterModeGroup.AddChild(_waterFloodBtn);
-                row.AddChild(_waterModeGroup);
+                row.AddChild(_anvilTierGroup);
             }
         }
 
@@ -1129,19 +1152,19 @@ public partial class MinimalSandboxHud : CanvasLayer
 
         (string Key, string Desc)[] hotkeys =
         [
+            ("[1] Barrel", "Place Explosive Barrel (LMB)"),
+            ("[2] Fire", "Spawn Voxel Fire (Click / Drag)"),
+            ("[3] Anvil", "Drop Metal Anvil (LMB)"),
+            ("R / RMB", "Cycle Anvil Weight (1.5t / 3.5t / 8.0t)"),
+            ("G / RMB", "Detonate Barrels"),
+            ("Hold Ctrl+Z", "Time Rewind (15s)"),
+            ("Space", "Slow-Mo (0.25x / 1.0x)"),
+            ("V", "Pressure / Stress View"),
+            ("F9", "Reset City"),
             ("WASD / MMB", "Pan Camera"),
-            ("Q / E", "Rotate Camera 90°"),
-            ("Scroll", "Ortho Zoom"),
-            ("PgUp/Dn · Shift+Scr", "Y-Layer Cutaway"),
-            ("LMB / RMB", "Place / Pullout (Build)"),
-            ("R / 1–5 (1–6)", "Rotate 90° / Material (Tool)"),
-            ("G", "Detonate Armed C4"),
-            ("Space", "Slow-Mo 0.25x / 1.0x"),
-            ("Hold Ctrl+Z", "15s Continuous Rewind"),
-            ("V", "Structural Stress Heatmap"),
-            ("H", "Hide HUD (Clean Render)"),
-            ("F1", "Live Engine Customizer"),
-            ("F5 / F9", "Quick Save / Restore")
+            ("Q / E / Scroll", "Rotate Camera 90° / Zoom"),
+            ("PgUp / PgDn", "Y-Layer Cutaway"),
+            ("H / F1", "Hide HUD / Engine Customizer")
         ];
 
         foreach (var (k, d) in hotkeys)
@@ -1601,15 +1624,25 @@ public partial class MinimalSandboxHud : CanvasLayer
         Services?.Audio?.PlayUiClick(1.02f);
     }
 
-    private void SetWaterMode(WaterMode mode)
+    private void SelectAnvilWeightTier(int tierIndex)
     {
-        var svc = Services;
-        if (svc == null) return;
-        svc.Catalog.Tools.Water.Mode = mode;
-        _lastWaterMode = mode;
-        svc.NotifyCatalogEdited();
-        UpdateWaterModeVisuals();
-        svc.Audio?.PlayUiClick(1.1f);
+        var anvil = ToolController.Instance?.Anvil;
+        if (anvil != null)
+        {
+            anvil.SetWeightTier(tierIndex);
+            _lastAnvilTierIndex = anvil.SelectedTierIndex;
+        }
+        else
+        {
+            _lastAnvilTierIndex = Math.Clamp(tierIndex, 0, AnvilTool.WeightTiers.Length - 1);
+        }
+
+        if (Services != null && (Services.ActiveMode != SandboxMode.Tool || Services.ActiveTool != ToolKind.MetalAnvil))
+        {
+            Services.SetTool(ToolKind.MetalAnvil);
+        }
+
+        UpdateAnvilTierVisuals();
     }
 
     private void ApplyWindPreset(float speed, float gust, string toast)
@@ -1638,11 +1671,18 @@ public partial class MinimalSandboxHud : CanvasLayer
 
     private void ClearToolControllerState()
     {
-        ResolveToolController();
-        if (_toolControllerNode != null && _clearToolStateMethod != null)
+        if (ToolController.Instance != null)
         {
-            try { _clearToolStateMethod.Invoke(_toolControllerNode, null); }
-            catch { /* non-fatal */ }
+            ToolController.Instance.ClearAllToolState();
+        }
+        else
+        {
+            ResolveToolController();
+            if (_toolControllerNode != null && _clearToolStateMethod != null)
+            {
+                try { _clearToolStateMethod.Invoke(_toolControllerNode, null); }
+                catch { /* non-fatal */ }
+            }
         }
         _lastArmedC4Count = 0;
         UpdateArmedC4Badges(0);
@@ -1650,6 +1690,15 @@ public partial class MinimalSandboxHud : CanvasLayer
 
     private void TriggerDetonateC4()
     {
+        if (ToolController.Instance != null)
+        {
+            ToolController.Instance.DetonateAll();
+            int remaining = ToolController.Instance.ArmedC4Count;
+            _lastArmedC4Count = remaining;
+            UpdateArmedC4Badges(remaining);
+            return;
+        }
+
         ResolveToolController();
         if (_toolControllerNode != null && _detonateMethod != null)
         {
@@ -1662,7 +1711,7 @@ public partial class MinimalSandboxHud : CanvasLayer
             }
             catch (Exception ex)
             {
-                GD.PushWarning($"[MinimalSandboxHud] C4 detonation invoke warning: {ex.Message}");
+                GD.PushWarning($"[MinimalSandboxHud] Detonation invoke warning: {ex.Message}");
             }
         }
     }
@@ -1682,6 +1731,9 @@ public partial class MinimalSandboxHud : CanvasLayer
 
     private int QueryArmedC4Count()
     {
+        if (ToolController.Instance != null)
+            return ToolController.Instance.ArmedC4Count;
+
         ResolveToolController();
         if (_toolControllerNode == null || _armedC4Prop == null) return 0;
         try
@@ -1710,7 +1762,7 @@ public partial class MinimalSandboxHud : CanvasLayer
         UpdatePieceSelectionVisuals();
         UpdateMaterialSelectionVisuals();
         UpdatePropSelectionVisuals();
-        UpdateWaterModeVisuals();
+        UpdateAnvilTierVisuals();
         SyncWindVisuals();
         UpdateArmedC4Badges(QueryArmedC4Count());
     }
@@ -1735,8 +1787,8 @@ public partial class MinimalSandboxHud : CanvasLayer
         foreach (var kv in _toolButtons)
             kv.Value.SetPressedNoSignal(kv.Key == tool);
 
-        _waterModeGroup.Visible = tool == ToolKind.WaterTool;
-        UpdateWaterModeVisuals();
+        _anvilTierGroup.Visible = tool == ToolKind.MetalAnvil;
+        UpdateAnvilTierVisuals();
         QueueResponsiveLayout();
     }
 
@@ -1779,7 +1831,7 @@ public partial class MinimalSandboxHud : CanvasLayer
         RebuildMaterialSwatches();
         SyncCinemaStripVisuals();
         SyncWindVisuals();
-        UpdateWaterModeVisuals();
+        UpdateAnvilTierVisuals();
         QueueResponsiveLayout();
     }
 
@@ -1851,17 +1903,20 @@ public partial class MinimalSandboxHud : CanvasLayer
             kv.Value.SetPressedNoSignal(string.Equals(kv.Key, sel, StringComparison.OrdinalIgnoreCase));
     }
 
-    private void UpdateWaterModeVisuals()
+    private void UpdateAnvilTierVisuals()
     {
-        var mode = Services?.Catalog.Tools.Water.Mode ?? WaterMode.FireHose;
-        _waterHoseBtn.SetPressedNoSignal(mode == WaterMode.FireHose);
-        _waterFloodBtn.SetPressedNoSignal(mode == WaterMode.FloodDump);
+        int activeIdx = ToolController.Instance?.Anvil?.SelectedTierIndex
+            ?? (_lastAnvilTierIndex >= 0 ? _lastAnvilTierIndex : AnvilTool.DefaultTierIndex);
+        _lastAnvilTierIndex = activeIdx;
+
+        for (int i = 0; i < _anvilTierButtons.Length; i++)
+            _anvilTierButtons[i].SetPressedNoSignal(i == activeIdx);
     }
 
     private void UpdateArmedC4Badges(int armedCount)
     {
         bool hasArmed = armedCount > 0;
-        string text = hasArmed ? $"Detonate ({armedCount}) [G]" : "Detonate [G]";
+        string text = armedCount > 1 ? $"Detonate ×{armedCount} (G)" : "Detonate (G)";
         _detonateInlineBtn.Text = text;
         _detonateHeaderBtn.Text = text;
 

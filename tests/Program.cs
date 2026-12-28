@@ -23,6 +23,7 @@ internal static class Program
         TimeRewindTests.Register(runner);
         ThermalHeatTests.Register(runner);
         FluidSpatialTests.Register(runner);
+        VoxelEngineTests.Register(runner);
 
         return runner.PrintSummary();
     }

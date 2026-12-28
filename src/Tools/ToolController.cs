@@ -25,12 +25,18 @@ public partial class ToolController : Node3D
     private GodHandTool _godHandTool = null!;
     private WaterTool _waterTool = null!;
     private DropWeightTool _dropWeightTool = null!;
+    private BarrelTool _barrelTool = null!;
+    private FireTool _fireTool = null!;
+    private AnvilTool _anvilTool = null!;
 
     private IDemolitionTool? _activeHandler;
     private PropManager? _boundPropManager;
 
     public C4Tool C4 => _c4Tool;
-    public int ArmedC4Count => _c4Tool?.ArmedCount ?? 0;
+    public BarrelTool Barrels => _barrelTool;
+    public FireTool Fire => _fireTool;
+    public AnvilTool Anvil => _anvilTool;
+    public int ArmedC4Count => (_c4Tool?.ArmedCount ?? 0) + (_barrelTool?.PlacedBarrelCount ?? 0);
     public event Action<int>? ArmedC4CountChanged;
 
     public override void _Ready()
@@ -46,6 +52,9 @@ public partial class ToolController : Node3D
         _godHandTool = new GodHandTool();
         _waterTool = new WaterTool();
         _dropWeightTool = new DropWeightTool();
+        _barrelTool = new BarrelTool();
+        _fireTool = new FireTool();
+        _anvilTool = new AnvilTool();
 
         RegisterTool(_cannonTool);
         RegisterTool(_c4Tool);
@@ -53,8 +62,12 @@ public partial class ToolController : Node3D
         RegisterTool(_godHandTool);
         RegisterTool(_waterTool);
         RegisterTool(_dropWeightTool);
+        RegisterTool(_barrelTool);
+        RegisterTool(_fireTool);
+        RegisterTool(_anvilTool);
 
         _c4Tool.ArmedCountChanged += OnC4CountChanged;
+        _barrelTool.PlacedBarrelCountChanged += OnC4CountChanged;
 
         var services = SandboxServices.Instance;
         if (services != null)
@@ -73,6 +86,8 @@ public partial class ToolController : Node3D
 
         if (_c4Tool != null)
             _c4Tool.ArmedCountChanged -= OnC4CountChanged;
+        if (_barrelTool != null)
+            _barrelTool.PlacedBarrelCountChanged -= OnC4CountChanged;
 
         if (_boundPropManager != null)
         {
@@ -106,7 +121,7 @@ public partial class ToolController : Node3D
 
     private void OnC4CountChanged(int count)
     {
-        ArmedC4CountChanged?.Invoke(count);
+        ArmedC4CountChanged?.Invoke(ArmedC4Count);
     }
 
     private void OnModeChanged(SandboxMode mode)
@@ -137,8 +152,17 @@ public partial class ToolController : Node3D
         _activeHandler?.OnActivated();
     }
 
-    public void DetonateC4() => _c4Tool?.DetonateAll();
-    public void DetonateAll() => _c4Tool?.DetonateAll();
+    public void DetonateC4()
+    {
+        _c4Tool?.DetonateAll();
+        _barrelTool?.DetonateBarrels();
+    }
+
+    public void DetonateAll()
+    {
+        _c4Tool?.DetonateAll();
+        _barrelTool?.DetonateBarrels();
+    }
 
     public void ClearAllToolState()
     {
@@ -187,7 +211,7 @@ public partial class ToolController : Node3D
     }
 
     /// <summary>
-    /// Unified debris-shatter dispatcher shared across Cannon, C4, Wrecking Ball, and God-Hand:
+    /// Unified debris-shatter dispatcher shared across tools:
     /// damages an explicitly struck shard body first, then sweeps resting rubble & nearby crumbs.
     /// </summary>
     public int ApplyToolDebrisImpact(
@@ -230,12 +254,18 @@ public partial class ToolController : Node3D
         var services = SandboxServices.Instance;
         if (services == null) return;
 
-        // Global tactical C4 detonation works regardless of active mode/tool
+        // Global tactical detonation (G) detonates placed Explosive Barrels and C4
         if (@event.IsActionPressed("detonate_c4"))
         {
+            int det = 0;
             if (_c4Tool.ArmedCount > 0)
             {
                 _c4Tool.DetonateAll();
+                det++;
+            }
+            det += _barrelTool.DetonateBarrels();
+            if (det > 0)
+            {
                 GetViewport().SetInputAsHandled();
             }
             return;
@@ -244,17 +274,14 @@ public partial class ToolController : Node3D
         if (services.ActiveMode != SandboxMode.Tool)
             return;
 
-        // Quick-select demolition tools 1..6 when in Tool mode
+        // Quick-select focused voxel weapons 1..3 (Barrel, Fire, Metal Anvil)
         if (@event is InputEventKey key && key.Pressed && !key.Echo && !key.CtrlPressed && !key.AltPressed && !key.MetaPressed)
         {
             ToolKind? hotkeyTool = key.Keycode switch
             {
-                Key.Key1 => ToolKind.Cannon,
-                Key.Key2 => ToolKind.RemoteC4,
-                Key.Key3 => ToolKind.WreckingBall,
-                Key.Key4 => ToolKind.GodHand,
-                Key.Key5 => ToolKind.WaterTool,
-                Key.Key6 => ToolKind.DropWeight,
+                Key.Key1 => ToolKind.ExplosiveBarrel,
+                Key.Key2 => ToolKind.SpawnFire,
+                Key.Key3 => ToolKind.MetalAnvil,
                 _ => null
             };
             if (hotkeyTool.HasValue)
@@ -292,6 +319,12 @@ public partial class ToolController : Node3D
         var services = SandboxServices.Instance;
         if (services == null || services.ActiveMode != SandboxMode.Tool || _activeHandler == null)
             return;
+
+        if (!services.HudVisible)
+        {
+            _activeHandler.ClearActiveState();
+            return;
+        }
 
         Camera3D? cam = ResolveActiveCamera();
         if (cam == null) return;

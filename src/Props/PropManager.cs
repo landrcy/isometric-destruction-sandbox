@@ -56,7 +56,7 @@ public partial class PropManager : Node3D, IPropManager
         InteractivePropBody prop = spec.Id.ToLowerInvariant() switch
         {
             "fuel_tank" => new FuelTankBody(),
-            "drop_weight" => new DropWeightBody(),
+            "drop_weight" or "metal_anvil" => new VoxelAnvilBody(),
             _ => new ExplosiveBarrelBody()
         };
 

@@ -1,0 +1,715 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Numerics;
+using DestructionSandbox.Voxel;
+
+namespace DestructionSandbox.Tests;
+
+public static class VoxelEngineTests
+{
+    private const string Suite = "Micro-Voxel Destruction, Structure, Fire, Mesher & Rewind";
+
+    public static void Register(TestRunner runner)
+    {
+        Console.WriteLine();
+        Console.WriteLine($"[{Suite}]");
+
+        runner.Run(Suite, "VoxelChunk & VoxelWorldCore: O(1) bounds, cross-chunk dirty propagation, UnitId wrap & 3D DDA raycast", () =>
+        {
+            var world = new VoxelWorldCore();
+            world.SetVoxel(new VoxelCoord(15, 0, 5), VoxelCell.Create(VoxelMaterial.Brick, 1));
+            world.SetVoxel(new VoxelCoord(15, 9, 5), VoxelCell.Create(VoxelMaterial.Brick, 1));
+            world.SetVoxel(new VoxelCoord(16, 0, 5), VoxelCell.Create(VoxelMaterial.Brick, 2));
+
+            VoxelChunk c0 = world.Chunks[new ChunkCoord(0, 0, 0)];
+            VoxelChunk c1 = world.Chunks[new ChunkCoord(1, 0, 0)];
+            Assert.Equal(2, c0.SolidCount, "Chunk (0,0,0) SolidCount");
+            Assert.Equal(0, c0.MinLocalY, "Chunk (0,0,0) MinLocalY");
+            Assert.Equal(9, c0.MaxLocalY, "Chunk (0,0,0) MaxLocalY");
+
+            // Remove top voxel -> MaxLocalY updates in O(1) to 0.
+            world.SetVoxel(new VoxelCoord(15, 9, 5), VoxelCell.Air);
+            Assert.Equal(0, c0.MaxLocalY, "MaxLocalY updated to 0 after removing top voxel");
+
+            // Clear dirty flags and mutate boundary voxel (15,0,5) -> neighbor chunk (1,0,0) must become MeshDirty!
+            world.DirtyChunks.Clear();
+            c0.MarkClean();
+            c1.MarkClean();
+
+            world.SetVoxel(new VoxelCoord(15, 0, 5), VoxelCell.Air, recordMutation: true, simTime: 1.0f);
+            Assert.True(world.DirtyChunks.Contains(new ChunkCoord(0, 0, 0)), "Chunk (0,0,0) marked dirty");
+            Assert.True(world.DirtyChunks.Contains(new ChunkCoord(1, 0, 0)), "Neighbor chunk (1,0,0) marked dirty across seam");
+            Assert.True(c1.MeshDirty, "Neighbor chunk MeshDirty = true for seamless cross-chunk faces & AO");
+            Assert.Equal(1, world.SolidVoxelCount, "SolidVoxelCount == 1");
+
+            // AllocateUnitId cycles 1..65535 without ever returning 0.
+            world.ClearAll();
+            ushort firstId = world.AllocateUnitId();
+            Assert.Equal((ushort)1, firstId, "First allocated UnitId must be 1");
+            for (int i = 0; i < 66000; i++)
+            {
+                Assert.NotEqual((ushort)0, world.AllocateUnitId(), "AllocateUnitId must never return 0");
+            }
+
+            // 3D DDA Raycast hits negative coordinates with exact face normal and misses empty air.
+            world.ClearAll();
+            var target = new VoxelCoord(-14, 5, -9);
+            world.SetVoxel(target, VoxelCell.Create(VoxelMaterial.Concrete));
+            Vector3 targetCenter = VoxelConstants.VoxelCenterToWorld(target);
+
+            VoxelRaycastHit hit = world.Raycast(targetCenter + new Vector3(4.5f, 0f, 0f), new Vector3(-1f, 0f, 0f), 12f);
+            Assert.True(hit.Hit, "DDA Raycast must hit target voxel");
+            Assert.Equal(target, hit.Coord, "DDA hit voxel coordinate");
+            Assert.Equal(new VoxelCoord(1, 0, 0), hit.Normal, "DDA hit face normal (+X)");
+            Assert.Equal(VoxelMaterial.Concrete, hit.Cell.Material, "DDA hit cell material");
+
+            VoxelRaycastHit miss = world.Raycast(targetCenter + new Vector3(4.5f, 2.0f, 0f), new Vector3(-1f, 0f, 0f), 12f);
+            Assert.False(miss.Hit, "Ray passing above voxel must miss");
+
+            return "boundary dirty + O(1) Y-bounds + 66k UnitId wrap + negative-coord DDA verified";
+        });
+
+        runner.Run(Suite, "Brick mortar-seam whole-brick separation (medium blast) vs. mid-brick fracture (heavy blast)", () =>
+        {
+            var world = new VoxelWorldCore();
+            // Build a 12x6x2 running-bond wall of individual 3x1x2 bricks (each with unique UnitId).
+            for (int y = 0; y < 6; y++)
+            {
+                int xOff = (y & 1) == 1 ? 1 : 0;
+                for (int x = xOff; x < 12; x += 3)
+                {
+                    ushort uid = world.AllocateUnitId();
+                    for (int dx = 0; dx < 3 && x + dx < 12; dx++)
+                    {
+                        for (int dz = 0; dz < 2; dz++)
+                        {
+                            world.SetVoxel(new VoxelCoord(x + dx, y, dz), VoxelCell.Create(VoxelMaterial.Brick, uid));
+                        }
+                    }
+                }
+            }
+
+            // Add a Glass window pane outside solid blast radius (within 1.45x overpressure glass shatter ring).
+            ushort glassUid = world.AllocateUnitId();
+            for (int y = 0; y < 4; y++)
+            {
+                for (int x = 22; x < 26; x++)
+                {
+                    world.SetVoxel(new VoxelCoord(x, y, 0), VoxelCell.Create(VoxelMaterial.Glass, glassUid));
+                }
+            }
+
+            int intactCount = world.SolidVoxelCount;
+            Vector3 blastCenter = VoxelConstants.VoxelCenterToWorld(new VoxelCoord(6, 3, 1));
+            var clusters = new List<DetachedVoxelCluster>();
+
+            // Medium pressure (145 kPa: > 58 kPa MortarSeamThresholdKpa, < 215 kPa InternalFractureKpa).
+            int medBroken = VoxelDestructionSolver.ApplyBlast(
+                world, blastCenter, radiusMeters: 1.75f, peakPressureKpa: 145f, impulseStrength: 9f, simTime: 1.0f, clusters);
+
+            int medEmitted = 0;
+            int wholeBricks = 0;
+            int internalBricks = 0;
+            int glassShards = 0;
+            foreach (var c in clusters)
+            {
+                medEmitted += c.Voxels.Length;
+                if (c.IsWholeBrickUnit) wholeBricks++;
+                if (c.FromInternalFracture && c.DominantMaterial == VoxelMaterial.Brick) internalBricks++;
+                if (c.DominantMaterial == VoxelMaterial.Glass) glassShards++;
+            }
+
+            Assert.Greater(medBroken, 0, "Medium blast must dislodge bricks");
+            Assert.Equal(intactCount - world.SolidVoxelCount, medBroken, "Removed voxel delta must match returned count");
+            Assert.Equal(medBroken, medEmitted, "100% voxel conservation on medium blast");
+            Assert.Greater(wholeBricks, 0, "Medium blast must pop whole bricks along mortar seams");
+            Assert.Equal(0, internalBricks, "Medium blast (<215 kPa) must NOT mid-brick shatter intact bricks");
+            Assert.Greater(glassShards, 0, "Wide-radius blast overpressure must shatter Glass pane");
+
+            // Rewind to intact wall and apply HEAVY blast core (480 kPa >> 215 kPa InternalFractureKpa).
+            world.RewindToTime(0.0f);
+            Assert.Equal(intactCount, world.SolidVoxelCount, "Rewind restored intact wall before heavy blast");
+            clusters.Clear();
+
+            int heavyBroken = VoxelDestructionSolver.ApplyBlast(
+                world, blastCenter, radiusMeters: 1.5f, peakPressureKpa: 480f, impulseStrength: 14f, simTime: 2.0f, clusters);
+
+            int heavyEmitted = 0;
+            int heavyInternal = 0;
+            foreach (var c in clusters)
+            {
+                heavyEmitted += c.Voxels.Length;
+                if (c.FromInternalFracture && c.DominantMaterial == VoxelMaterial.Brick) heavyInternal++;
+            }
+
+            Assert.Equal(intactCount - world.SolidVoxelCount, heavyBroken, "Heavy blast delta matches");
+            Assert.Equal(heavyBroken, heavyEmitted, "100% voxel conservation on heavy blast");
+            Assert.Greater(heavyInternal, 0, "Heavy blast core must shatter right through bricks mid-body");
+            Assert.LessOrEqual(clusters.Count, VoxelDestructionSolver.MaxClustersPerBlast, "Cluster count stays within blast cap");
+
+            return $"medium: {wholeBricks} whole bricks + {glassShards} glass shards; heavy: {heavyInternal} mid-brick shatter clusters (100% conserved)";
+        });
+
+        runner.Run(Suite, "Material durability hierarchy (Glass < WoodPlank < Brick < Concrete < StructuralSteel) under identical blast", () =>
+        {
+            int RunPanelBlast(VoxelMaterial mat, out int stressedRemaining)
+            {
+                var w = new VoxelWorldCore();
+                const int width = 24;
+                const int height = 12;
+                for (int y = 0; y < height; y++)
+                {
+                    for (int x = 0; x < width; x++)
+                    {
+                        for (int z = 0; z < 2; z++)
+                        {
+                            ushort uid = (mat == VoxelMaterial.Brick || mat == VoxelMaterial.WoodPlank || mat == VoxelMaterial.Glass)
+                                ? (ushort)(1 + (y * 8) + (x / 3))
+                                : (ushort)0;
+                            w.SetVoxel(new VoxelCoord(x, y, z), VoxelCell.Create(mat, uid));
+                        }
+                    }
+                }
+
+                var outCl = new List<DetachedVoxelCluster>();
+                int broken = VoxelDestructionSolver.ApplyBlast(
+                    w,
+                    VoxelConstants.VoxelCenterToWorld(new VoxelCoord(width / 2, height / 2, 1)),
+                    radiusMeters: 1.65f,
+                    peakPressureKpa: 240f,
+                    impulseStrength: 10f,
+                    simTime: 1.0f,
+                    outCl);
+
+                int conserved = 0;
+                for (int i = 0; i < outCl.Count; i++) conserved += outCl[i].Voxels.Length;
+                Assert.Equal(broken, conserved, $"{mat} blast 100% voxel conservation");
+
+                stressedRemaining = 0;
+                for (int y = 0; y < height; y++)
+                {
+                    for (int x = 0; x < width; x++)
+                    {
+                        for (int z = 0; z < 2; z++)
+                        {
+                            VoxelCell c = w.GetVoxel(new VoxelCoord(x, y, z));
+                            if (c.IsSolid && c.IsStressed) stressedRemaining++;
+                        }
+                    }
+                }
+
+                return broken;
+            }
+
+            int glassBroken = RunPanelBlast(VoxelMaterial.Glass, out _);
+            int woodBroken = RunPanelBlast(VoxelMaterial.WoodPlank, out _);
+            int brickBroken = RunPanelBlast(VoxelMaterial.Brick, out _);
+            int concreteBroken = RunPanelBlast(VoxelMaterial.Concrete, out int concreteStressed);
+            int steelBroken = RunPanelBlast(VoxelMaterial.StructuralSteel, out _);
+
+            Assert.Greater(glassBroken, woodBroken, $"Glass ({glassBroken}) must break > WoodPlank ({woodBroken})");
+            Assert.Greater(woodBroken, brickBroken, $"WoodPlank ({woodBroken}) must break > Brick ({brickBroken})");
+            Assert.Greater(brickBroken, concreteBroken, $"Brick ({brickBroken}) must break > Concrete ({concreteBroken})");
+            Assert.Greater(concreteBroken, steelBroken, $"Concrete ({concreteBroken}) must break > StructuralSteel ({steelBroken})");
+            Assert.Equal(0, steelBroken, "StructuralSteel must resist a 240 kPa blast without breaking");
+
+            return $"broken @240kPa (576-vox panel): Glass={glassBroken} > Wood={woodBroken} > Brick={brickBroken} > Concrete={concreteBroken} (+{concreteStressed} stressed) > Steel={steelBroken}";
+        });
+
+        runner.Run(Suite, "Intact 4-building Showcase City: 0 floating voxels, 0 overloaded macro-cells, 0 stressed voxels", () =>
+        {
+            var world = new VoxelWorldCore();
+            VoxelShowcaseLayout layout = VoxelArchitectureBuilder.StampShowcaseCity(world);
+            Assert.Greater(layout.TotalVoxelsStamped, 60000, "Showcase city should stamp substantial micro-voxel detail");
+            Assert.Equal(layout.TotalVoxelsStamped, world.SolidVoxelCount, "Stamped voxel count must match world SolidVoxelCount");
+
+            var detached = new List<DetachedVoxelCluster>();
+            var swConn = Stopwatch.StartNew();
+            int floating = VoxelStructuralSolver.SolveConnectivity(world, null, simTime: 0f, detached);
+            swConn.Stop();
+
+            Assert.Equal(0, floating, $"All 4 intact buildings must have 0 floating voxels (got {floating})");
+            Assert.Equal(0, detached.Count, "No clusters should detach on intact city");
+
+            var swWeight = Stopwatch.StartNew();
+            int collapsed = VoxelStructuralSolver.SolveWeightAndPressure(
+                world, Array.Empty<ExternalWeightLoad>(), simTime: 0f, detached, out int overloaded);
+            swWeight.Stop();
+
+            Assert.Equal(0, overloaded, $"Intact unloaded showcase city must have 0 overloaded macro-cells (got {overloaded})");
+            Assert.Equal(0, collapsed, "Intact unloaded showcase city must have 0 collapsed voxels");
+
+            int stressed = 0;
+            foreach (VoxelChunk ch in world.Chunks.Values)
+            {
+                for (int i = 0; i < ch.Cells.Length; i++)
+                {
+                    if (ch.Cells[i].IsSolid && ch.Cells[i].IsStressed) stressed++;
+                }
+            }
+            Assert.Equal(0, stressed, $"Intact unloaded showcase city must have 0 stressed voxels (got {stressed})");
+
+            // Warm benchmark measurements
+            swConn.Restart();
+            VoxelStructuralSolver.SolveConnectivity(world, null, simTime: 0.1f, detached);
+            swConn.Stop();
+            runner.RecordBenchmark("VoxelStructural.Connectivity", $"{world.SolidVoxelCount} vox", swConn.Elapsed.TotalMilliseconds, "ms", "< 40 ms");
+
+            swWeight.Restart();
+            VoxelStructuralSolver.SolveWeightAndPressure(world, Array.Empty<ExternalWeightLoad>(), simTime: 0.1f, detached, out _);
+            swWeight.Stop();
+            runner.RecordBenchmark("VoxelStructural.WeightPressure", $"{world.ChunkCount} chunks", swWeight.Elapsed.TotalMilliseconds, "ms", "< 100 ms");
+
+            return $"{layout.TotalVoxelsStamped} vox ({world.ChunkCount} chunks): 0 floating, 0 overloaded, 0 stressed (conn={swConn.Elapsed.TotalMilliseconds:F1}ms, weight={swWeight.Elapsed.TotalMilliseconds:F1}ms)";
+        });
+
+        runner.Run(Suite, "Weight & pressure collapse: 3.5t Anvil collapses Cabin/Warehouse roofs; Bridge holds 3.5t & buckles at 8t; Tower collapses on missing columns", () =>
+        {
+            var world = new VoxelWorldCore();
+            VoxelShowcaseLayout layout = VoxelArchitectureBuilder.StampShowcaseCity(world);
+            int intactVoxels = world.SolidVoxelCount;
+            var detached = new List<DetachedVoxelCluster>();
+
+            // 1. 3.5t Metal Anvil resting on Timber Cabin roof -> collapses!
+            VoxelRaycastHit cabinHit = world.Raycast(new Vector3(layout.CabinCenter.X, 12f, layout.CabinCenter.Z), -Vector3.UnitY, 15f);
+            Assert.True(cabinHit.Hit, "Raycast must find Timber Cabin roof");
+            int cabinCollapsed = VoxelStructuralSolver.SolveWeightAndPressure(
+                world,
+                new[] { new ExternalWeightLoad(cabinHit.WorldPoint, 0.95f, 3500f * 9.81f) },
+                simTime: 1.0f, detached, out int cabinOver);
+            Assert.Greater(cabinOver, 0, "3.5t Anvil on Cabin roof must overload macro-cells");
+            Assert.Greater(cabinCollapsed, 0, "3.5t Anvil on Cabin roof must collapse roof voxels");
+
+            world.RewindToTime(0.0f);
+            Assert.Equal(intactVoxels, world.SolidVoxelCount, "Rewind restored city after Cabin test");
+
+            // 2. 3.5t Metal Anvil resting on Brick Warehouse roof -> collapses!
+            detached.Clear();
+            VoxelRaycastHit whHit = world.Raycast(new Vector3(layout.WarehouseRoofDropPoint.X, 12f, layout.WarehouseRoofDropPoint.Z), -Vector3.UnitY, 15f);
+            Assert.True(whHit.Hit, "Raycast must find Brick Warehouse roof");
+            int whCollapsed = VoxelStructuralSolver.SolveWeightAndPressure(
+                world,
+                new[] { new ExternalWeightLoad(whHit.WorldPoint, 0.95f, 3500f * 9.81f) },
+                simTime: 2.0f, detached, out int whOver);
+            Assert.Greater(whOver, 0, "3.5t Anvil on Warehouse roof must overload macro-cells");
+            Assert.Greater(whCollapsed, 0, "3.5t Anvil on Warehouse roof must collapse roof voxels");
+
+            world.RewindToTime(0.0f);
+
+            // 3. Intact Steel Truss Bridge holds a gently resting 3.5t anvil, but buckles under an 8.0t mega-anvil!
+            detached.Clear();
+            VoxelRaycastHit bridgeDeckHit = world.Raycast(new Vector3(layout.BridgeMidspanDropPoint.X, 5.5f, layout.BridgeMidspanDropPoint.Z), -Vector3.UnitY, 6f);
+            Assert.True(bridgeDeckHit.Hit, "Raycast must find Bridge road deck");
+            int bridge35 = VoxelStructuralSolver.SolveWeightAndPressure(
+                world,
+                new[] { new ExternalWeightLoad(bridgeDeckHit.WorldPoint, 0.95f, 3500f * 9.81f) },
+                simTime: 3.0f, detached, out int bridge35Over);
+            Assert.Equal(0, bridge35Over, "Intact Steel Truss Bridge must hold resting 3.5t anvil");
+            Assert.Equal(0, bridge35, "Zero collapse on intact bridge under 3.5t anvil");
+
+            int bridge80 = VoxelStructuralSolver.SolveWeightAndPressure(
+                world,
+                new[] { new ExternalWeightLoad(bridgeDeckHit.WorldPoint, 0.95f, 8000f * 9.81f) },
+                simTime: 3.5f, detached, out int bridge80Over);
+            Assert.Greater(bridge80Over, 0, "8.0t Mega-Anvil mid-span must overload Steel Truss Bridge deck");
+            Assert.Greater(bridge80, 0, "8.0t Mega-Anvil mid-span must buckle deck");
+
+            world.RewindToTime(0.0f);
+
+            // 4. Removing 2 adjacent ground-floor columns on 4-Story Office Tower triggers real structural collapse!
+            detached.Clear();
+            VoxelDestructionSolver.ApplyBlast(world, new Vector3(-10.5f, 1.5f, -2.5f), 2.8f, 950f, 12f, 4.0f, detached);
+            VoxelDestructionSolver.ApplyBlast(world, new Vector3(-14.5f, 1.5f, -2.5f), 2.8f, 950f, 12f, 4.0f, detached);
+            int towerCollapse = VoxelStructuralSolver.SolveWeightAndPressure(
+                world, Array.Empty<ExternalWeightLoad>(), simTime: 4.1f, detached, out int towerOver);
+            Assert.Greater(towerOver, 0, "Removing 2 Office Tower columns must overload remaining structure");
+            Assert.Greater(towerCollapse, 0, "Overloaded Office Tower must shed/collapse unsupported concrete");
+
+            world.RewindToTime(0.0f);
+
+            // 5. Destroying the Steel Truss Bridge left stone pier MUST snap the unsupported 16m bridge span at its root hinge!
+            detached.Clear();
+            VoxelDestructionSolver.ApplyBlast(world, new Vector3(0.35f, 1.35f, -15.75f), 4.9f, 551.0f, 440f, 5.0f, detached);
+            VoxelStructuralSolver.SolveConnectivity(world, null, simTime: 5.0f, detached, recentVoidCenter: new Vector3(0.35f, 1.35f, -15.75f));
+            int pierCollapse = VoxelStructuralSolver.SolveWeightAndPressure(
+                world, Array.Empty<ExternalWeightLoad>(), simTime: 5.1f, detached, out int pierOver);
+            Assert.Greater(pierOver, 0, "Missing left pier must overload cantilevered bridge span");
+            Assert.Greater(pierCollapse, 2500, $"Missing left pier must snap and drop overhanging steel bridge span (got -{pierCollapse} vox)");
+
+            return $"Cabin(-{cabinCollapsed}), Warehouse(-{whCollapsed}), Bridge 3.5t(0)/8t(-{bridge80})/NoPier(-{pierCollapse}), Tower(-{towerCollapse})";
+        });
+
+        runner.Run(Suite, "Kinetic Metal Anvil floor-by-floor smash-through penetration with real energy deduction & 100% conservation", () =>
+        {
+            var world = new VoxelWorldCore();
+            VoxelShowcaseLayout layout = VoxelArchitectureBuilder.StampShowcaseCity(world);
+            int beforeCount = world.SolidVoxelCount;
+
+            VoxelRaycastHit roofHit = world.Raycast(new Vector3(layout.TowerRoofDropPoint.X, 20f, layout.TowerRoofDropPoint.Z), -Vector3.UnitY, 25f);
+            Assert.True(roofHit.Hit, "Raycast must find Office Tower roof");
+
+            float anvilY = roofHit.WorldPoint.Y;
+            float speed = 14.5f;
+            float firstImpactSpeedBefore = speed;
+            float firstImpactSpeedAfter = speed;
+            bool sawDeceleration = false;
+            int totalBroken = 0;
+            int punchedSteps = 0;
+            var clusters = new List<DetachedVoxelCluster>();
+
+            for (int step = 0; step < 96 && anvilY > 0.2f; step++)
+            {
+                float speedIn = speed;
+                bool punched = VoxelDestructionSolver.ApplyAnvilPenetration(
+                    world,
+                    new Vector3(layout.TowerRoofDropPoint.X, anvilY, layout.TowerRoofDropPoint.Z),
+                    new Vector3(0.775f, 0.48f, 0.48f),
+                    massKg: 3500f,
+                    downwardSpeedMps: speedIn,
+                    simTime: 1.0f + step * 0.02f,
+                    clusters,
+                    out float remSpeed,
+                    out int broken);
+
+                if (broken > 0)
+                {
+                    if (!sawDeceleration)
+                    {
+                        firstImpactSpeedBefore = speedIn;
+                        firstImpactSpeedAfter = remSpeed;
+                        sawDeceleration = remSpeed < speedIn;
+                    }
+                    totalBroken += broken;
+                    speed = remSpeed;
+                    if (punched) punchedSteps++;
+                    if (!punched && remSpeed < 0.4f) break;
+                }
+                else
+                {
+                    speed = MathF.Sqrt(speed * speed + 2f * 9.81f * VoxelConstants.VoxelSize);
+                }
+
+                anvilY -= VoxelConstants.VoxelSize;
+            }
+
+            int emittedVox = 0;
+            for (int i = 0; i < clusters.Count; i++) emittedVox += clusters[i].Voxels.Length;
+
+            Assert.True(sawDeceleration, $"Anvil must lose kinetic energy on impact ({firstImpactSpeedBefore:F2} -> {firstImpactSpeedAfter:F2} m/s)");
+            Assert.Greater(punchedSteps, 3, "3.5t Anvil must punch floor-by-floor through multiple slabs");
+            Assert.Greater(totalBroken, 200, "Anvil must smash substantial concrete+rebar volume");
+            Assert.Less(anvilY, 6.0f, $"Anvil must penetrate deep into lower stories (finalY={anvilY:F2}m)");
+            Assert.Equal(beforeCount - world.SolidVoxelCount, totalBroken, "World voxel delta matches totalBroken");
+            Assert.Equal(totalBroken, emittedVox, "100% voxel conservation on kinetic anvil penetration");
+
+            // Verify slow anvil (2.0 m/s) is arrested by thick StructuralSteel without punching through!
+            var steelWorld = new VoxelWorldCore();
+            for (int x = -4; x <= 4; x++)
+                for (int z = -4; z <= 4; z++)
+                    for (int y = 0; y < 3; y++)
+                        steelWorld.SetVoxel(new VoxelCoord(x, y, z), VoxelCell.Create(VoxelMaterial.StructuralSteel));
+
+            var steelOut = new List<DetachedVoxelCluster>();
+            bool punchedSteel = VoxelDestructionSolver.ApplyAnvilPenetration(
+                steelWorld,
+                new Vector3(0f, 0.375f, 0f),
+                new Vector3(0.5f, 0.4f, 0.5f),
+                massKg: 1500f,
+                downwardSpeedMps: 2.0f,
+                simTime: 5.0f,
+                steelOut,
+                out _,
+                out int steelBroken);
+            Assert.False(punchedSteel, "Slow 1.5t anvil at 2 m/s must NOT punch through StructuralSteel");
+            Assert.Equal(0, steelBroken, "Zero StructuralSteel voxels broken at low 2 m/s impact");
+
+            return $"3.5t anvil punched {punchedSteps} steps, {totalBroken} vox conserved, reached Y={anvilY:F2}m (slow steel arrest verified)";
+        });
+
+        runner.Run(Suite, "Dynamic island ground-slam secondary fracture (mortar-seam split vs. mid-brick shatter, 100% conservation)", () =>
+        {
+            var voxels = new List<(VoxelCoord WorldCoord, VoxelCell Cell)>();
+            ushort uid = 1;
+            for (int by = 0; by < 2; by++)
+            {
+                for (int bx = 0; bx < 2; bx++)
+                {
+                    for (int dx = 0; dx < 3; dx++)
+                    {
+                        for (int dz = 0; dz < 2; dz++)
+                        {
+                            voxels.Add((new VoxelCoord(bx * 3 + dx, by, dz), VoxelCell.Create(VoxelMaterial.Brick, uid)));
+                        }
+                    }
+                    uid++;
+                }
+            }
+
+            DetachedVoxelCluster wallChunk = VoxelDestructionSolver.BuildClusterFromVoxels(voxels, Vector3.Zero, Vector3.Zero);
+            var subClusters = new List<DetachedVoxelCluster>();
+
+            bool split = VoxelDestructionSolver.TryFractureDynamicIsland(
+                wallChunk.Voxels, wallChunk.WorldOrigin, wallChunk.LocalComOffset, wallChunk.TotalMassKg,
+                impactSpeedMps: 9.0f, impactNormal: Vector3.UnitY, subClusters);
+
+            Assert.True(split, "4-brick chunk slamming at 9 m/s must split along mortar seams");
+            Assert.Equal(4, subClusters.Count, "4-brick chunk must split cleanly into 4 whole bricks");
+            int conserved = 0;
+            foreach (var sub in subClusters)
+            {
+                conserved += sub.Voxels.Length;
+                Assert.True(sub.IsWholeBrickUnit, "Each mortar-split brick must be flagged IsWholeBrickUnit");
+            }
+            Assert.Equal(24, conserved, "100% voxel conservation on mortar-seam island split");
+
+            // Single brick survives moderate impact (8.5 m/s) but shatters mid-brick at extreme speed (18 m/s)!
+            DetachedVoxelCluster singleBrick = subClusters[0];
+            var medSub = new List<DetachedVoxelCluster>();
+            Assert.False(VoxelDestructionSolver.TryFractureDynamicIsland(
+                singleBrick.Voxels, singleBrick.WorldOrigin, singleBrick.LocalComOffset, singleBrick.TotalMassKg,
+                impactSpeedMps: 8.5f, impactNormal: Vector3.UnitY, medSub),
+                "Single whole brick must survive 8.5 m/s impact without splitting");
+
+            var hardSub = new List<DetachedVoxelCluster>();
+            bool hardSplit = VoxelDestructionSolver.TryFractureDynamicIsland(
+                singleBrick.Voxels, singleBrick.WorldOrigin, singleBrick.LocalComOffset, singleBrick.TotalMassKg,
+                impactSpeedMps: 18.0f, impactNormal: Vector3.UnitY, hardSub);
+            int hardConserved = 0;
+            foreach (var s in hardSub)
+            {
+                hardConserved += s.Voxels.Length;
+                Assert.True(s.FromInternalFracture, "Mid-brick slam chips must be flagged FromInternalFracture");
+            }
+            Assert.True(hardSplit && hardSub.Count >= 2, "Single brick must shatter mid-brick at 18 m/s");
+            Assert.Equal(singleBrick.Voxels.Length, hardConserved, "100% voxel conservation on mid-brick shatter");
+
+            return $"4-brick mortar split -> 4 intact bricks (24/24); 18m/s single-brick shatter -> {hardSub.Count} chips ({hardConserved}/{singleBrick.Voxels.Length})";
+        });
+
+        runner.Run(Suite, "Voxel fire: wood charring to CharredWood, burn-out to Air, masonry soot (fireproof) & chimney drop", () =>
+        {
+            var world = new VoxelWorldCore();
+            // Grounded wooden platform (y=0..3) carrying a heavy Cut Stone + Brick chimney cap (y=4..7) above it.
+            for (int y = 0; y <= 3; y++)
+            {
+                for (int x = 0; x < 4; x++)
+                {
+                    for (int z = 0; z < 4; z++)
+                    {
+                        world.SetVoxel(new VoxelCoord(x, y, z), VoxelCell.Create(VoxelMaterial.WoodPlank, unitId: (ushort)(1 + y)));
+                    }
+                }
+            }
+            for (int y = 4; y <= 7; y++)
+            {
+                for (int x = 1; x <= 2; x++)
+                {
+                    for (int z = 1; z <= 2; z++)
+                    {
+                        VoxelMaterial m = y <= 5 ? VoxelMaterial.Brick : VoxelMaterial.Stone;
+                        world.SetVoxel(new VoxelCoord(x, y, z), VoxelCell.Create(m, unitId: (ushort)(20 + y)));
+                    }
+                }
+            }
+
+            var fire = new VoxelFireSolver();
+            int ignited = fire.IgniteArea(world, VoxelConstants.VoxelCenterToWorld(new VoxelCoord(1, 1, 1)), 0.75f, 2.4f, simTime: 1.0f);
+            Assert.Greater(ignited, 0, "Fire must ignite wood platform");
+            Assert.Greater(fire.BurningVoxelCount, 0, "BurningVoxelCount > 0");
+
+            var burnedOut = new List<VoxelCoord>();
+            var flames = new List<Vector3>();
+            var smokes = new List<Vector3>();
+            bool sawCharredWood = false;
+            bool masonryEverIgnited = false;
+            int maxMasonrySoot = 0;
+
+            for (int step = 0; step < 300; step++) // 15s simulation
+            {
+                flames.Clear();
+                smokes.Clear();
+                fire.Step(world, dt: 0.05f, simTime: 1.05f + step * 0.05f, windDir: new Vector3(1f, 0f, 0f), windSpeed: 5.0f, burnedOut, flames, smokes);
+
+                for (int y = 0; y <= 7; y++)
+                {
+                    for (int x = 0; x < 4; x++)
+                    {
+                        for (int z = 0; z < 4; z++)
+                        {
+                            VoxelCell c = world.GetVoxel(new VoxelCoord(x, y, z));
+                            if (c.Material == VoxelMaterial.CharredWood) sawCharredWood = true;
+                            if (c.Material == VoxelMaterial.Brick || c.Material == VoxelMaterial.Stone)
+                            {
+                                if (c.IsBurning) masonryEverIgnited = true;
+                                if (c.SootLevel > maxMasonrySoot) maxMasonrySoot = c.SootLevel;
+                            }
+                        }
+                    }
+                }
+
+                // Stop once all wood supports at y=0..3 have burned through.
+                if (burnedOut.Count >= 64) break;
+            }
+
+            Assert.True(sawCharredWood, "Burning wood must convert to CharredWood past CharLevel >= 11");
+            Assert.False(masonryEverIgnited, "Fireproof Brick/Stone masonry must NEVER ignite");
+            Assert.Greater(maxMasonrySoot, 0, "Adjacent Brick/Stone masonry must accumulate soot (SootLevel >= 1)");
+            Assert.Greater(burnedOut.Count, 40, $"Wood base must burn completely to Air (burnedOut={burnedOut.Count})");
+
+            // Connectivity solver must now drop the unsupported Stone/Brick chimney!
+            var dropped = new List<DetachedVoxelCluster>();
+            int droppedVoxels = VoxelStructuralSolver.SolveConnectivity(world, null, simTime: 16.0f, dropped);
+            Assert.GreaterOrEqual(droppedVoxels, 16, $"Unsupported 16-voxel Brick/Stone chimney must detach and drop (dropped={droppedVoxels})");
+
+            return $"burnedOut={burnedOut.Count}, sawCharredWood=true, masonrySoot={maxMasonrySoot}, chimneyDropped={droppedVoxels} vox";
+        });
+
+        runner.Run(Suite, "VoxelGreedyMesher: cross-chunk seamless culling, corner AO [0.42..1.0], glass separation & <=24 box colliders", () =>
+        {
+            var world = new VoxelWorldCore();
+            // 1. Cross-chunk seam: place two flush Brick voxels at (15,0,0) and (16,0,0).
+            world.SetVoxel(new VoxelCoord(15, 0, 0), VoxelCell.Create(VoxelMaterial.Brick, 1, colorVar: 128));
+            world.SetVoxel(new VoxelCoord(16, 0, 0), VoxelCell.Create(VoxelMaterial.Brick, 2, colorVar: 128));
+
+            VoxelMeshData chunk0Mesh = VoxelGreedyMesher.BuildChunkMesh(world, new ChunkCoord(0, 0, 0), buildColliders: true);
+            Assert.True(chunk0Mesh.HasOpaque, "Chunk 0 must emit opaque faces");
+
+            // Must emit ZERO +X faces at x == 2.0m (seam between vx=15 and vx=16 is occluded!).
+            int seamFaces = 0;
+            for (int i = 0; i < chunk0Mesh.OpaqueNormals.Length; i++)
+            {
+                if (chunk0Mesh.OpaqueNormals[i].X > 0.5f && chunk0Mesh.OpaquePositions[i].X > 1.99f)
+                {
+                    seamFaces++;
+                }
+            }
+            Assert.Equal(0, seamFaces, "Zero internal faces allowed on cross-chunk seam (+X at x=2.0m)");
+
+            // 2. Baked 4-neighbor corner AO on a concave L-step + Glass surface separation!
+            world.ClearAll();
+            for (int x = 0; x < 4; x++)
+                for (int z = 0; z < 4; z++)
+                    world.SetVoxel(new VoxelCoord(x, 0, z), VoxelCell.Create(VoxelMaterial.Concrete, 0, colorVar: 128));
+            // Vertical wall creating a concave inside corner on top of y=0 slab!
+            for (int y = 1; y <= 3; y++)
+                for (int z = 0; z < 4; z++)
+                    world.SetVoxel(new VoxelCoord(0, y, z), VoxelCell.Create(VoxelMaterial.Concrete, 0, colorVar: 128));
+            // Translucent Glass pane directly in front of the opaque concrete wall.
+            for (int y = 1; y <= 2; y++)
+                for (int z = 1; z <= 2; z++)
+                    world.SetVoxel(new VoxelCoord(1, y, z), VoxelCell.Create(VoxelMaterial.Glass, 5));
+
+            VoxelMeshData aoGlassMesh = VoxelGreedyMesher.BuildChunkMesh(world, new ChunkCoord(0, 0, 0), buildColliders: true);
+            Assert.True(aoGlassMesh.HasOpaque && aoGlassMesh.HasGlass, "Both opaque and separate glass surfaces must be generated");
+
+            float minAo = float.MaxValue;
+            float maxAo = float.MinValue;
+            for (int i = 0; i < aoGlassMesh.OpaqueColors.Length; i++)
+            {
+                float ao = aoGlassMesh.OpaqueColors[i].W;
+                Assert.InRange(ao, 0.41f, 1.01f, "Vertex AO must stay strictly within [0.42..1.0]");
+                if (ao < minAo) minAo = ao;
+                if (ao > maxAo) maxAo = ao;
+            }
+            Assert.Less(minAo, 0.90f, $"Concave inside corner must produce darkened AO (<0.90, got {minAo:F2})");
+            Assert.Near(1.0f, maxAo, 0.01f, "Unoccluded exterior corners must have AO == 1.0");
+
+            // 3. Complex 3D checkerboard (> 100 disjoint voxels) must coalesce cleanly into <= 24 BoxColliders!
+            world.ClearAll();
+            for (int x = 0; x < 12; x += 2)
+                for (int y = 0; y < 8; y += 2)
+                    for (int z = 0; z < 12; z += 2)
+                        world.SetVoxel(new VoxelCoord(x, y, z), VoxelCell.Create(VoxelMaterial.Brick));
+
+            VoxelMeshData lacyMesh = VoxelGreedyMesher.BuildChunkMesh(world, new ChunkCoord(0, 0, 0), buildColliders: true);
+            Assert.Greater(lacyMesh.ColliderBoxes.Length, 0, "Lacy chunk must produce collider boxes");
+            Assert.LessOrEqual(lacyMesh.ColliderBoxes.Length, VoxelGreedyMesher.MaxColliderBoxes,
+                $"Collider boxes must be capped <= {VoxelGreedyMesher.MaxColliderBoxes} (got {lacyMesh.ColliderBoxes.Length})");
+
+            // 4. Local dynamic island mesh centers cleanly around localComOffset!
+            var dynVox = new (VoxelCoord LocalCoord, VoxelCell Cell)[]
+            {
+                (new VoxelCoord(0, 0, 0), VoxelCell.Create(VoxelMaterial.Brick, 1)),
+                (new VoxelCoord(1, 0, 0), VoxelCell.Create(VoxelMaterial.Brick, 1)),
+            };
+            Vector3 comOffset = new(VoxelConstants.VoxelSize, VoxelConstants.VoxelSize * 0.5f, VoxelConstants.VoxelSize * 0.5f);
+            VoxelMeshData dynMesh = VoxelGreedyMesher.BuildLocalGridMesh(dynVox, new VoxelCoord(2, 1, 1), comOffset, buildColliders: true);
+            Assert.True(dynMesh.HasOpaque && dynMesh.ColliderBoxes.Length == 1, "2-voxel brick merges to 1 exact collider box");
+            Assert.Near(0f, dynMesh.ColliderBoxes[0].CenterLocal.X, 1e-4f, "Dynamic box collider centered at COM X=0");
+
+            return $"0 seam faces, AO=[{minAo:F2}..{maxAo:F2}], glass={aoGlassMesh.GlassIndices.Length / 3} tris, lacy colliders={lacyMesh.ColliderBoxes.Length}/24";
+        });
+
+        runner.Run(Suite, "Lossless 15s Time Rewind: RewindToTime + CommitAtTime + Prune + Fire.RewindSync restore 100% exact cells", () =>
+        {
+            var world = new VoxelWorldCore();
+            VoxelShowcaseLayout layout = VoxelArchitectureBuilder.StampShowcaseCity(world);
+            int initialCount = world.SolidVoxelCount;
+            var initialByBuilding = world.SnapshotSolidCountByBuilding();
+
+            var fire = new VoxelFireSolver();
+            var clusters = new List<DetachedVoxelCluster>();
+            var burned = new List<VoxelCoord>();
+            var flames = new List<Vector3>();
+            var smokes = new List<Vector3>();
+
+            // Sequence of multi-system destruction from t=2.0s .. t=12.0s:
+            // (a) Heavy blast on Brick Warehouse wall at t=2.0s
+            VoxelDestructionSolver.ApplyBlast(world, layout.WarehouseCenter + new Vector3(0f, 1.5f, 3.0f), 2.5f, 420f, 12f, simTime: 2.0f, clusters);
+            VoxelStructuralSolver.SolveConnectivity(world, null, simTime: 2.1f, clusters);
+
+            // (b) Kinetic Anvil smash into Office Tower roof at t=4.0s
+            VoxelRaycastHit towerRoof = world.Raycast(new Vector3(layout.TowerRoofDropPoint.X, 20f, layout.TowerRoofDropPoint.Z), -Vector3.UnitY, 25f);
+            VoxelDestructionSolver.ApplyAnvilPenetration(
+                world, towerRoof.WorldPoint, new Vector3(0.775f, 0.48f, 0.48f), 8000f, 15.0f, simTime: 4.0f, clusters, out _, out _);
+
+            // (c) Fire ignition & 6 seconds of burning on Timber Cabin (t=6.0s .. t=12.0s)
+            VoxelRaycastHit cabinWall = world.Raycast(new Vector3(layout.CabinCenter.X, 1.5f, layout.CabinCenter.Z + 5.0f), -Vector3.UnitZ, 8f);
+            fire.IgniteArea(world, cabinWall.WorldPoint, 1.65f, 2.6f, simTime: 6.0f);
+            for (int s = 0; s < 120; s++)
+            {
+                flames.Clear();
+                smokes.Clear();
+                fire.Step(world, 0.05f, 6.05f + s * 0.05f, Vector3.UnitX, 5.0f, burned, flames, smokes);
+            }
+
+            int damagedCount = world.SolidVoxelCount;
+            Assert.Less(damagedCount, initialCount - 400, $"Combined blast+anvil+fire must remove substantial voxels (delta={initialCount - damagedCount})");
+            Assert.Greater(fire.BurningVoxelCount, 0, "Cabin must still be actively burning before rewind");
+
+            // Partial rewind to t=3.0s -> restores Anvil & Fire, keeps Warehouse blast!
+            world.RewindToTime(3.0f);
+            fire.RewindSync(world);
+            Assert.Equal(0, fire.BurningVoxelCount, "Partial rewind to t=3.0s extinguishes t=6.0s fire");
+            Assert.Equal(0, fire.ActiveVoxelCount, "Partial rewind to t=3.0s clears heated voxels from t=6.0s");
+            Assert.Greater(world.SolidVoxelCount, damagedCount, "Partial rewind restores Anvil & Fire voxels");
+            Assert.Less(world.SolidVoxelCount, initialCount, "Partial rewind retains t=2.0s Warehouse blast");
+
+            // Full rewind to t=0.5s + CommitAtTime -> restores 100.000% of original Showcase City!
+            world.CommitAtTime(0.5f);
+            fire.RewindSync(world);
+
+            Assert.Equal(initialCount, world.SolidVoxelCount, $"Full rewind must restore 100% solid voxels ({world.SolidVoxelCount}/{initialCount})");
+            Assert.Equal(0, world.MutationCount, "CommitAtTime(0.5f) must truncate all future mutations");
+            Assert.Equal(0, fire.BurningVoxelCount, "Zero burning voxels after full rewind");
+            Assert.Equal(0, fire.ActiveVoxelCount, "Zero active heated voxels after full rewind");
+
+            var restoredByBuilding = world.SnapshotSolidCountByBuilding();
+            foreach (var kvp in initialByBuilding)
+            {
+                Assert.True(restoredByBuilding.TryGetValue(kvp.Key, out int afterBldg), $"Building {kvp.Key} present after rewind");
+                Assert.Equal(kvp.Value, afterBldg, $"Building {kvp.Key} exact voxel count restored");
+            }
+
+            // Verify PruneMutationsOlderThan keeps 15s sliding window bounded.
+            world.SetVoxel(new VoxelCoord(0, 0, 0), VoxelCell.Create(VoxelMaterial.Brick), recordMutation: true, simTime: 1.0f);
+            world.SetVoxel(new VoxelCoord(0, 0, 0), VoxelCell.Air, recordMutation: true, simTime: 18.0f);
+            int pruned = world.PruneMutationsOlderThan(3.0f);
+            Assert.Equal(1, pruned, "PruneMutationsOlderThan prunes aged mutation outside 15s window");
+            Assert.Equal(1, world.MutationCount, "Recent mutation inside 15s window retained");
+
+            return $"restored {initialCount - damagedCount} demolished+burned voxels -> 100% exact per-building match ({initialCount}/{initialCount})";
+        });
+    }
+}
