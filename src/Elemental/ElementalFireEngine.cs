@@ -455,8 +455,8 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         if (intensity <= 0.02f || _pyro == null) return;
 
         Color tint = PulverizeTintFor(materialId);
-        float clampedInt = Math.Clamp(intensity, 0.25f, 2.4f);
-        float clampedRad = Math.Clamp(radius, 0.95f, 4.8f);
+        float clampedInt = Math.Clamp(intensity, 0.14f, 2.4f);
+        float clampedRad = Math.Clamp(radius, 0.55f, 4.8f);
 
         // Keep the global fallback albedo drifting toward recent debris so untinted voxels still read correctly
         _currentDustTint = _currentDustTint.Lerp(tint, Math.Clamp(0.18f * clampedInt, 0.08f, 0.40f));

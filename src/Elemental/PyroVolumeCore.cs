@@ -947,20 +947,20 @@ public sealed class PyroVolumeCore
         float intensity,
         Vector3 dustTintRgb)
     {
-        float r = Math.Clamp(radius, 0.95f, 4.8f);
-        float heightSpan = Math.Clamp(r * 1.35f, 1.8f, 5.2f);
-        Vector3 center = new(worldPos.X, MathF.Max(0.45f, worldPos.Y + r * 0.28f), worldPos.Z);
+        float clampedInt = Math.Clamp(intensity, 0.14f, 2.4f);
+        bool gentleDissolve = clampedInt < 0.70f;
+        float r = gentleDissolve ? Math.Clamp(radius, 0.55f, 2.4f) : Math.Clamp(radius, 0.95f, 4.8f);
+        float heightSpan = gentleDissolve ? Math.Clamp(r * 1.15f, 0.95f, 2.6f) : Math.Clamp(r * 1.35f, 1.8f, 5.2f);
+        Vector3 center = new(worldPos.X, MathF.Max(0.30f, worldPos.Y + r * 0.24f), worldPos.Z);
 
         int minX = Math.Clamp((int)MathF.Floor((center.X - r * 1.18f - WorldMin.X) * InvCellX), 1, Nx - 2);
         int maxX = Math.Clamp((int)MathF.Ceiling((center.X + r * 1.18f - WorldMin.X) * InvCellX), 1, Nx - 2);
-        int minY = Math.Clamp((int)MathF.Floor((MathF.Max(0f, worldPos.Y - 0.4f) - WorldMin.Y) * InvCellY), 0, Ny - 2);
+        int minY = Math.Clamp((int)MathF.Floor((MathF.Max(0f, worldPos.Y - 0.35f) - WorldMin.Y) * InvCellY), 0, Ny - 2);
         int maxY = Math.Clamp((int)MathF.Ceiling((worldPos.Y + heightSpan - WorldMin.Y) * InvCellY), 0, Ny - 2);
         int minZ = Math.Clamp((int)MathF.Floor((center.Z - r * 1.18f - WorldMin.Z) * InvCellZ), 1, Nz - 2);
         int maxZ = Math.Clamp((int)MathF.Ceiling((center.Z + r * 1.18f - WorldMin.Z) * InvCellZ), 1, Nz - 2);
         if (minX > maxX || minY > maxY || minZ > maxZ) return;
 
-        float invR = 1.0f / r;
-        float clampedInt = Math.Clamp(intensity, 0.25f, 2.4f);
         bool touched = false;
 
         for (int z = minZ; z <= maxZ; z++)
@@ -975,7 +975,7 @@ public sealed class PyroVolumeCore
                 float yNorm = Math.Clamp(relY / heightSpan, 0f, 1f);
                 // Fuller low-to-mid billowing skirt tapering gently into rising vapor puffs
                 float localR = r * (1.15f - 0.35f * yNorm);
-                float invLocalR = 1.0f / MathF.Max(0.45f, localR);
+                float invLocalR = 1.0f / MathF.Max(0.40f, localR);
 
                 int rowOff = zOff + y * Nx;
                 for (int x = minX; x <= maxX; x++)
@@ -998,15 +998,19 @@ public sealed class PyroVolumeCore
 
                     float vertW = 1.0f - yNorm * yNorm;
                     float w = MathF.Sqrt(radialW) * (0.45f + 0.55f * vertW);
-                    float localDust = clampedInt * 1.18f * w;
+                    float localDust = clampedInt * (gentleDissolve ? 0.92f : 1.18f) * w;
 
-                    _dust[idx] = MathF.Min(2.05f, MathF.Max(_dust[idx], localDust) + localDust * 0.28f);
-                    // Stamp strong exact material RGB tint so adjacent brick & concrete pulverize clouds contrast crisply!
+                    _dust[idx] = MathF.Min(2.05f, MathF.Max(_dust[idx], localDust) + localDust * (gentleDissolve ? 0.18f : 0.28f));
+                    // Stamp strong exact material RGB tint so adjacent brick & concrete dust contrast crisply!
                     StampDustTintAtVoxel(x, y, z, dustTintRgb.X, dustTintRgb.Y, dustTintRgb.Z, localDust * 1.65f);
 
                     float invH = hDist > 0.05f ? 1.0f / hDist : 0f;
-                    float outward = (3.4f + clampedInt * 2.2f) * radialW * (1.0f - 0.45f * yNorm);
-                    float upward = (2.8f + clampedInt * 1.8f) * radialW * (0.45f + 0.55f * (1.0f - yNorm));
+                    float outward = gentleDissolve
+                        ? (0.55f + clampedInt * 1.45f) * radialW * (1.0f - 0.45f * yNorm)
+                        : (3.4f + clampedInt * 2.2f) * radialW * (1.0f - 0.45f * yNorm);
+                    float upward = gentleDissolve
+                        ? (0.85f + clampedInt * 1.35f) * radialW * (0.45f + 0.55f * (1.0f - yNorm))
+                        : (2.8f + clampedInt * 1.8f) * radialW * (0.45f + 0.55f * (1.0f - yNorm));
                     _vx[idx] = Math.Clamp(_vx[idx] + dx * invH * outward, -24f, 24f);
                     _vy[idx] = Math.Clamp(_vy[idx] + upward, -12f, 20f);
                     _vz[idx] = Math.Clamp(_vz[idx] + dz * invH * outward, -24f, 24f);

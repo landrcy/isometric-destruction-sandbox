@@ -162,16 +162,27 @@ public sealed class RecursiveFractureCore
         float simTime,
         bool allowInstantPulverize = false,
         List<SubShardSpawnEvent>? outChildren = null,
-        List<PulverizeDustEvent>? outDust = null)
+        List<PulverizeDustEvent>? outDust = null,
+        bool allowPulverizeToDust = true)
     {
         if (damage <= 0f || !_records.TryGetValue(debrisId, out var rec) || !rec.Active)
             return DebrisOutcomeKind.Damaged;
 
-        bool overwhelming = allowInstantPulverize || damage >= rec.MaxHp * OverwhelmingBlastMultiplier;
+        bool overwhelming = allowPulverizeToDust
+            && (allowInstantPulverize || damage >= rec.MaxHp * OverwhelmingBlastMultiplier);
         rec.Hp -= damage;
 
         if (rec.Hp > 0f && !overwhelming)
         {
+            _records[debrisId] = rec;
+            return DebrisOutcomeKind.Damaged;
+        }
+
+        // When instant hit-pulverization is disabled, Stage 3 MicroCrumbs stay solid physical pieces
+        // on impact/blast and only dissolve into dust and fade out later after aging.
+        if (!allowPulverizeToDust && rec.Stage >= DebrisBreakStage.MicroCrumb)
+        {
+            rec.Hp = MathF.Max(rec.MaxHp * 0.15f, 1.0f);
             _records[debrisId] = rec;
             return DebrisOutcomeKind.Damaged;
         }
@@ -188,7 +199,7 @@ public sealed class RecursiveFractureCore
             breakPos = hitPos;
         }
 
-        if (overwhelming || rec.Stage >= DebrisBreakStage.MicroCrumb)
+        if (allowPulverizeToDust && (overwhelming || rec.Stage >= DebrisBreakStage.MicroCrumb))
         {
             rec.WasPulverized = true;
             _records[debrisId] = rec;
@@ -289,7 +300,8 @@ public sealed class RecursiveFractureCore
         float simTime,
         bool allowInstantPulverize = false,
         List<SubShardSpawnEvent>? outChildren = null,
-        List<PulverizeDustEvent>? outDust = null)
+        List<PulverizeDustEvent>? outDust = null,
+        bool allowPulverizeToDust = true)
     {
         if (radius <= 0.01f || damage <= 0f) return 0;
 
@@ -322,7 +334,8 @@ public sealed class RecursiveFractureCore
                 simTime,
                 allowInstantPulverize,
                 outChildren,
-                outDust
+                outDust,
+                allowPulverizeToDust
             );
             if (outcome != DebrisOutcomeKind.Damaged)
             {

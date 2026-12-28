@@ -88,6 +88,13 @@ public partial class FracturePool : Node3D
         public float Wetness;
         public float BoundingRadius;
         public float AgeSinceConvertSec;
+        public Vector3 BasePosition;
+        public float DustFadeDelaySec = 7.5f;
+        public bool DissolvingToDust;
+        public bool RetiredByDissolve;
+        public float AgeSinceDissolveSec;
+        public bool EmittedDissolveDust;
+        public bool EmittedDissolveDustMid;
         public bool HiddenForRewind;
         public bool RetiredByBreak;
         public bool Shrinking;
@@ -171,6 +178,7 @@ public partial class FracturePool : Node3D
     private float _simTime;
     private float _pruneTimer;
     private float _prevRewindBufferedSec;
+    private int _dissolvedRubbleCount;
     private readonly Random _rng = new(1337);
 
     public int ActiveShardCount
@@ -196,14 +204,14 @@ public partial class FracturePool : Node3D
             for (int i = 0; i < _staticRubble.Count; i++)
             {
                 var rub = _staticRubble[i];
-                if (!rub.HiddenForRewind && !rub.RetiredByBreak && GodotObject.IsInstanceValid(rub.MeshNode) && rub.MeshNode.Visible)
+                if (!rub.HiddenForRewind && !rub.RetiredByBreak && !rub.RetiredByDissolve && GodotObject.IsInstanceValid(rub.MeshNode) && rub.MeshNode.Visible)
                     count++;
             }
             return count;
         }
     }
 
-    public int ActivePulverizedCount => _recursiveCore?.ActivePulverizedCount ?? 0;
+    public int ActivePulverizedCount => (_recursiveCore?.ActivePulverizedCount ?? 0) + _dissolvedRubbleCount;
     public int MaxActiveShards => _maxActiveShards;
     public int MaxStaticRubble => _maxStaticRubble;
     public RecursiveFractureCore RecursiveCore => EnsureRecursiveCore();
@@ -347,7 +355,8 @@ public partial class FracturePool : Node3D
             _simTime,
             allowInstantPulverize: false,
             _childSpawnScratch,
-            _dustScratch
+            _dustScratch,
+            allowPulverizeToDust: false
         );
 
         if (outcome == DebrisOutcomeKind.Damaged)
@@ -436,13 +445,14 @@ public partial class FracturePool : Node3D
                 radius,
                 damage,
                 _simTime,
-                allowInstantPulverize,
+                allowInstantPulverize: false,
                 _childSpawnScratch,
-                _dustScratch
+                _dustScratch,
+                allowPulverizeToDust: false
             );
         }
 
-        // Retire any active shards or settled static rubble whose RecursiveFractureCore record just broke/pulverized
+        // Retire any active shards or settled static rubble whose RecursiveFractureCore record just broke
         if (_dustScratch.Count > 0)
         {
             for (int i = 0; i < _dustScratch.Count; i++)
@@ -452,7 +462,7 @@ public partial class FracturePool : Node3D
                 {
                     RetireShardForBreak(shardSlot);
                 }
-                else if (_debrisToRubble.TryGetValue(brokenId, out var rubSlot) && !rubSlot.RetiredByBreak)
+                else if (_debrisToRubble.TryGetValue(brokenId, out var rubSlot) && !rubSlot.RetiredByBreak && !rubSlot.RetiredByDissolve)
                 {
                     RetireRubbleForBreak(rubSlot);
                     if (GodotObject.IsInstanceValid(rubSlot.MeshNode))
@@ -564,7 +574,7 @@ public partial class FracturePool : Node3D
     /// <summary>
     /// Gravity realism: wakes sleeping Jolt shards and flags resting static rubble for a support re-check
     /// within <paramref name="radius"/> of <paramref name="center"/>. Called whenever something that could be
-    /// holding debris up disappears (a shard shatters/burns to ash, rubble is pulverized, or a static
+    /// holding debris up disappears (a shard shatters/burns to ash, rubble dissolves to dust, or a static
     /// structure piece is destroyed), so window frames, shingles and splinters drop instead of floating.
     /// </summary>
     public void WakeDebrisNear(Vector3 center, float radius)
@@ -585,7 +595,7 @@ public partial class FracturePool : Node3D
         for (int i = 0; i < _staticRubble.Count; i++)
         {
             var rub = _staticRubble[i];
-            if (rub.Shrinking || rub.RetiredByBreak || rub.HiddenForRewind || !GodotObject.IsInstanceValid(rub.MeshNode))
+            if (rub.Shrinking || rub.RetiredByBreak || rub.RetiredByDissolve || rub.HiddenForRewind || !GodotObject.IsInstanceValid(rub.MeshNode))
                 continue;
             float reach = radius + rub.BoundingRadius;
             if (rub.MeshNode.GlobalPosition.DistanceSquaredTo(center) > reach * reach) continue;
@@ -623,25 +633,26 @@ public partial class FracturePool : Node3D
             }
         }
 
-        // 2. Emit rich material-colored pulverization dust clouds + powdery crumble audio
+        // 2. Emit subtle fracture-dust wisps & crumble audio (pieces stay solid on impact; dust dissolution happens later!)
         if (_dustScratch.Count > 0)
         {
             IElementalFireEngine? fire = SandboxServices.Instance?.ElementalFire;
             IAudioEngine? audio = SandboxServices.Instance?.Audio;
 
-            // Coalesce huge dust bursts cleanly while ensuring every pure pulverize reads dramatically!
-            int dustStride = Math.Max(1, _dustScratch.Count / 10);
+            int dustStride = Math.Max(2, _dustScratch.Count / 5);
             int audioCap = 3;
 
             for (int i = 0; i < _dustScratch.Count; i++)
             {
                 var d = _dustScratch[i];
-                bool emitDust = d.WasPurePulverize ? (i % Math.Max(1, _dustScratch.Count / 12) == 0) : (i % dustStride == 0);
+                bool emitDust = d.WasPurePulverize ? (i % Math.Max(1, _dustScratch.Count / 8) == 0) : (i % dustStride == 0);
                 Vector3 dPos = StructuralMeshFactory.ToGodot(d.WorldPos);
 
                 if (emitDust && fire != null)
                 {
-                    fire.InjectPulverizeDust(dPos, d.Radius, d.MaterialId, d.Intensity);
+                    float wispRadius = d.WasPurePulverize ? d.Radius * 0.85f : d.Radius * 0.72f;
+                    float wispIntensity = d.WasPurePulverize ? d.Intensity * 0.50f : d.Intensity * 0.36f;
+                    fire.InjectPulverizeDust(dPos, wispRadius, d.MaterialId, wispIntensity);
                 }
 
                 if (audioCap > 0 && audio != null)
@@ -1219,6 +1230,11 @@ public partial class FracturePool : Node3D
 
             if (rub.HiddenForRewind || rub.AgeSinceConvertSec < 0f)
             {
+                if (rub.RetiredByDissolve)
+                {
+                    _dissolvedRubbleCount = Math.Max(0, _dissolvedRubbleCount - 1);
+                    rub.RetiredByDissolve = false;
+                }
                 if (rub.DebrisId > 0)
                 {
                     _debrisToRubble.Remove(rub.DebrisId);
@@ -1233,14 +1249,14 @@ public partial class FracturePool : Node3D
     private void UpdateActiveShards(float dt, bool isRewinding)
     {
         bool nearBudget = _activeShards.Count >= (int)(_maxActiveShards * 0.85f);
-        float settleRequiredSec = (_governorThrottled && nearBudget) ? 0.75f : 1.85f;
-        float minAgeBeforeRubble = nearBudget ? 1.2f : 4.5f;
+        float settleRequiredSec = (_governorThrottled && nearBudget) ? 0.45f : 0.85f;
+        float minAgeBeforeRubble = nearBudget ? 0.8f : 1.6f;
         IAudioEngine? audio = SandboxServices.Instance?.Audio;
         ITimeRewindEngine? rewind = SandboxServices.Instance?.TimeRewind;
         IElementalFireEngine? fire = SandboxServices.Instance?.ElementalFire;
         ITestbedPlate? plate = SandboxServices.Instance?.TestbedPlate;
         float halfCore = StructuralMeshFactory.GetSolidCoreHalfExtent();
-        int dustBudgetThisTick = 3;
+        int dustBudgetThisTick = 2;
         int digitizeBudgetThisTick = 3;
 
         _pendingCrushScratch.Clear();
@@ -1306,7 +1322,7 @@ public partial class FracturePool : Node3D
                 continue;
             }
 
-            // Detect significant shard collision impact for throttled foley audio, impact dust puffs & high-speed crush breaks!
+            // Detect significant shard collision impact for throttled foley audio, subtle bounce dust & high-speed crush breaks!
             Vector3 curVel = slot.Body.LinearVelocity;
             if (slot.Body.GetContactCount() > 0)
             {
@@ -1330,14 +1346,14 @@ public partial class FracturePool : Node3D
                         ));
                         slot.AudioCooldown = ShardAudioCooldownSec;
 
-                        if (fire != null && dustBudgetThisTick > 0 && dv >= 6.8f && energy >= 10.5f)
+                        if (fire != null && dustBudgetThisTick > 0 && dv >= 8.2f && energy >= 16.0f)
                         {
-                            float dustIntensity = Mathf.Clamp(energy * 0.032f, 0.25f, 0.85f) * slot.DustIntensityScale;
+                            float dustIntensity = Mathf.Clamp(energy * 0.020f, 0.18f, 0.52f) * slot.DustIntensityScale;
                             if (dustIntensity >= 0.20f)
                             {
                                 fire.SpawnDustPlume(
-                                    shardPos + new Vector3(0f, 0.25f, 0f),
-                                    Mathf.Clamp(0.85f + slot.BoundingRadius * 1.4f, 0.9f, 2.2f),
+                                    shardPos + new Vector3(0f, 0.22f, 0f),
+                                    Mathf.Clamp(0.85f + slot.BoundingRadius * 1.15f, 0.9f, 1.85f),
                                     dustIntensity,
                                     slot.DustTint
                                 );
@@ -1353,8 +1369,9 @@ public partial class FracturePool : Node3D
             if (!slot.Body.Freeze && shardPos.Y > -4.0f)
             {
                 bool slowEnough = slot.Body.Sleeping ||
-                                  (curVel.LengthSquared() < 0.05f && slot.Body.AngularVelocity.LengthSquared() < 0.12f);
-                if (slowEnough)
+                                  (curVel.LengthSquared() < 0.12f && slot.Body.AngularVelocity.LengthSquared() < 0.24f);
+                bool agedInPile = slot.AgeSec >= 5.5f && curVel.LengthSquared() < 0.75f;
+                if (slowEnough || agedInPile)
                 {
                     slot.SettleTimer += dt;
 
@@ -1366,7 +1383,7 @@ public partial class FracturePool : Node3D
                         continue;
                     }
 
-                    if (slot.SettleTimer >= settleRequiredSec && slot.AgeSec >= minAgeBeforeRubble)
+                    if (agedInPile || (slot.SettleTimer >= settleRequiredSec && slot.AgeSec >= minAgeBeforeRubble))
                     {
                         _activeShards.RemoveAt(i);
                         ConvertShardToStaticRubble(slot);
@@ -1445,11 +1462,15 @@ public partial class FracturePool : Node3D
 
     private void UpdateStaticRubble(float dt, bool isRewinding, float rewindDelta)
     {
+        IElementalFireEngine? fire = isRewinding ? null : SandboxServices.Instance?.ElementalFire;
+        int dissolveDustBudgetThisTick = 3;
+
         for (int i = _staticRubble.Count - 1; i >= 0; i--)
         {
             var rub = _staticRubble[i];
             if (!GodotObject.IsInstanceValid(rub.MeshNode))
             {
+                if (rub.RetiredByDissolve) _dissolvedRubbleCount = Math.Max(0, _dissolvedRubbleCount - 1);
                 if (rub.DebrisId > 0) _debrisToRubble.Remove(rub.DebrisId);
                 _staticRubble.RemoveAt(i);
                 continue;
@@ -1460,17 +1481,149 @@ public partial class FracturePool : Node3D
                 rub.AgeSinceConvertSec -= rewindDelta;
                 if (rub.AgeSinceConvertSec < 0f)
                 {
+                    if (rub.RetiredByDissolve)
+                    {
+                        rub.RetiredByDissolve = false;
+                        _dissolvedRubbleCount = Math.Max(0, _dissolvedRubbleCount - 1);
+                    }
                     rub.HiddenForRewind = true;
                     rub.MeshNode.Visible = false;
+                    continue;
+                }
+
+                // Reverse delayed dust dissolution cleanly so faded debris re-materializes during Time Rewind!
+                if (rub.RetiredByDissolve)
+                {
+                    rub.AgeSinceDissolveSec -= rewindDelta;
+                    if (rub.AgeSinceDissolveSec <= 0f)
+                    {
+                        float overshoot = -rub.AgeSinceDissolveSec;
+                        rub.AgeSinceDissolveSec = 0f;
+                        rub.RetiredByDissolve = false;
+                        _dissolvedRubbleCount = Math.Max(0, _dissolvedRubbleCount - 1);
+                        rub.DissolvingToDust = true;
+                        rub.Shrinking = true;
+                        rub.ShrinkTimer = Mathf.Max(0f, rub.ShrinkDuration - overshoot);
+                        if (!rub.RetiredByBreak && !rub.HiddenForRewind)
+                        {
+                            rub.MeshNode.Visible = true;
+                        }
+                    }
+                }
+
+                if (rub.Shrinking && rub.DissolvingToDust)
+                {
+                    rub.ShrinkTimer -= rewindDelta;
+                    if (rub.ShrinkTimer <= 0f)
+                    {
+                        rub.ShrinkTimer = 0f;
+                        rub.Shrinking = false;
+                        rub.DissolvingToDust = false;
+                        rub.EmittedDissolveDust = false;
+                        rub.EmittedDissolveDustMid = false;
+                        rub.MeshNode.Scale = Vector3.One;
+                        rub.MeshNode.GlobalPosition = rub.BasePosition;
+                        rub.MeshNode.SetInstanceShaderParameter("u_damage_ratio", rub.IsGlassPane ? 0.55f : 0.35f);
+                        rub.MeshNode.SetInstanceShaderParameter("u_soot", rub.SootAmount);
+                    }
+                    else
+                    {
+                        float p = Mathf.Clamp(rub.ShrinkTimer / Mathf.Max(0.05f, rub.ShrinkDuration), 0f, 1f);
+                        float ease = p * p * (3f - 2f * p);
+                        float remain = Mathf.Clamp(1.0f - ease, 0.02f, 1f);
+                        rub.MeshNode.Scale = new Vector3(remain, remain * (1.0f - 0.35f * ease), remain);
+                        rub.MeshNode.GlobalPosition = new Vector3(
+                            rub.BasePosition.X,
+                            rub.BasePosition.Y - rub.BoundingRadius * 0.35f * ease,
+                            rub.BasePosition.Z
+                        );
+                    }
+                }
+                continue;
+            }
+
+            if (rub.RetiredByBreak) continue;
+
+            if (rub.RetiredByDissolve)
+            {
+                rub.AgeSinceDissolveSec += dt;
+                if (rub.AgeSinceDissolveSec >= 16.0f)
+                {
+                    _dissolvedRubbleCount = Math.Max(0, _dissolvedRubbleCount - 1);
+                    if (rub.DebrisId > 0)
+                    {
+                        _debrisToRubble.Remove(rub.DebrisId);
+                        _recursiveCore.UnregisterPermanent(rub.DebrisId);
+                    }
+                    rub.MeshNode.QueueFree();
+                    _staticRubble.RemoveAt(i);
                 }
                 continue;
             }
 
             rub.AgeSinceConvertSec += dt;
 
+            // After sitting on the ground for a while, settled debris organically turns into soft rising dust and fades out!
+            if (!rub.Shrinking && !rub.HiddenForRewind && rub.AgeSinceConvertSec >= rub.DustFadeDelaySec)
+            {
+                rub.DissolvingToDust = true;
+                rub.Shrinking = true;
+                rub.ShrinkTimer = 0f;
+                rub.ShrinkDuration = 1.80f;
+                rub.EmittedDissolveDust = false;
+                rub.EmittedDissolveDustMid = false;
+            }
+
             if (!rub.Shrinking) continue;
 
             rub.ShrinkTimer += dt;
+            if (rub.DissolvingToDust)
+            {
+                float p = Mathf.Clamp(rub.ShrinkTimer / Mathf.Max(0.05f, rub.ShrinkDuration), 0f, 1f);
+                float ease = p * p * (3f - 2f * p);
+
+                if (fire != null && dissolveDustBudgetThisTick > 0)
+                {
+                    if (!rub.EmittedDissolveDust && p >= 0.06f)
+                    {
+                        rub.EmittedDissolveDust = true;
+                        float wispRad = Mathf.Clamp(rub.BoundingRadius * 1.55f, 0.65f, 1.55f);
+                        fire.InjectPulverizeDust(rub.BasePosition + new Vector3(0f, 0.12f, 0f), wispRad, rub.MaterialId, intensity: 0.42f);
+                        dissolveDustBudgetThisTick--;
+                    }
+                    else if (!rub.EmittedDissolveDustMid && p >= 0.52f && rub.BoundingRadius >= 0.16f)
+                    {
+                        rub.EmittedDissolveDustMid = true;
+                        float wispRad = Mathf.Clamp(rub.BoundingRadius * 1.25f, 0.60f, 1.25f);
+                        fire.InjectPulverizeDust(rub.BasePosition + new Vector3(0f, 0.16f, 0f), wispRad, rub.MaterialId, intensity: 0.28f);
+                        dissolveDustBudgetThisTick--;
+                    }
+                }
+
+                if (p >= 0.99f)
+                {
+                    rub.Shrinking = false;
+                    rub.RetiredByDissolve = true;
+                    rub.AgeSinceDissolveSec = 0f;
+                    rub.MeshNode.Visible = false;
+                    _dissolvedRubbleCount++;
+                    WakeDebrisNear(rub.BasePosition, Mathf.Max(1.0f, rub.BoundingRadius * 2.0f + 0.6f));
+                }
+                else
+                {
+                    float remain = Mathf.Clamp(1.0f - ease, 0.02f, 1f);
+                    rub.MeshNode.Scale = new Vector3(remain, remain * (1.0f - 0.35f * ease), remain);
+                    rub.MeshNode.GlobalPosition = new Vector3(
+                        rub.BasePosition.X,
+                        rub.BasePosition.Y - rub.BoundingRadius * 0.35f * ease,
+                        rub.BasePosition.Z
+                    );
+                    rub.MeshNode.SetInstanceShaderParameter("u_damage_ratio", Mathf.Lerp(rub.IsGlassPane ? 0.55f : 0.35f, 1.0f, ease));
+                    rub.MeshNode.SetInstanceShaderParameter("u_soot", Mathf.Min(1.0f, rub.SootAmount + 0.25f * ease));
+                }
+                continue;
+            }
+
             float remaining = 1.0f - rub.ShrinkTimer / Mathf.Max(0.02f, rub.ShrinkDuration);
             if (remaining <= 0.02f)
             {
@@ -1495,6 +1648,18 @@ public partial class FracturePool : Node3D
         {
             CheckStaticRubbleSupport();
         }
+    }
+
+    private static float ComputeRubbleDustDelaySec(DebrisBreakStage stage, int debrisId, Vector3 worldPos)
+    {
+        uint h = (uint)(debrisId * 73856093) ^ (uint)(Mathf.RoundToInt(worldPos.X * 19f) * 19349663) ^ (uint)(Mathf.RoundToInt(worldPos.Z * 19f) * 83492791);
+        float jitter = (h % 1000u) / 1000.0f; // deterministic [0..1)
+        return stage switch
+        {
+            DebrisBreakStage.MicroCrumb => 2.0f + jitter * 1.5f,     // 2.0 - 3.5s after settling (~4.5 - 6.5s total)
+            DebrisBreakStage.SecondaryShard => 3.0f + jitter * 1.8f, // 3.0 - 4.8s after settling (~5.5 - 7.5s total)
+            _ => 3.8f + jitter * 2.4f                                // 3.8 - 6.2s after settling (~6.5 - 9.0s total)
+        };
     }
 
     private void ConvertShardToStaticRubble(ShardSlot slot)
@@ -1539,6 +1704,13 @@ public partial class FracturePool : Node3D
                 SootAmount = slot.SootAmount,
                 Wetness = slot.Wetness,
                 BoundingRadius = slot.BoundingRadius,
+                BasePosition = worldPos,
+                DustFadeDelaySec = ComputeRubbleDustDelaySec(slot.BreakStage, transferredDebrisId, worldPos),
+                DissolvingToDust = false,
+                RetiredByDissolve = false,
+                AgeSinceDissolveSec = 0f,
+                EmittedDissolveDust = false,
+                EmittedDissolveDustMid = false,
                 Shape = slot.ShapeNode.Shape,
                 AudioBankId = slot.AudioBankId,
                 DustTint = slot.DustTint,
@@ -1616,8 +1788,8 @@ public partial class FracturePool : Node3D
 
     private bool IsRubbleSupported(PhysicsDirectSpaceState3D space, RubbleSlot rub)
     {
-        // Pieces mid-shrink, retired, hidden for rewind or just converted are left alone.
-        if (rub.Shrinking || rub.RetiredByBreak || rub.HiddenForRewind || !GodotObject.IsInstanceValid(rub.MeshNode))
+        // Pieces mid-shrink, retired, dissolved, hidden for rewind or just converted are left alone.
+        if (rub.Shrinking || rub.RetiredByBreak || rub.RetiredByDissolve || rub.HiddenForRewind || !GodotObject.IsInstanceValid(rub.MeshNode))
             return true;
         if (!rub.MeshNode.Visible) return true;
 
@@ -1658,7 +1830,7 @@ public partial class FracturePool : Node3D
         for (int i = 0; i < _staticRubble.Count; i++)
         {
             var other = _staticRubble[i];
-            if (ReferenceEquals(other, rub) || other.Shrinking || other.RetiredByBreak || other.HiddenForRewind) continue;
+            if (ReferenceEquals(other, rub) || other.Shrinking || other.RetiredByBreak || other.RetiredByDissolve || other.HiddenForRewind) continue;
             if (!GodotObject.IsInstanceValid(other.MeshNode) || !other.MeshNode.Visible) continue;
 
             Vector3 op = other.MeshNode.GlobalPosition;
@@ -1885,7 +2057,7 @@ public partial class FracturePool : Node3D
         int nonShrinking = 0;
         for (int i = 0; i < _staticRubble.Count; i++)
         {
-            if (!_staticRubble[i].Shrinking && !_staticRubble[i].RetiredByBreak) nonShrinking++;
+            if (!_staticRubble[i].Shrinking && !_staticRubble[i].RetiredByBreak && !_staticRubble[i].RetiredByDissolve) nonShrinking++;
         }
 
         int overflow = nonShrinking - _maxStaticRubble;
@@ -1894,7 +2066,7 @@ public partial class FracturePool : Node3D
         for (int i = 0; i < _staticRubble.Count && overflow > 0; i++)
         {
             var rub = _staticRubble[i];
-            if (!rub.Shrinking && !rub.RetiredByBreak)
+            if (!rub.Shrinking && !rub.RetiredByBreak && !rub.RetiredByDissolve)
             {
                 rub.Shrinking = true;
                 rub.ShrinkTimer = 0f;
@@ -1909,7 +2081,7 @@ public partial class FracturePool : Node3D
         Vector3 origin = StructuralMeshFactory.ToGodot(blast.WorldOrigin);
         float radius = Mathf.Max(0.5f, blast.Radius * 1.25f);
 
-        // First recursively shatter/pulverize existing rubble & chunks inside the blast wave!
+        // First recursively break existing rubble & chunks inside the blast wave into smaller solid shards!
         if (blast.StructuralDamage > 1.0f)
         {
             ApplyDamageToDebrisAt(
@@ -1979,7 +2151,7 @@ public partial class FracturePool : Node3D
         for (int i = 0; i < _staticRubble.Count; i++)
         {
             var rub = _staticRubble[i];
-            if (!rub.Shrinking)
+            if (!rub.Shrinking && !rub.RetiredByDissolve && !rub.RetiredByBreak)
             {
                 rub.Shrinking = true;
                 rub.ShrinkTimer = 0f;
@@ -2028,6 +2200,7 @@ public partial class FracturePool : Node3D
             }
             _staticRubble.Clear();
             _debrisToRubble.Clear();
+            _dissolvedRubbleCount = 0;
             _recursiveCore?.ClearAll();
             _simTime = 0f;
         }

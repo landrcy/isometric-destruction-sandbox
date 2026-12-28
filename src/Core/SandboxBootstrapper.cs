@@ -563,10 +563,7 @@ public partial class SandboxBootstrapper : Node3D
             }
             else if (f == 142)
             {
-                services.Structural?.ApplyDamageToDebrisAt(new Vector3(2.0f, 0.6f, 0.5f), 6.5f, 440f, 110f, allowInstantPulverize: true);
-                services.ElementalFire?.InjectPulverizeDust(new Vector3(0.4f, 0.5f, 0.5f), 2.2f, "brick", 1.45f);
-                services.ElementalFire?.InjectPulverizeDust(new Vector3(2.0f, 0.5f, 0.5f), 2.0f, "wood", 1.35f);
-                services.ElementalFire?.InjectPulverizeDust(new Vector3(3.8f, 0.5f, 0.5f), 2.2f, "concrete", 1.45f);
+                services.Structural?.ApplyDamageToDebrisAt(new Vector3(2.0f, 0.6f, 0.5f), 5.8f, 160f, 95f, allowInstantPulverize: false);
 
                 int bridgeBurst2 = IsHeadlessDummy() ? 180 : (IsSoftwareVulkan() ? 700 : 2000);
                 services.FluidWater?.EmitFloodBurst(new Vector3(11.0f, 5.4f, -16.0f), bridgeBurst2, 1.9f);
@@ -761,11 +758,8 @@ public partial class SandboxBootstrapper : Node3D
             }
             else if (f == 392)
             {
-                // Stage 3: pulverize crumbs to 100% pure colored mineral/sawdust clouds + water flood #2
-                services.Structural?.ApplyDamageToDebrisAt(new Vector3(2.0f, 0.6f, 0.5f), 6.5f, 440f, 110f, allowInstantPulverize: true);
-                services.ElementalFire?.InjectPulverizeDust(new Vector3(0.4f, 0.5f, 0.5f), 2.2f, "brick", 1.45f);
-                services.ElementalFire?.InjectPulverizeDust(new Vector3(2.0f, 0.5f, 0.5f), 2.0f, "wood", 1.35f);
-                services.ElementalFire?.InjectPulverizeDust(new Vector3(3.8f, 0.5f, 0.5f), 2.2f, "concrete", 1.45f);
+                // Stage 3: further break chunks into solid micro-crumbs (no instant dust vaporization; older rubble fades to dust after resting) + water flood #2
+                services.Structural?.ApplyDamageToDebrisAt(new Vector3(2.0f, 0.6f, 0.5f), 5.8f, 160f, 95f, allowInstantPulverize: false);
 
                 int bridgeBurst2 = IsHeadlessDummy() ? 180 : (IsSoftwareVulkan() ? 700 : 2000);
                 services.FluidWater?.EmitFloodBurst(new Vector3(11.0f, 5.4f, -16.0f), bridgeBurst2, 1.9f);

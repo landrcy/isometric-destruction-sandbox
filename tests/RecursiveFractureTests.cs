@@ -331,5 +331,44 @@ public static class RecursiveFractureTests
 
             return $"restored dust->{s3Spawns.Count}->{s2Spawns.Count}->1, committed -{deletedFuture.Count} future, pruned @15.5s";
         });
+
+        runner.Run(Suite, "Non-pulverizing mode (allowPulverizeToDust: false) keeps debris solid on heavy blasts & impacts", () =>
+        {
+            var cat = SandboxDataCatalog.CreateDefaults();
+            var core = new RecursiveFractureCore(cat);
+
+            int s1Id = core.RegisterPrimaryChunk(new Vector3(0f, 1.0f, 0f), 0.45f, "brick", simTime: 1.0f);
+            var children = new List<SubShardSpawnEvent>();
+            var dust = new List<PulverizeDustEvent>();
+
+            // Huge blast damage with allowPulverizeToDust: false splits Stage 1 -> Stage 2 instead of vaporizing to dust
+            var out1 = core.ApplyDamage(s1Id, 9999f, new Vector3(0f, 1f, 0f), simTime: 2.0f, allowInstantPulverize: true, children, dust, allowPulverizeToDust: false);
+            Assert.Equal(DebrisOutcomeKind.SplitToNextStage, out1, "Heavy blast splits Stage 1 -> Stage 2 solidly");
+            Assert.InRange(children.Count, 2, 3, "Stage 2 solid children spawned");
+            Assert.Equal(0, core.ActivePulverizedCount, "Zero instant pulverizations");
+
+            // Break Stage 2 -> Stage 3 solidly
+            int s2Id = children[0].ChildId;
+            children.Clear();
+            dust.Clear();
+            var out2 = core.ApplyDamage(s2Id, 9999f, new Vector3(0f, 1f, 0f), simTime: 3.0f, allowInstantPulverize: true, children, dust, allowPulverizeToDust: false);
+            Assert.Equal(DebrisOutcomeKind.SplitToNextStage, out2, "Heavy blast splits Stage 2 -> Stage 3 solidly");
+            Assert.InRange(children.Count, 2, 3, "Stage 3 solid crumbs spawned");
+            Assert.Equal(0, core.ActivePulverizedCount, "Still zero instant pulverizations");
+
+            // Hit Stage 3 MicroCrumb with huge damage -> stays solid (never vaporizes on hit!)
+            int s3Id = children[0].ChildId;
+            int activeBefore = core.ActiveCount;
+            children.Clear();
+            dust.Clear();
+            var out3 = core.ApplyDamage(s3Id, 9999f, new Vector3(0f, 1f, 0f), simTime: 4.0f, allowInstantPulverize: true, children, dust, allowPulverizeToDust: false);
+            Assert.Equal(DebrisOutcomeKind.Damaged, out3, "Stage 3 MicroCrumb stays solid on hit");
+            Assert.Equal(0, children.Count, "No extra children from Stage 3");
+            Assert.Equal(0, dust.Count, "No instant dust cloud emitted from Stage 3 hit");
+            Assert.Equal(activeBefore, core.ActiveCount, "Active solid count unchanged");
+            Assert.Equal(0, core.ActivePulverizedCount, "Zero pulverized on impact");
+
+            return $"brick stayed solid across 9999dmg blasts through Stage 3 ({core.ActiveCount} solid pieces, 0 instant dust)";
+        });
     }
 }
