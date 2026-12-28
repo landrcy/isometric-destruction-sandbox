@@ -1043,6 +1043,8 @@ public partial class CompoundIslandBody : RigidBody3D
 
         Vector3 curLinVel = LinearVelocity.LengthSquared() > 0.01f ? LinearVelocity : _prevLinearVelocity;
         Vector3 curAngVel = AngularVelocity.LengthSquared() > 0.01f ? AngularVelocity : _prevAngularVelocity;
+        IElementalFireEngine? fire = SandboxServices.Instance?.ElementalFire;
+        int splitDustPuffs = 0;
 
         for (int c = 0; c < components.Count; c++)
         {
@@ -1104,6 +1106,24 @@ public partial class CompoundIslandBody : RigidBody3D
             Vector3 tiltAxis = Vector3.Up.Cross(sepDir).Normalized();
             Vector3 childAngVel = curAngVel + tiltAxis * Mathf.Clamp(0.55f + _lastImpactSpeed * 0.08f, 0.55f, 1.35f);
             Transform3D childWorldXform = new(bodyXform.Basis, subWorldCom);
+
+            // Crisp localized mineral/sawdust puff right along the snapped seam where the cluster tears away
+            if (fire != null && splitDustPuffs < 3)
+            {
+                var seamMat = _catalog.GetMaterial(transfers[0].MaterialId);
+                float dScale = StructuralMeshFactory.GetMaterialDustIntensityScale(seamMat);
+                if (dScale > 0.15f)
+                {
+                    Vector3 seamMid = keptWorldCom.Lerp(subWorldCom, 0.52f);
+                    fire.SpawnDustPlume(
+                        seamMid,
+                        radius: Mathf.Clamp(1.35f + transfers.Count * 0.14f, 1.35f, 2.5f),
+                        intensity: Mathf.Clamp(0.52f * dScale, 0.25f, 0.85f),
+                        StructuralMeshFactory.GetMaterialDustTint(seamMat)
+                    );
+                    splitDustPuffs++;
+                }
+            }
 
             var spawned = SpawnSplitSubIsland?.Invoke(this, transfers, childWorldXform, childLinVel, childAngVel);
             if (spawned == null)

@@ -101,7 +101,10 @@ public partial class SandboxServices : Node
         float simDt = MathF.Min(dt, 0.05f);
         if (TimeRewind is { IsRewinding: true })
         {
-            SimTime = MathF.Max(0f, SimTime - simDt);
+            float rwSpeed = TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw
+                ? MathF.Max(0.25f, rw.RewindSpeedMultiplier)
+                : 1.8f;
+            SimTime = MathF.Max(0f, SimTime - simDt * rwSpeed);
         }
         else
         {

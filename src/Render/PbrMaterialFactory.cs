@@ -167,7 +167,7 @@ public static class PbrMaterialFactory
             return _frameMetalMaterial;
 
         TextureSet tex = GetTextureSet("steel");
-        Color frameColor = Color.FromHtml("#222830");
+        Color frameColor = Color.FromHtml("#3C4550");
         _frameMetalMaterial = new ShaderMaterial
         {
             Shader = LoadOpaqueArchShader()
@@ -175,9 +175,9 @@ public static class PbrMaterialFactory
         BindTextureSet(_frameMetalMaterial, tex);
         _frameMetalMaterial.SetShaderParameter("u_albedo_tint", frameColor);
         _frameMetalMaterial.SetShaderParameter("u_tex_ref_color", tex.ReferenceColor);
-        _frameMetalMaterial.SetShaderParameter("u_roughness_mult", 0.28f);
+        _frameMetalMaterial.SetShaderParameter("u_roughness_mult", 0.34f);
         _frameMetalMaterial.SetShaderParameter("u_tex_ref_roughness", tex.ReferenceRoughness);
-        _frameMetalMaterial.SetShaderParameter("u_metallic", 0.88f);
+        _frameMetalMaterial.SetShaderParameter("u_metallic", 0.76f);
         _frameMetalMaterial.SetShaderParameter("u_transmission", 0.0f);
         _frameMetalMaterial.SetShaderParameter("u_normal_strength", 0.45f);
         _frameMetalMaterial.SetShaderParameter("u_ao_strength", 0.85f);
@@ -639,6 +639,10 @@ public static class PbrMaterialFactory
                     + Mathf.Pow(specColor.B - baseRef.B, 2f)
                 );
                 tint = editDist > 0.04f ? specColor.Lerp(tex.ReferenceColor, 0.25f) : tex.ReferenceColor;
+                if (baseFamily == "concrete")
+                {
+                    tint = tint.Lightened(0.16f);
+                }
             }
         }
         else
@@ -677,9 +681,9 @@ public static class PbrMaterialFactory
 
         if (!isTranslucent)
         {
-            float aoStr = isInterior ? 1.25f
-                : (baseFamily == "concrete" ? 1.22f
-                : baseFamily == "brick" ? 1.10f : 0.92f);
+            float aoStr = isInterior ? (baseFamily == "concrete" ? 0.96f : 1.18f)
+                : (baseFamily == "concrete" ? 1.12f
+                : baseFamily == "brick" ? 1.05f : 0.92f);
             float weatherStr = isInterior ? 0.22f
                 : (baseFamily == "concrete" ? 0.70f
                 : baseFamily == "brick" ? 0.65f

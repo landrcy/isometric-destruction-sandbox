@@ -45,6 +45,9 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         public bool GlassIntact;
         public float AgeSinceGlassShatterSec;
         public SurfaceSlotRole[] MainSurfaceRoles = [SurfaceSlotRole.OuterFacade];
+        public Transform3D BaseMeshTransform;
+        public Transform3D BaseGlassTransform;
+        public bool IsSagging;
         public int CachedSlabTrimKey;
 
         public SeamWingVisual? SeamNeg;
@@ -894,7 +897,9 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
             DamageRatio = initialDamage,
             HasGlassPane = pieceHasGlass,
             GlassIntact = pieceHasGlass && n.GlassIntact,
-            MainSurfaceRoles = tmpl.MainSurfaceRoles
+            MainSurfaceRoles = tmpl.MainSurfaceRoles,
+            BaseMeshTransform = tmpl.MainTransform,
+            BaseGlassTransform = tmpl.GlassTransform
         };
     }
 
@@ -1642,7 +1647,7 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         }
     }
 
-    private static void SetVisualStressAndDamage(StaticPieceVisual vis, float stressRatio, float damageRatio)
+    private void SetVisualStressAndDamage(StaticPieceVisual vis, float stressRatio, float damageRatio)
     {
         float clampedStress = Mathf.Clamp(stressRatio, 0f, 1.5f);
         float clampedDamage = Mathf.Clamp(damageRatio, 0f, 1f);
@@ -1660,6 +1665,50 @@ public partial class StructuralEngine : Node3D, IStructuralEngine
         {
             vis.SeamPos.MainMesh.SetInstanceShaderParameter("u_stress_ratio", clampedStress);
             vis.SeamPos.MainMesh.SetInstanceShaderParameter("u_damage_ratio", clampedDamage);
+        }
+
+        // Subtle pre-collapse structural groan/sag strictly above LoadRatio 0.88 (zero sag on intact blueprints!)
+        if (stressRatio > 0.88f && GodotObject.IsInstanceValid(vis.MainMesh) && GodotObject.IsInstanceValid(vis.Body))
+        {
+            float overload = Mathf.Clamp((stressRatio - 0.88f) / 0.42f, 0f, 1f);
+            float sagY = -0.075f * overload * overload;
+            float tiltRad = Mathf.DegToRad(2.8f) * overload;
+
+            Vector3 pieceWorld = vis.Body.GlobalPosition + Vector3.Up;
+            Vector3? voidPos = FindNearestSupportVoid(pieceWorld);
+            Vector3 localLeanDir;
+            if (voidPos.HasValue)
+            {
+                Vector3 toVoid = new(voidPos.Value.X - pieceWorld.X, 0f, voidPos.Value.Z - pieceWorld.Z);
+                Vector3 worldDir = toVoid.LengthSquared() > 0.04f ? toVoid.Normalized() : Vector3.Right;
+                localLeanDir = (vis.Body.GlobalTransform.Basis.Inverse() * worldDir).Normalized();
+            }
+            else
+            {
+                float hashAng = (vis.NodeId * 1.61803f) % Mathf.Tau;
+                localLeanDir = new Vector3(Mathf.Cos(hashAng), 0f, Mathf.Sin(hashAng));
+            }
+
+            Vector3 tiltAxis = Vector3.Up.Cross(localLeanDir);
+            Basis tiltBasis = tiltAxis.LengthSquared() > 0.001f
+                ? new Basis(tiltAxis.Normalized(), tiltRad)
+                : Basis.Identity;
+            Transform3D sagXform = new(tiltBasis, new Vector3(0f, sagY, 0f));
+
+            vis.MainMesh.Transform = sagXform * vis.BaseMeshTransform;
+            if (vis.GlassMesh != null && GodotObject.IsInstanceValid(vis.GlassMesh))
+            {
+                vis.GlassMesh.Transform = sagXform * vis.BaseGlassTransform;
+            }
+            vis.IsSagging = true;
+        }
+        else if (vis.IsSagging)
+        {
+            if (GodotObject.IsInstanceValid(vis.MainMesh))
+                vis.MainMesh.Transform = vis.BaseMeshTransform;
+            if (vis.GlassMesh != null && GodotObject.IsInstanceValid(vis.GlassMesh))
+                vis.GlassMesh.Transform = vis.BaseGlassTransform;
+            vis.IsSagging = false;
         }
     }
 
