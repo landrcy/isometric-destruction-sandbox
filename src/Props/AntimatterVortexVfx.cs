@@ -98,27 +98,19 @@ void fragment() {
     vec3 n = normalize(NORMAL);
     vec3 v = normalize(VIEW);
     float ndotv = clamp(dot(n, v), 0.0, 1.0);
-    float fresnel = pow(1.0 - ndotv, 2.35);
-    float tight_rim = pow(1.0 - ndotv, 5.2);
+    float fresnel = pow(1.0 - ndotv, 2.5);
+    float tight_rim = pow(1.0 - ndotv, 5.4);
 
-    // Spiraling deep abyssal-black & saturated electric-violet gravitational bands
-    float angle = atan(n.z, n.x);
-    float band1 = sin(angle * 4.0 + n.y * 9.5 - u_time * 14.0);
-    float band2 = sin(angle * 7.0 - n.y * 13.0 + u_time * 19.0);
-    float swirl = smoothstep(0.36, 0.96, 0.5 + 0.35 * band1 + 0.25 * band2);
-
-    // Core stays SUPER BLACK (absorbs light even in bright daylight!) with rich deep-violet eddies
-    vec3 pitch_black = vec3(0.004, 0.000, 0.012);
-    vec3 abyss_violet = vec3(0.16, 0.015, 0.38);
+    // Pure abyssal pitch-black event horizon with smooth electric-violet gravitational rim
+    vec3 pitch_black = vec3(0.003, 0.000, 0.010);
     vec3 electric_violet = vec3(0.52, 0.08, 0.96);
     vec3 bright_violet = vec3(0.76, 0.28, 1.00);
 
-    vec3 col = mix(pitch_black, abyss_violet, swirl * (0.30 + 0.45 * fresnel));
-    col = mix(col, electric_violet, fresnel * 0.88 * u_rim_intensity);
-    col += bright_violet * tight_rim * (0.95 + 1.25 * u_collapse) * u_rim_intensity;
+    vec3 col = mix(pitch_black, electric_violet, fresnel * 0.85 * u_rim_intensity);
+    col += bright_violet * tight_rim * (0.90 + 1.15 * u_collapse) * u_rim_intensity;
 
     // Final pinch briefly glints vivid ultraviolet just before snapping to zero
-    col = mix(col, bright_violet * 1.35, smoothstep(0.80, 0.98, u_collapse) * 0.55);
+    col = mix(col, bright_violet * 1.25, smoothstep(0.82, 0.98, u_collapse) * 0.48);
 
     ALBEDO = col;
     ALPHA = 1.0;
@@ -414,11 +406,11 @@ void fragment() {
         float rimIntensity = AntimatterMath.EvaluateVortexRimIntensity(elapsed, _durationSec);
         float collapsePhase = Math.Clamp((u - 0.58f) / 0.42f, 0f, 1f);
 
-        // 1. Update pitch-black event-horizon sphere
+        // 1. Update pitch-black event-horizon sphere (compact 3D depth core behind the billboard swirl)
         if (coreRadius > 0.015f)
         {
             _coreSphere.Visible = true;
-            _coreSphere.Scale = Vector3.One * (coreRadius * 0.84f);
+            _coreSphere.Scale = Vector3.One * (coreRadius * 0.68f);
             _coreSphere.Rotation = new Vector3(elapsed * 1.4f, elapsed * 5.8f, elapsed * 0.9f);
             _coreMat.SetShaderParameter("u_time", elapsed);
             _coreMat.SetShaderParameter("u_rim_intensity", rimIntensity);
@@ -443,7 +435,7 @@ void fragment() {
             _groundDiscMat.SetShaderParameter("u_intensity", discIntensity);
             _groundDiscMat.SetShaderParameter("u_collapse", collapsePhase);
 
-            // Face active camera so the crisp black-violet circular vortex reads head-on from any angle
+            // Face active camera and nudge just in front of _coreSphere so the crisp logarithmic spiral never gets depth-occluded
             Camera3D? cam = GetViewport()?.GetCamera3D();
             if (cam != null && GodotObject.IsInstanceValid(cam))
             {
@@ -451,14 +443,16 @@ void fragment() {
                 Vector3 toCam = (cam.GlobalPosition - GlobalPosition);
                 if (toCam.LengthSquared() > 1e-4f)
                 {
-                    Vector3 upRef = MathF.Abs(toCam.Normalized().Y) > 0.95f ? Vector3.Forward : Vector3.Up;
-                    Basis faceBasis = Basis.LookingAt(-toCam.Normalized(), upRef);
+                    Vector3 toCamDir = toCam.Normalized();
+                    Vector3 upRef = MathF.Abs(toCamDir.Y) > 0.95f ? Vector3.Forward : Vector3.Up;
+                    Basis faceBasis = Basis.LookingAt(-toCamDir, upRef);
+                    _billboardVortexDisc.Position = toCamDir * (coreRadius * 0.72f);
                     // PlaneMesh lies in XZ with +Y normal; rotate +90deg around X so plane normal faces camera
                     _billboardVortexDisc.GlobalBasis = faceBasis * new Basis(Vector3.Right, Mathf.Pi * 0.5f);
                 }
                 _billboardVortexDisc.Scale = new Vector3(discScale * 0.96f, 1f, discScale * 0.96f);
                 _billboardDiscMat.SetShaderParameter("u_time", elapsed * 1.15f + 0.6f);
-                _billboardDiscMat.SetShaderParameter("u_intensity", discIntensity * 0.94f);
+                _billboardDiscMat.SetShaderParameter("u_intensity", discIntensity * 0.96f);
                 _billboardDiscMat.SetShaderParameter("u_collapse", collapsePhase);
             }
             else

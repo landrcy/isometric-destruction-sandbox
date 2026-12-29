@@ -148,14 +148,16 @@ public partial class SandboxBootstrapper : Node3D
     private readonly List<ShotRecord> _shotRecords = new();
     private readonly List<QualityTierCheckRecord> _qualityTierChecks = new();
 
-    // --record-video=<dir> (240f = 10.0s @ 24fps) / --record-video-long=<dir> (600f = 25.0s @ 24fps) / --record-video-godhand=<dir> (288f = 12.0s @ 24fps) / --record-video-dynamite=<dir> (240f = 10.0s @ 24fps)
+    // --record-video=<dir> (240f = 10.0s @ 24fps) / --record-video-long=<dir> (600f = 25.0s @ 24fps) / --record-video-godhand=<dir> (288f = 12.0s @ 24fps) / --record-video-dynamite=<dir> (240f = 10.0s @ 24fps) / --record-video-antimatter=<dir> (240f = 10.0s @ 24fps)
     private const int VideoGodHandTotalFrames = 288;
     private const int VideoDynamiteTotalFrames = 240;
+    private const int VideoAntimatterTotalFrames = 240;
     private string? _recordVideoDir;
     private bool _recordingVideo;
     private bool _videoLongMode;
     private bool _videoGodHandMode;
     private bool _videoDynamiteMode;
+    private bool _videoAntimatterMode;
     private bool _videoKeyframesOnly;
     private int _videoTargetFrames = VideoTotalFrames;
     private int _videoFrame;
@@ -266,35 +268,43 @@ public partial class SandboxBootstrapper : Node3D
             return;
         }
 
-        // 8. Check for CLI cinema video capture (--record-video-dynamite=<dir> / --record-video-godhand=<dir> / --record-video-long=<dir> / --verify-voxel-shots=<dir> / --record-video=<dir>)
+        // 8. Check for CLI cinema video capture (--record-video-antimatter=<dir> / --record-video-dynamite=<dir> / --record-video-godhand=<dir> / --record-video-long=<dir> / --verify-voxel-shots=<dir> / --record-video=<dir>)
+        string? antimatterVideoDir = ParseCliDirArg("--record-video-antimatter");
         string? dynamiteVideoDir = ParseCliDirArg("--record-video-dynamite");
         string? godHandVideoDir = ParseCliDirArg("--record-video-godhand");
         string? longDir = ParseCliDirArg("--record-video-long");
         string? voxelShotsDir = ParseCliDirArg("--verify-voxel-shots");
-        _recordVideoDir = !string.IsNullOrWhiteSpace(dynamiteVideoDir)
-            ? dynamiteVideoDir
-            : (!string.IsNullOrWhiteSpace(godHandVideoDir)
-                ? godHandVideoDir
-                : (!string.IsNullOrWhiteSpace(longDir)
-                    ? longDir
-                    : (!string.IsNullOrWhiteSpace(voxelShotsDir) ? voxelShotsDir : ParseCliDirArg("--record-video"))));
+        _recordVideoDir = !string.IsNullOrWhiteSpace(antimatterVideoDir)
+            ? antimatterVideoDir
+            : (!string.IsNullOrWhiteSpace(dynamiteVideoDir)
+                ? dynamiteVideoDir
+                : (!string.IsNullOrWhiteSpace(godHandVideoDir)
+                    ? godHandVideoDir
+                    : (!string.IsNullOrWhiteSpace(longDir)
+                        ? longDir
+                        : (!string.IsNullOrWhiteSpace(voxelShotsDir) ? voxelShotsDir : ParseCliDirArg("--record-video")))));
         if (!string.IsNullOrWhiteSpace(_recordVideoDir))
         {
             Directory.CreateDirectory(_recordVideoDir);
             _recordingVideo = true;
-            _videoDynamiteMode = !string.IsNullOrWhiteSpace(dynamiteVideoDir);
-            _videoGodHandMode = !_videoDynamiteMode && !string.IsNullOrWhiteSpace(godHandVideoDir);
-            _videoKeyframesOnly = !_videoDynamiteMode && !_videoGodHandMode && !string.IsNullOrWhiteSpace(voxelShotsDir) && string.IsNullOrWhiteSpace(longDir);
-            _videoLongMode = !_videoDynamiteMode && !_videoGodHandMode && (!string.IsNullOrWhiteSpace(longDir) || _videoKeyframesOnly);
-            _videoTargetFrames = _videoDynamiteMode
-                ? VideoDynamiteTotalFrames
-                : (_videoGodHandMode
-                    ? VideoGodHandTotalFrames
-                    : (_videoLongMode ? VideoLongTotalFrames : VideoTotalFrames));
+            _videoAntimatterMode = !string.IsNullOrWhiteSpace(antimatterVideoDir);
+            _videoDynamiteMode = !_videoAntimatterMode && !string.IsNullOrWhiteSpace(dynamiteVideoDir);
+            _videoGodHandMode = !_videoAntimatterMode && !_videoDynamiteMode && !string.IsNullOrWhiteSpace(godHandVideoDir);
+            _videoKeyframesOnly = !_videoAntimatterMode && !_videoDynamiteMode && !_videoGodHandMode && !string.IsNullOrWhiteSpace(voxelShotsDir) && string.IsNullOrWhiteSpace(longDir);
+            _videoLongMode = !_videoAntimatterMode && !_videoDynamiteMode && !_videoGodHandMode && (!string.IsNullOrWhiteSpace(longDir) || _videoKeyframesOnly);
+            _videoTargetFrames = _videoAntimatterMode
+                ? VideoAntimatterTotalFrames
+                : (_videoDynamiteMode
+                    ? VideoDynamiteTotalFrames
+                    : (_videoGodHandMode
+                        ? VideoGodHandTotalFrames
+                        : (_videoLongMode ? VideoLongTotalFrames : VideoTotalFrames)));
             _videoFrame = 0;
             _videoSavedFrames = 0;
             _godHandDemoBody = null;
-            if (_videoDynamiteMode)
+            if (_videoAntimatterMode)
+                services.SetTool(ToolKind.AntimatterBomb);
+            else if (_videoDynamiteMode)
                 services.SetTool(ToolKind.Dynamite);
             else if (_videoGodHandMode)
                 services.SetTool(ToolKind.GodHand);
@@ -303,7 +313,7 @@ public partial class SandboxBootstrapper : Node3D
                 services.ToggleHudVisible();
             services.Governor.AutoGovernorEnabled = false;
             services.ApplyQualityTier(QualityTier.High);
-            GD.Print($"[SandboxBootstrapper] Cinema video capture armed ({_videoTargetFrames} frames @ {VideoFps}fps, dynamite={_videoDynamiteMode}, godhand={_videoGodHandMode}, long={_videoLongMode}, keyframesOnly={_videoKeyframesOnly}) -> {_recordVideoDir}");
+            GD.Print($"[SandboxBootstrapper] Cinema video capture armed ({_videoTargetFrames} frames @ {VideoFps}fps, antimatter={_videoAntimatterMode}, dynamite={_videoDynamiteMode}, godhand={_videoGodHandMode}, long={_videoLongMode}, keyframesOnly={_videoKeyframesOnly}) -> {_recordVideoDir}");
             return;
         }
 
@@ -635,7 +645,11 @@ public partial class SandboxBootstrapper : Node3D
 
         int f = _videoFrame;
 
-        if (_videoDynamiteMode)
+        if (_videoAntimatterMode)
+        {
+            StepAntimatterVideoTimeline(services, f);
+        }
+        else if (_videoDynamiteMode)
         {
             StepDynamiteVideoTimeline(services, f);
         }
@@ -1305,6 +1319,140 @@ public partial class SandboxBootstrapper : Node3D
                 float t = (f - 246) / 41.0f;
                 float smooth = t * t * (3f - 2f * t);
                 SetCinemaCamera(services, new Vector3(-0.8f, 2.8f, -1.2f), 42.5f, Mathf.Lerp(44.0f, 38.0f, smooth), -34.0f);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Focused 10.0s (240 frames @ 24fps, 1.0x real-time) dedicated showcase exclusively for Tool 7: Antimatter Bomb:
+    ///   Beat 1 (0..69,    0.00-2.88s): Brick Warehouse — Standard (4.25m) Left-Click sky-drop, falling obsidian-violet warhead,
+    ///                                  super-black violet swirling vortex + rapidly shrinking jet-black void particles, clean empty cavity
+    ///                                  (Brick + Steel roof + skylight + interior explosive barrel silently deleted, exterior barrels untouched)
+    ///   Beat 2 (70..135,  2.92-5.63s): Steel Truss Bridge — Compact (2.6m) Left-Click sky-drop slicing cleanly through Structural Steel
+    ///                                  trusses &amp; concrete road deck with zero rubble, sparks, or fire
+    ///   Beat 3 (136..199, 5.67-8.29s): 4-Story Office Tower — Singularity (6.2m) Right-Click instant erasure swallowing concrete columns &amp;
+    ///                                  glass curtain walls in a giant black-violet swirl, letting unsupported upper stories collapse
+    ///   Beat 4 (200..239, 8.33-10.00s): Studio overview with [7] Antimatter HUD active + fast 100% lossless Time Rewind (113,596/113,596)
+    /// </summary>
+    private void StepAntimatterVideoTimeline(SandboxServices services, int f)
+    {
+        DestructionSandbox.Tools.AntimatterTool? antimatter = DestructionSandbox.Tools.ToolController.Instance?.Antimatter;
+
+        // Beat 1 (0..69, 2.88s): Brick Warehouse — Standard 4.25m WorldBox sky-drop + silent barrel & brick erasure
+        if (f <= 69)
+        {
+            if (f == 0)
+            {
+                services.ApplyLightingPreset(LightingPresetKind.DaylightPhotoStudio);
+                services.SetTool(ToolKind.AntimatterBomb);
+                antimatter?.SetRadiusTier(DestructionSandbox.Tools.AntimatterMath.DefaultTierIndex);
+                antimatter?.SetScriptedAimPreview(new Vector3(13.6f, 3.6f, 6.4f), Vector3.Up);
+            }
+            else if (f == 10)
+            {
+                antimatter?.ClearScriptedAimPreview();
+                antimatter?.DropAntimatterBombAt(new Vector3(13.6f, 3.6f, 6.4f), DestructionSandbox.Tools.AntimatterMath.DefaultRadiusMeters);
+            }
+
+            float t = f / 69.0f;
+            float smooth = t * t * (3f - 2f * t);
+            Vector3 target = new Vector3(13.8f, 3.6f, 5.8f).Lerp(new Vector3(13.5f, 2.65f, 5.9f), smooth);
+            SetCinemaCamera(services, target, Mathf.Lerp(16.4f, 14.3f, smooth), Mathf.Lerp(48.0f, 39.0f, smooth), Mathf.Lerp(-26.0f, -26.5f, smooth));
+        }
+        // Beat 2 (70..135, 2.75s): Steel Truss Bridge — Compact 2.6m Left-Click sky-drop erasing Structural Steel cleanly
+        else if (f <= 135)
+        {
+            if (f == 74)
+            {
+                antimatter?.SetRadiusTier(0); // Compact (2.6m)
+                antimatter?.SetScriptedAimPreview(new Vector3(7.4f, 3.4f, -15.75f), Vector3.Up);
+            }
+            else if (f == 82)
+            {
+                antimatter?.ClearScriptedAimPreview();
+                antimatter?.DropAntimatterBombAt(new Vector3(7.4f, 3.4f, -15.75f), DestructionSandbox.Tools.AntimatterMath.SmallRadiusMeters);
+            }
+
+            if (f <= 78)
+            {
+                float t = (f - 70) / 8.0f;
+                float smooth = t * t * (3f - 2f * t);
+                Vector3 target = new Vector3(13.5f, 2.65f, 5.9f).Lerp(new Vector3(6.8f, 4.1f, -15.75f), smooth);
+                SetCinemaCamera(services, target, Mathf.Lerp(14.3f, 16.4f, smooth), Mathf.Lerp(39.0f, 41.0f, smooth), Mathf.Lerp(-26.5f, -25.0f, smooth));
+            }
+            else
+            {
+                float t = (f - 78) / 57.0f;
+                float smooth = t * t * (3f - 2f * t);
+                Vector3 target = new Vector3(6.8f, 4.1f, -15.75f).Lerp(new Vector3(7.1f, 3.4f, -15.75f), smooth);
+                SetCinemaCamera(services, target, Mathf.Lerp(16.4f, 14.8f, smooth), Mathf.Lerp(41.0f, 33.0f, smooth), Mathf.Lerp(-25.0f, -25.5f, smooth));
+            }
+        }
+        // Beat 3 (136..199, 2.67s): 4-Story Office Tower — Singularity 6.2m Right-Click instant erasure + upper-story drop
+        else if (f <= 199)
+        {
+            if (f == 143)
+            {
+                antimatter?.SetRadiusTier(2); // Singularity (6.2m)
+                antimatter?.SetScriptedAimPreview(new Vector3(-11.4f, 4.4f, -4.0f), Vector3.Up);
+            }
+            else if (f == 152)
+            {
+                // Right-Click instant singularity directly on the sunlit SE corner of the 4-story concrete & glass tower
+                antimatter?.ClearScriptedAimPreview();
+                antimatter?.TriggerInstantSingularityAt(new Vector3(-11.4f, 4.4f, -4.0f), DestructionSandbox.Tools.AntimatterMath.LargeRadiusMeters);
+            }
+
+            if (f <= 144)
+            {
+                float t = (f - 136) / 8.0f;
+                float smooth = t * t * (3f - 2f * t);
+                Vector3 target = new Vector3(7.1f, 3.4f, -15.75f).Lerp(new Vector3(-13.0f, 5.5f, -5.6f), smooth);
+                SetCinemaCamera(services, target, Mathf.Lerp(14.8f, 23.6f, smooth), Mathf.Lerp(33.0f, 34.0f, smooth), Mathf.Lerp(-25.5f, -24.5f, smooth));
+            }
+            else
+            {
+                float t = (f - 144) / 55.0f;
+                float smooth = t * t * (3f - 2f * t);
+                Vector3 target = new Vector3(-13.0f, 5.5f, -5.6f).Lerp(new Vector3(-13.4f, 5.1f, -5.8f), smooth);
+                SetCinemaCamera(services, target, Mathf.Lerp(23.6f, 25.0f, smooth), Mathf.Lerp(34.0f, 42.0f, smooth), Mathf.Lerp(-24.5f, -26.0f, smooth));
+            }
+        }
+        // Beat 4 (200..239, 1.67s): Studio overview with [7] Antimatter HUD + fast lossless Time Rewind back to intact city
+        else
+        {
+            if (f == 201)
+            {
+                antimatter?.ClearScriptedAimPreview();
+                antimatter?.SetRadiusTier(DestructionSandbox.Tools.AntimatterMath.DefaultTierIndex);
+                if (!services.HudVisible)
+                    services.ToggleHudVisible();
+            }
+            else if (f == 206)
+            {
+                if (services.TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw)
+                    rw.RewindSpeedMultiplier = 7.6f;
+                services.TimeRewind?.SetRewindHeld(true);
+            }
+            else if (f == 234)
+            {
+                services.TimeRewind?.SetRewindHeld(false);
+                if (services.TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw)
+                    rw.RewindSpeedMultiplier = 1.8f;
+            }
+
+            if (f <= 210)
+            {
+                float t = (f - 200) / 10.0f;
+                float smooth = t * t * (3f - 2f * t);
+                Vector3 target = new Vector3(-13.4f, 5.1f, -5.8f).Lerp(new Vector3(-0.8f, 2.8f, -1.2f), smooth);
+                SetCinemaCamera(services, target, Mathf.Lerp(25.0f, 42.5f, smooth), Mathf.Lerp(42.0f, 44.0f, smooth), Mathf.Lerp(-26.0f, -34.0f, smooth));
+            }
+            else
+            {
+                float t = (f - 210) / 29.0f;
+                float smooth = t * t * (3f - 2f * t);
+                SetCinemaCamera(services, new Vector3(-0.8f, 2.8f, -1.2f), 42.5f, Mathf.Lerp(44.0f, 39.0f, smooth), -34.0f);
             }
         }
     }
