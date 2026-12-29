@@ -148,12 +148,14 @@ public partial class SandboxBootstrapper : Node3D
     private readonly List<ShotRecord> _shotRecords = new();
     private readonly List<QualityTierCheckRecord> _qualityTierChecks = new();
 
-    // --record-video=<dir> (240f = 10.0s @ 24fps) / --record-video-long=<dir> (600f = 25.0s @ 24fps) / --record-video-godhand=<dir> (288f = 12.0s @ 24fps)
+    // --record-video=<dir> (240f = 10.0s @ 24fps) / --record-video-long=<dir> (600f = 25.0s @ 24fps) / --record-video-godhand=<dir> (288f = 12.0s @ 24fps) / --record-video-dynamite=<dir> (240f = 10.0s @ 24fps)
     private const int VideoGodHandTotalFrames = 288;
+    private const int VideoDynamiteTotalFrames = 240;
     private string? _recordVideoDir;
     private bool _recordingVideo;
     private bool _videoLongMode;
     private bool _videoGodHandMode;
+    private bool _videoDynamiteMode;
     private bool _videoKeyframesOnly;
     private int _videoTargetFrames = VideoTotalFrames;
     private int _videoFrame;
@@ -245,36 +247,44 @@ public partial class SandboxBootstrapper : Node3D
             return;
         }
 
-        // 8. Check for CLI cinema video capture (--record-video-godhand=<dir> / --record-video-long=<dir> / --verify-voxel-shots=<dir> / --record-video=<dir>)
+        // 8. Check for CLI cinema video capture (--record-video-dynamite=<dir> / --record-video-godhand=<dir> / --record-video-long=<dir> / --verify-voxel-shots=<dir> / --record-video=<dir>)
+        string? dynamiteVideoDir = ParseCliDirArg("--record-video-dynamite");
         string? godHandVideoDir = ParseCliDirArg("--record-video-godhand");
         string? longDir = ParseCliDirArg("--record-video-long");
         string? voxelShotsDir = ParseCliDirArg("--verify-voxel-shots");
-        _recordVideoDir = !string.IsNullOrWhiteSpace(godHandVideoDir)
-            ? godHandVideoDir
-            : (!string.IsNullOrWhiteSpace(longDir)
-                ? longDir
-                : (!string.IsNullOrWhiteSpace(voxelShotsDir) ? voxelShotsDir : ParseCliDirArg("--record-video")));
+        _recordVideoDir = !string.IsNullOrWhiteSpace(dynamiteVideoDir)
+            ? dynamiteVideoDir
+            : (!string.IsNullOrWhiteSpace(godHandVideoDir)
+                ? godHandVideoDir
+                : (!string.IsNullOrWhiteSpace(longDir)
+                    ? longDir
+                    : (!string.IsNullOrWhiteSpace(voxelShotsDir) ? voxelShotsDir : ParseCliDirArg("--record-video"))));
         if (!string.IsNullOrWhiteSpace(_recordVideoDir))
         {
             Directory.CreateDirectory(_recordVideoDir);
             _recordingVideo = true;
-            _videoGodHandMode = !string.IsNullOrWhiteSpace(godHandVideoDir);
-            _videoKeyframesOnly = !_videoGodHandMode && !string.IsNullOrWhiteSpace(voxelShotsDir) && string.IsNullOrWhiteSpace(longDir);
-            _videoLongMode = !_videoGodHandMode && (!string.IsNullOrWhiteSpace(longDir) || _videoKeyframesOnly);
-            _videoTargetFrames = _videoGodHandMode
-                ? VideoGodHandTotalFrames
-                : (_videoLongMode ? VideoLongTotalFrames : VideoTotalFrames);
+            _videoDynamiteMode = !string.IsNullOrWhiteSpace(dynamiteVideoDir);
+            _videoGodHandMode = !_videoDynamiteMode && !string.IsNullOrWhiteSpace(godHandVideoDir);
+            _videoKeyframesOnly = !_videoDynamiteMode && !_videoGodHandMode && !string.IsNullOrWhiteSpace(voxelShotsDir) && string.IsNullOrWhiteSpace(longDir);
+            _videoLongMode = !_videoDynamiteMode && !_videoGodHandMode && (!string.IsNullOrWhiteSpace(longDir) || _videoKeyframesOnly);
+            _videoTargetFrames = _videoDynamiteMode
+                ? VideoDynamiteTotalFrames
+                : (_videoGodHandMode
+                    ? VideoGodHandTotalFrames
+                    : (_videoLongMode ? VideoLongTotalFrames : VideoTotalFrames));
             _videoFrame = 0;
             _videoSavedFrames = 0;
             _godHandDemoBody = null;
-            if (_videoGodHandMode)
+            if (_videoDynamiteMode)
+                services.SetTool(ToolKind.Dynamite);
+            else if (_videoGodHandMode)
                 services.SetTool(ToolKind.GodHand);
             // Clean cinema presentation without HUD clutter during video capture
             if (services.HudVisible)
                 services.ToggleHudVisible();
             services.Governor.AutoGovernorEnabled = false;
             services.ApplyQualityTier(QualityTier.High);
-            GD.Print($"[SandboxBootstrapper] Cinema video capture armed ({_videoTargetFrames} frames @ {VideoFps}fps, godhand={_videoGodHandMode}, long={_videoLongMode}, keyframesOnly={_videoKeyframesOnly}) -> {_recordVideoDir}");
+            GD.Print($"[SandboxBootstrapper] Cinema video capture armed ({_videoTargetFrames} frames @ {VideoFps}fps, dynamite={_videoDynamiteMode}, godhand={_videoGodHandMode}, long={_videoLongMode}, keyframesOnly={_videoKeyframesOnly}) -> {_recordVideoDir}");
             return;
         }
 
@@ -600,7 +610,11 @@ public partial class SandboxBootstrapper : Node3D
 
         int f = _videoFrame;
 
-        if (_videoGodHandMode)
+        if (_videoDynamiteMode)
+        {
+            StepDynamiteVideoTimeline(services, f);
+        }
+        else if (_videoGodHandMode)
         {
             StepGodHandGlassVideoTimeline(services, f);
         }
@@ -1180,6 +1194,136 @@ public partial class SandboxBootstrapper : Node3D
                 float t = (f - 246) / 41.0f;
                 float smooth = t * t * (3f - 2f * t);
                 SetCinemaCamera(services, new Vector3(-0.8f, 2.8f, -1.2f), 42.5f, Mathf.Lerp(44.0f, 38.0f, smooth), -34.0f);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Focused 10.0s (240 frames @ 24fps, 1.0x real-time) dedicated showcase exclusively for Tool 6: Throwable Dynamite:
+    ///   Beat 1 (0..107,   0.00-4.46s): Brick Warehouse East wall — live parabolic throw arc preview, dynamic wall-bounce throw + close-range lob, visibly burning 2.0s sparking cord fuse, compact 1-2 surgical brick breach
+    ///   Beat 2 (108..195, 4.50-8.13s): Office Tower Floor 2 glass curtain wall — fast throw smashes through glass, triggers 6-pane ripple cascade, tumbles sizzling inside Floor 2, and pops compact interior blast
+    ///   Beat 3 (196..239, 8.17-10.00s): Studio overview with [6] Dynamite HUD active + fast lossless Time Rewind back to intact 113,596/113,596 voxels
+    /// </summary>
+    private void StepDynamiteVideoTimeline(SandboxServices services, int f)
+    {
+        DestructionSandbox.Tools.DynamiteTool? dynamite = DestructionSandbox.Tools.ToolController.Instance?.Dynamite;
+
+        // Beat 1 (0..107, 4.46s): Sunlit Brick Warehouse East wall — aim arc, bounce throw, close lob, 2.0s fuse & compact 1-2 breach!
+        if (f <= 107)
+        {
+            if (f == 0)
+            {
+                services.ApplyLightingPreset(LightingPresetKind.DaylightPhotoStudio);
+                services.SetTool(ToolKind.Dynamite);
+                dynamite?.SetScriptedAimPreview(
+                    origin: new Vector3(18.2f, 3.2f, 7.2f),
+                    target: new Vector3(14.48f, 1.35f, 5.55f),
+                    surfaceNormal: Vector3.Right,
+                    shortLob: false);
+            }
+            else if (f == 14)
+            {
+                // Throw #1: dynamic click-throw arcing into the sunlit East brick pilaster -> bounces & tumbles right at wall base with sizzling 2.0s fuse!
+                dynamite?.ClearScriptedAimPreview();
+                dynamite?.ThrowDynamite(
+                    origin: new Vector3(18.2f, 3.2f, 7.2f),
+                    target: new Vector3(14.48f, 1.35f, 5.55f),
+                    shortLob: false);
+            }
+            else if (f == 28)
+            {
+                // Aim close-range right-click lob snugly against the brick wall base
+                dynamite?.SetScriptedAimPreview(
+                    origin: new Vector3(17.4f, 2.75f, 7.45f),
+                    target: new Vector3(14.55f, 0.40f, 6.25f),
+                    surfaceNormal: Vector3.Up,
+                    shortLob: true);
+            }
+            else if (f == 36)
+            {
+                // Throw #2: gentle right-click lob right beside the brick pilaster -> bounces & chain-pops cleanly right after Stick #1!
+                dynamite?.ClearScriptedAimPreview();
+                dynamite?.ThrowDynamite(
+                    origin: new Vector3(17.4f, 2.75f, 7.45f),
+                    target: new Vector3(14.55f, 0.40f, 6.25f),
+                    shortLob: true);
+            }
+
+            float t = f / 107.0f;
+            float smooth = t * t * (3f - 2f * t);
+            Vector3 target = new Vector3(15.0f, 2.05f, 5.65f).Lerp(new Vector3(14.4f, 1.95f, 5.45f), smooth);
+            SetCinemaCamera(services, target, Mathf.Lerp(9.2f, 10.6f, smooth), Mathf.Lerp(48.0f, 41.0f, smooth), Mathf.Lerp(-22.0f, -24.0f, smooth));
+        }
+        // Beat 2 (108..195, 3.63s): Office Tower Floor 2 glass facade — fast glass-crash throw -> 6-pane ripple -> interior 2.0s pop!
+        else if (f <= 195)
+        {
+            if (f <= 116)
+            {
+                float t = (f - 108) / 8.0f;
+                float smooth = t * t * (3f - 2f * t);
+                Vector3 target = new Vector3(14.4f, 1.95f, 5.45f).Lerp(new Vector3(-15.1f, 4.6f, -2.8f), smooth);
+                SetCinemaCamera(services, target, Mathf.Lerp(10.6f, 11.4f, smooth), Mathf.Lerp(41.0f, 18.0f, smooth), Mathf.Lerp(-24.0f, -18.0f, smooth));
+            }
+            else
+            {
+                float t = (f - 116) / 79.0f;
+                float smooth = t * t * (3f - 2f * t);
+                Vector3 target = new Vector3(-15.1f, 4.6f, -2.8f).Lerp(new Vector3(-14.8f, 4.65f, -2.8f), smooth);
+                SetCinemaCamera(services, target, Mathf.Lerp(11.4f, 12.2f, smooth), Mathf.Lerp(18.0f, 27.0f, smooth), Mathf.Lerp(-18.0f, -20.0f, smooth));
+            }
+
+            if (f == 116)
+            {
+                dynamite?.SetScriptedAimPreview(
+                    origin: new Vector3(-16.05f, 5.35f, 3.6f),
+                    target: new Vector3(-16.65f, 4.35f, -2.69f),
+                    surfaceNormal: Vector3.Back,
+                    shortLob: false);
+            }
+            else if (f == 126)
+            {
+                // Throw #3: high-speed dynamic throw crashing right through Floor 2 glass & tumbling INSIDE the sunlit office!
+                dynamite?.ClearScriptedAimPreview();
+                dynamite?.ThrowDynamite(
+                    origin: new Vector3(-16.05f, 5.35f, 3.6f),
+                    target: new Vector3(-16.65f, 4.35f, -3.95f),
+                    shortLob: false);
+            }
+        }
+        // Beat 3 (196..239, 1.83s): Studio overview with [6] Dynamite HUD + fast lossless Time Rewind back to intact city!
+        else
+        {
+            if (f == 198)
+            {
+                dynamite?.ClearScriptedAimPreview();
+                if (!services.HudVisible)
+                    services.ToggleHudVisible();
+            }
+            else if (f == 200)
+            {
+                if (services.TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw)
+                    rw.RewindSpeedMultiplier = 6.8f;
+                services.TimeRewind?.SetRewindHeld(true);
+            }
+            else if (f == 232)
+            {
+                services.TimeRewind?.SetRewindHeld(false);
+                if (services.TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw)
+                    rw.RewindSpeedMultiplier = 1.8f;
+            }
+
+            if (f <= 210)
+            {
+                float t = (f - 196) / 14.0f;
+                float smooth = t * t * (3f - 2f * t);
+                Vector3 target = new Vector3(-14.8f, 4.65f, -2.8f).Lerp(new Vector3(-0.8f, 2.8f, -1.2f), smooth);
+                SetCinemaCamera(services, target, Mathf.Lerp(12.2f, 42.5f, smooth), Mathf.Lerp(27.0f, 44.0f, smooth), Mathf.Lerp(-20.0f, -34.0f, smooth));
+            }
+            else
+            {
+                float t = (f - 210) / 29.0f;
+                float smooth = t * t * (3f - 2f * t);
+                SetCinemaCamera(services, new Vector3(-0.8f, 2.8f, -1.2f), 42.5f, Mathf.Lerp(44.0f, 39.0f, smooth), -34.0f);
             }
         }
     }

@@ -49,6 +49,7 @@ public partial class DynamiteBody : RigidBody3D
     private bool _pendingGlassCrash;
     private Vector3 _pendingGlassPos;
     private Vector3 _pendingGlassNormal;
+    private Vector3 _pendingGlassVelocity;
     private float _pendingGlassSpeed;
     private bool _pendingBounceThud;
     private Vector3 _pendingBouncePos;
@@ -437,6 +438,7 @@ public partial class DynamiteBody : RigidBody3D
                 _pendingGlassCrash = true;
                 _pendingGlassPos = hitPos;
                 _pendingGlassNormal = hitNormal;
+                _pendingGlassVelocity = _prevLinearVelocity;
                 _pendingGlassSpeed = preSpeed;
             }
 
@@ -502,7 +504,7 @@ public partial class DynamiteBody : RigidBody3D
         if (_pendingGlassCrash)
         {
             _pendingGlassCrash = false;
-            TryCrashThroughGlass(_pendingGlassPos, _pendingGlassNormal, _pendingGlassSpeed);
+            TryCrashThroughGlass(_pendingGlassPos, _pendingGlassNormal, _pendingGlassVelocity, _pendingGlassSpeed);
         }
 
         // Crisp wooden/cardboard bounce foley on floor & wall impacts
@@ -546,7 +548,7 @@ public partial class DynamiteBody : RigidBody3D
         }
     }
 
-    private void TryCrashThroughGlass(Vector3 hitPos, Vector3 hitNormal, float impactSpeed)
+    private void TryCrashThroughGlass(Vector3 hitPos, Vector3 hitNormal, Vector3 preImpactVelocity, float impactSpeed)
     {
         if (SandboxServices.Instance?.Structural is not IVoxelSandboxEngine voxelEngine)
             return;
@@ -555,12 +557,18 @@ public partial class DynamiteBody : RigidBody3D
             && string.Equals(matId, "glass", StringComparison.OrdinalIgnoreCase))
         {
             _glassSmashCooldown = 0.14f;
-            Vector3 push = _prevLinearVelocity.LengthSquared() > 1e-4f
-                ? _prevLinearVelocity.Normalized() * Math.Clamp(impactSpeed * 0.65f, 4.5f, 9.5f)
-                : -hitNormal * 6.5f;
+            Vector3 inwardDir = preImpactVelocity.LengthSquared() > 1e-4f
+                ? preImpactVelocity.Normalized()
+                : -hitNormal;
+            Vector3 push = inwardDir * Math.Clamp(impactSpeed * 0.65f, 4.5f, 9.5f);
             voxelEngine.RipVoxelClusterAt(voxelCenter, hitNormal, push, radiusMeters: 0.45f);
-            // Preserve forward momentum through the shattered glass pane so the stick tumbles INSIDE the room!
-            LinearVelocity = _prevLinearVelocity * 0.72f;
+
+            // Step cleanly past the shattered glass plane & preserve true pre-impact inward velocity so the stick tumbles INSIDE the room!
+            GlobalPosition += inwardDir * 0.34f + Vector3.Up * 0.08f;
+            Vector3 carryVel = preImpactVelocity * 0.68f;
+            carryVel.Y = MathF.Max(carryVel.Y, 1.15f);
+            LinearVelocity = carryVel;
+            _prevLinearVelocity = carryVel;
         }
     }
 

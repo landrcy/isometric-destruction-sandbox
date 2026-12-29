@@ -144,54 +144,55 @@ public sealed partial class ExplosionBoomSystem : Node3D
     /// </summary>
     public void SpawnBoom(Vector3 worldPos, float radius, float impulse, PyroVolumeCore? pyro)
     {
-        float clampedRadius = Math.Clamp(radius, 2.2f, 12.0f);
-        float impulseNorm = Math.Clamp(impulse / 420.0f, 0.55f, 2.2f);
+        float clampedRadius = Math.Clamp(radius, 0.95f, 12.0f);
+        float sizeScale = Math.Clamp(clampedRadius / 2.2f, 0.45f, 1.0f);
+        float impulseNorm = Math.Clamp(impulse / 420.0f, 0.35f, 2.2f);
         Vector3 groundAnchor = new(worldPos.X, MathF.Max(0.02f, worldPos.Y * 0.25f), worldPos.Z);
-        Vector3 corePos = new(worldPos.X, MathF.Max(0.85f, worldPos.Y + 0.45f), worldPos.Z);
+        Vector3 corePos = new(worldPos.X, MathF.Max(0.45f, worldPos.Y + 0.32f * sizeScale), worldPos.Z);
 
         // Layer 1: Blinding HDR incandescent plasma core flash sphere (0.28s)
-        SpawnPlasmaCore(corePos, Math.Clamp(clampedRadius * 0.68f, 1.8f, 5.2f));
+        SpawnPlasmaCore(corePos, Math.Clamp(clampedRadius * 0.68f, 0.88f, 5.2f));
 
         // Layer 2: True screen-space air-refraction hemispherical shockwave dome (0.42s, radius * 2.45)
         SpawnShockwaveDome(
             new Vector3(worldPos.X, 0.0f, worldPos.Z),
-            Math.Clamp(clampedRadius * 2.45f, 6.5f, 22.0f),
-            Math.Clamp(0.85f + impulseNorm * 0.35f, 0.8f, 1.65f)
+            Math.Clamp(clampedRadius * 2.45f, 2.9f, 22.0f),
+            Math.Clamp((0.85f + impulseNorm * 0.35f) * MathF.Pow(sizeScale, 0.6f), 0.48f, 1.65f)
         );
 
-        // Layer 3: 75-96 high-velocity bouncing glowing molten ballistic spark streaks (16-40 m/s)
-        int sparkCount = Math.Clamp((int)MathF.Round((76.0f + impulseNorm * 14.0f) * _sparkBudgetScale), 32, 112);
+        // Layer 3: High-velocity bouncing glowing molten ballistic spark streaks (scaled cleanly for small dynamite blasts)
+        int sparkCount = Math.Clamp((int)MathF.Round((76.0f + impulseNorm * 14.0f) * _sparkBudgetScale * sizeScale), 18, 112);
         for (int i = 0; i < sparkCount; i++)
         {
             Vector3 dir = RandomHemisphereDirection(minUp: 0.10f, maxUp: 0.90f);
-            float speed = (16.0f + NextRand01() * 24.0f) * Math.Clamp(0.82f + impulseNorm * 0.22f, 0.8f, 1.35f);
-            Vector3 spawnPos = corePos + dir * (0.35f + NextRand01() * MathF.Min(1.8f, clampedRadius * 0.30f));
-            float life = 0.52f + NextRand01() * 0.95f;
-            float thick = 0.095f + NextRand01() * 0.065f; // crisp telephoto-readable molten needles
+            float speed = (16.0f + NextRand01() * 24.0f) * Math.Clamp(0.82f + impulseNorm * 0.22f, 0.65f, 1.35f) * (0.62f + 0.38f * sizeScale);
+            Vector3 spawnPos = corePos + dir * (0.22f + NextRand01() * MathF.Min(1.8f, clampedRadius * 0.30f));
+            float life = (0.52f + NextRand01() * 0.95f) * (0.55f + 0.45f * sizeScale);
+            float thick = (0.095f + NextRand01() * 0.065f) * (0.72f + 0.28f * sizeScale);
             AddSpark(spawnPos, dir * speed, life, thick, 1.15f + NextRand01() * 0.65f, isCinderHead: false);
         }
 
-        // Layer 4: 14-18 flaming arcing smoking cinder projectiles streaking outward from the fireball
-        int cinderCount = Math.Clamp((int)MathF.Round((15.0f + impulseNorm * 2.5f) * MathF.Min(1.1f, _sparkBudgetScale)), 8, 20);
+        // Layer 4: Flaming arcing smoking cinder projectiles streaking outward (kept minimal on small dynamite sticks so smoke never swamps the breach)
+        int cinderCount = Math.Clamp((int)MathF.Round((15.0f + impulseNorm * 2.5f) * MathF.Min(1.1f, _sparkBudgetScale) * sizeScale * sizeScale), 3, 20);
         for (int i = 0; i < cinderCount; i++)
         {
             Vector3 dir = RandomHemisphereDirection(minUp: 0.34f, maxUp: 0.88f);
-            float speed = 13.0f + NextRand01() * 15.0f;
-            Vector3 spawnPos = corePos + dir * 0.6f;
-            float life = 0.75f + NextRand01() * 0.95f;
+            float speed = (13.0f + NextRand01() * 15.0f) * (0.58f + 0.42f * sizeScale);
+            Vector3 spawnPos = corePos + dir * (0.32f + 0.28f * sizeScale);
+            float life = (0.75f + NextRand01() * 0.95f) * (0.50f + 0.50f * sizeScale);
             AddCinder(spawnPos, dir * speed, life);
         }
 
         // Layer 5: Radial ground-hugging shock-dust collar injected directly into PyroVolumeCore
-        pyro?.InjectShockDustCollar(new SysVec3(groundAnchor.X, 0.2f, groundAnchor.Z), clampedRadius, 1.72f);
+        pyro?.InjectShockDustCollar(new SysVec3(groundAnchor.X, 0.2f, groundAnchor.Z), clampedRadius, 1.72f * sizeScale * sizeScale);
 
-        // Layer 6: Intense dynamic blast flash OmniLight3D (energy 24.0, range 34m, 0.45s decay)
+        // Layer 6: Intense dynamic blast flash OmniLight3D
         if (_allowDynamicLights)
         {
             SpawnBlastLight(
-                corePos + new Vector3(0f, 1.35f, 0f),
-                peakEnergy: Math.Clamp(22.0f + impulseNorm * 4.5f, 18.0f, 28.0f),
-                peakRange: Math.Clamp(28.0f + clampedRadius * 1.1f, 28.0f, 38.0f)
+                corePos + new Vector3(0f, 1.0f * sizeScale + 0.35f, 0f),
+                peakEnergy: Math.Clamp((22.0f + impulseNorm * 4.5f) * (0.52f + 0.48f * sizeScale), 10.0f, 28.0f),
+                peakRange: Math.Clamp((28.0f + clampedRadius * 1.1f) * (0.55f + 0.45f * sizeScale), 14.0f, 38.0f)
             );
         }
     }

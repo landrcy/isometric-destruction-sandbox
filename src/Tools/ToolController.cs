@@ -329,7 +329,9 @@ public partial class ToolController : Node3D
         if (services == null || services.ActiveMode != SandboxMode.Tool || _activeHandler == null)
             return;
 
-        if (!services.HudVisible && !(_activeHandler is GodHandTool gh && gh.IsScriptedOverride))
+        if (!services.HudVisible
+            && !(_activeHandler is GodHandTool gh && gh.IsScriptedOverride)
+            && !(_activeHandler is DynamiteTool dyn && dyn.IsScriptedOverride))
         {
             _activeHandler.ClearActiveState();
             return;

@@ -410,13 +410,21 @@ public partial class SandboxServices : Node
         BlastTriggered?.Invoke(blast);
         FluidWater?.ApplyBlastImpulse(blast);
 
-        // Inject crisp punchy fireball + shockwave + light translucent dust (compact for small dynamite blasts!)
-        float fireballRadius = Mathf.Clamp(blast.Radius * 0.54f, 1.15f, 4.2f);
-        float boomScale = blast.Radius <= 2.4f ? 0.72f : 0.85f;
-        ElementalFire?.InjectExplosionVolume(gOrigin, fireballRadius, 4.0f, 1.55f, Mathf.Clamp(blast.Impulse * 0.045f, 10f, 26f));
+        // Inject crisp punchy fireball + shockwave + light translucent dust (compact & airy for small dynamite blasts!)
+        bool isSmallBlast = blast.Radius <= 2.4f;
+        float fireballRadius = isSmallBlast
+            ? Mathf.Clamp(blast.Radius * 0.42f, 0.85f, 1.15f)
+            : Mathf.Clamp(blast.Radius * 0.54f, 1.45f, 4.2f);
+        float boomScale = isSmallBlast ? 0.56f : 0.85f;
+        float blastTemp = isSmallBlast ? 2.65f : 4.0f;
+        float blastFuel = isSmallBlast ? 0.30f : 1.55f;
+        float radialVel = isSmallBlast
+            ? Mathf.Clamp(blast.Impulse * 0.032f, 5.5f, 10.5f)
+            : Mathf.Clamp(blast.Impulse * 0.045f, 10f, 26f);
+        ElementalFire?.InjectExplosionVolume(gOrigin, fireballRadius, blastTemp, blastFuel, radialVel);
         ElementalFire?.SpawnExplosionBoom(gOrigin, blast.Radius * boomScale, blast.Impulse);
-        ElementalFire?.SpawnDustPlume(gOrigin, blast.Radius * 0.82f, blast.Radius <= 2.4f ? 0.52f : 0.72f, new Color(0.68f, 0.64f, 0.59f));
-        ElementalFire?.SpawnGroundScorch(new Vector3(gOrigin.X, 0.02f, gOrigin.Z), blast.Radius * 0.78f);
+        ElementalFire?.SpawnDustPlume(gOrigin, blast.Radius * (isSmallBlast ? 0.65f : 0.82f), isSmallBlast ? 0.36f : 0.72f, new Color(0.72f, 0.66f, 0.60f));
+        ElementalFire?.SpawnGroundScorch(new Vector3(gOrigin.X, 0.02f, gOrigin.Z), blast.Radius * (isSmallBlast ? 0.62f : 0.78f));
 
         if (blast.FireSplashRadius > 0.25f)
         {

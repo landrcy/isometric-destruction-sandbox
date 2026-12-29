@@ -33,6 +33,13 @@ public partial class DynamiteTool : Node3D, IDemolitionTool
     private float _throwCooldown;
     private float _simClock;
     private float _pulseTime;
+    private bool _scriptedAimActive;
+    private Vector3 _scriptedAimOrigin;
+    private Vector3 _scriptedAimTarget;
+    private Vector3 _scriptedAimNormal = Vector3.Up;
+    private bool _scriptedAimShortLob;
+
+    public bool IsScriptedOverride => _scriptedAimActive;
 
     public int ActiveDynamiteCount
     {
@@ -93,11 +100,13 @@ public partial class DynamiteTool : Node3D, IDemolitionTool
     public void OnDeactivated()
     {
         _isActive = false;
+        _scriptedAimActive = false;
         _gizmo.Clear();
     }
 
     public void ClearActiveState()
     {
+        _scriptedAimActive = false;
         _gizmo.Clear();
         PruneSticks();
         // Keep active sticks ticking in the world (e.g. if user hides HUD with H); only clear gizmo!
@@ -105,6 +114,7 @@ public partial class DynamiteTool : Node3D, IDemolitionTool
 
     public void ClearAllSticks()
     {
+        _scriptedAimActive = false;
         _gizmo.Clear();
         for (int i = 0; i < _sticks.Count; i++)
         {
@@ -112,6 +122,22 @@ public partial class DynamiteTool : Node3D, IDemolitionTool
                 _sticks[i].QueueFree();
         }
         _sticks.Clear();
+    }
+
+    public void SetScriptedAimPreview(Vector3 origin, Vector3 target, Vector3 surfaceNormal, bool shortLob = false)
+    {
+        _scriptedAimActive = true;
+        _scriptedAimOrigin = origin;
+        _scriptedAimTarget = target;
+        _scriptedAimNormal = surfaceNormal.LengthSquared() > 1e-4f ? surfaceNormal.Normalized() : Vector3.Up;
+        _scriptedAimShortLob = shortLob;
+        DrawThrowPreviewArc(_scriptedAimOrigin, _scriptedAimTarget, _scriptedAimNormal, _scriptedAimShortLob);
+    }
+
+    public void ClearScriptedAimPreview()
+    {
+        _scriptedAimActive = false;
+        _gizmo.Clear();
     }
 
     public void HandleInput(InputEvent @event, Camera3D camera, bool pointerOverUi)
@@ -143,6 +169,12 @@ public partial class DynamiteTool : Node3D, IDemolitionTool
         _pulseTime += dt;
         if (_throwCooldown > 0f)
             _throwCooldown = MathF.Max(0f, _throwCooldown - dt);
+
+        if (_scriptedAimActive)
+        {
+            DrawThrowPreviewArc(_scriptedAimOrigin, _scriptedAimTarget, _scriptedAimNormal, _scriptedAimShortLob);
+            return;
+        }
 
         if (pointerOverUi)
         {
@@ -226,7 +258,13 @@ public partial class DynamiteTool : Node3D, IDemolitionTool
     {
         Vector3 target = aimPos + aimNormal * 0.14f;
         Vector3 origin = ToGd(DynamiteThrowMath.ComputeThrowOrigin(ToNum(target), ToNum(camera.GlobalPosition), shortLob: false));
-        NumVec3 velNum = DynamiteThrowMath.SolveBallisticThrow(ToNum(origin), ToNum(target), shortLob: false, out float flightTime);
+        DrawThrowPreviewArc(origin, aimPos, aimNormal, shortLob: false);
+    }
+
+    private void DrawThrowPreviewArc(Vector3 origin, Vector3 aimPos, Vector3 aimNormal, bool shortLob)
+    {
+        Vector3 target = aimPos + aimNormal * 0.14f;
+        NumVec3 velNum = DynamiteThrowMath.SolveBallisticThrow(ToNum(origin), ToNum(target), shortLob, out float flightTime);
 
         float pulse = 0.85f + 0.15f * MathF.Sin(_pulseTime * 7.0f);
         Color arcCol = new(1.0f, 0.44f, 0.14f, 0.86f);

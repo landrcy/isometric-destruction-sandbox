@@ -438,16 +438,16 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
     public void InjectExplosionVolume(Vector3 worldPos, float radius, float temperature, float fuel, float radialVelocity)
     {
         float simTime = GetSimTime();
-        float clampedRadius = Math.Clamp(radius, 1.6f, 4.8f);
+        float clampedRadius = Math.Clamp(radius, 0.85f, 4.8f);
 
         // Ensure obstacles are up to date right around blast shockwave
         SyncSolidObstaclesToPyro(SandboxServices.Instance?.Structural);
         _pyro.InjectExplosionVolume(
             ToSys(worldPos),
             clampedRadius,
-            Math.Clamp(temperature, 1.6f, 4.8f),
-            Math.Clamp(fuel, 0.5f, 2.6f),
-            Math.Clamp(radialVelocity, 8.0f, 30.0f)
+            Math.Clamp(temperature, 1.4f, 4.8f),
+            Math.Clamp(fuel, 0.22f, 2.6f),
+            Math.Clamp(radialVelocity, 5.0f, 30.0f)
         );
         UploadPyroVolumeTexture();
         _volumeDirty = false;
@@ -457,17 +457,17 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             _blastFlashes.RemoveAt(0);
         _blastFlashes.Add(new ExplosionFlash
         {
-            WorldPos = worldPos + new Vector3(0f, 1.5f, 0f),
-            Intensity = Math.Clamp(temperature * 0.90f, 1.8f, 3.8f),
-            Range = Math.Clamp(clampedRadius * 3.6f, 14.0f, 24.0f),
-            RemainingSec = 1.25f,
-            TotalSec = 1.25f,
+            WorldPos = worldPos + new Vector3(0f, 1.15f, 0f),
+            Intensity = Math.Clamp(temperature * 0.88f, 1.5f, 3.8f),
+            Range = Math.Clamp(clampedRadius * 3.6f, 9.0f, 24.0f),
+            RemainingSec = clampedRadius < 1.35f ? 0.65f : 1.25f,
+            TotalSec = clampedRadius < 1.35f ? 0.65f : 1.25f,
             Phase = NextRand01() * Mathf.Tau
         });
 
-        int sparkCount = Math.Clamp((int)(clampedRadius * 10.0f), 18, 56);
+        int sparkCount = Math.Clamp((int)(clampedRadius * 9.0f), 10, 56);
         for (int i = 0; i < sparkCount; i++)
-            SpawnMicroEmber(worldPos + RandomInSphere(clampedRadius * 0.55f) + new Vector3(0f, 0.5f, 0f), simTime, 1.85f);
+            SpawnMicroEmber(worldPos + RandomInSphere(clampedRadius * 0.55f) + new Vector3(0f, 0.45f, 0f), simTime, clampedRadius < 1.35f ? 1.15f : 1.85f);
 
         _clustersDirty = true;
     }
