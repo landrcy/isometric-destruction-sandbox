@@ -67,13 +67,19 @@ public partial class DynamiteTool : Node3D, IDemolitionTool
         AddChild(_sticksContainer);
 
         if (SandboxServices.Instance != null)
+        {
             SandboxServices.Instance.BlastTriggered += OnBlastTriggered;
+            SandboxServices.Instance.AntimatterTriggered += OnAntimatterTriggered;
+        }
     }
 
     public override void _ExitTree()
     {
         if (SandboxServices.Instance != null)
+        {
             SandboxServices.Instance.BlastTriggered -= OnBlastTriggered;
+            SandboxServices.Instance.AntimatterTriggered -= OnAntimatterTriggered;
+        }
     }
 
     public override void _PhysicsProcess(double delta)
@@ -251,6 +257,19 @@ public partial class DynamiteTool : Node3D, IDemolitionTool
             DynamiteBody s = snapshot[i];
             if (GodotObject.IsInstanceValid(s) && s.IsActiveInWorld)
                 s.ApplyNearbyBlast(blast);
+        }
+    }
+
+    private void OnAntimatterTriggered(Vector3 origin, float radius)
+    {
+        PruneSticks();
+        float reach = radius + 0.45f;
+        var snapshot = _sticks.ToArray();
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            DynamiteBody s = snapshot[i];
+            if (GodotObject.IsInstanceValid(s) && s.IsActiveInWorld && s.GlobalPosition.DistanceTo(origin) <= reach)
+                s.AnnihilateSilently();
         }
     }
 

@@ -169,6 +169,9 @@ public partial class SandboxBootstrapper : Node3D
     private string? _dynamiteVerifyDir;
     private int _dynamiteVerifyFrame;
     private int _dynamiteInitialVoxels;
+    private string? _antimatterVerifyDir;
+    private int _antimatterVerifyFrame;
+    private int _antimatterInitialVoxels;
 
     public override void _Ready()
     {
@@ -199,6 +202,22 @@ public partial class SandboxBootstrapper : Node3D
         services.Camera?.SetLensMode(CameraLensMode.TelephotoIsometric);
         services.Camera?.FocusOn(new Vector3(0f, 2.0f, 0f), 46.0f);
         services.QuickSaveSnapshot();
+
+        // 5a. Check for fast 5-shot WorldBox-style Antimatter Bomb visual QA (--verify-antimatter=<dir>)
+        _antimatterVerifyDir = ParseCliDirArg("--verify-antimatter");
+        if (!string.IsNullOrWhiteSpace(_antimatterVerifyDir))
+        {
+            Directory.CreateDirectory(_antimatterVerifyDir);
+            _antimatterVerifyFrame = 0;
+            _antimatterInitialVoxels = (services.Structural as IVoxelSandboxEngine)?.TotalSolidVoxels ?? 0;
+            services.Governor.AutoGovernorEnabled = false;
+            services.ApplyQualityTier(QualityTier.High);
+            services.SetTool(ToolKind.AntimatterBomb);
+            if (!services.HudVisible)
+                services.ToggleHudVisible();
+            GD.Print($"[SandboxBootstrapper] Antimatter verify armed (initial_voxels={_antimatterInitialVoxels}) -> {_antimatterVerifyDir}");
+            return;
+        }
 
         // 5b. Check for fast 4-shot Throwable Dynamite visual QA (--verify-dynamite=<dir>)
         _dynamiteVerifyDir = ParseCliDirArg("--verify-dynamite");
@@ -300,6 +319,12 @@ public partial class SandboxBootstrapper : Node3D
 
     public override void _Process(double delta)
     {
+        if (!string.IsNullOrWhiteSpace(_antimatterVerifyDir))
+        {
+            StepAntimatterVerify();
+            return;
+        }
+
         if (!string.IsNullOrWhiteSpace(_dynamiteVerifyDir))
         {
             StepDynamiteVerify();
@@ -821,6 +846,92 @@ public partial class SandboxBootstrapper : Node3D
         Image? img = CaptureRawViewportImage();
         if (img != null)
             img.SaveJpg(Path.Combine(_galleryDir, fileName), 0.94f);
+    }
+
+    private void StepAntimatterVerify()
+    {
+        var services = SandboxServices.Instance;
+        if (services == null || string.IsNullOrWhiteSpace(_antimatterVerifyDir))
+        {
+            _antimatterVerifyDir = null;
+            return;
+        }
+
+        IVoxelSandboxEngine? voxel = services.Structural as IVoxelSandboxEngine;
+        DestructionSandbox.Tools.AntimatterTool? antimatter = DestructionSandbox.Tools.ToolController.Instance?.Antimatter;
+        int f = _antimatterVerifyFrame;
+
+        if (f == 0)
+        {
+            SetCinemaCamera(services, new Vector3(-0.8f, 2.8f, -1.2f), 43.0f, 44.0f, -34.0f);
+            services.ApplyLightingPreset(LightingPresetKind.DaylightPhotoStudio);
+            services.SetTool(ToolKind.AntimatterBomb);
+            if (!services.HudVisible)
+                services.ToggleHudVisible();
+        }
+        else if (f == 4)
+        {
+            // Shot 1: Overview HUD with [7] Antimatter active on single-row Tools dock
+            SaveVerifyShot(_antimatterVerifyDir, "01_hud_antimatter_active.jpg");
+            if (services.HudVisible)
+                services.ToggleHudVisible();
+            // Frame Brick Warehouse corner + red explosive barrels cleanly so we verify silent barrel + brick erasure!
+            SetCinemaCamera(services, new Vector3(13.8f, 2.8f, 5.8f), 14.5f, 46.0f, -26.0f);
+            antimatter?.SetScriptedAimPreview(new Vector3(13.6f, 3.6f, 6.4f), Vector3.Up);
+        }
+        else if (f == 8)
+        {
+            // Drop WorldBox-style Antimatter Bomb straight onto Brick Warehouse corner + barrels
+            antimatter?.ClearScriptedAimPreview();
+            antimatter?.DropAntimatterBombAt(new Vector3(13.6f, 3.6f, 6.4f), DestructionSandbox.Tools.AntimatterMath.DefaultRadiusMeters);
+        }
+        else if (f == 22)
+        {
+            // Shot 2: Falling obsidian-violet warhead with spinning containment rings & black-violet trail right above roof
+            SaveVerifyShot(_antimatterVerifyDir, "02_antimatter_bomb_dropping.jpg");
+        }
+        else if (f == 28)
+        {
+            // Shot 3: Peak super-black violet swirling vortex circle + rapidly shrinking pitch-black particles!
+            SaveVerifyShot(_antimatterVerifyDir, "03_antimatter_black_violet_vortex.jpg");
+            GD.Print($"[ANTIMATTER_VERIFY] mid_vortex voxels={voxel?.TotalSolidVoxels ?? 0}, erased={_antimatterInitialVoxels - (voxel?.TotalSolidVoxels ?? 0)}, burning={voxel?.BurningVoxelCount ?? 0}");
+        }
+        else if (f == 38)
+        {
+            // Shot 3b: Late vortex contraction — black particles rapidly shrinking & vanishing!
+            SaveVerifyShot(_antimatterVerifyDir, "03b_antimatter_shrinking_particles.jpg");
+        }
+        else if (f == 52)
+        {
+            // Shot 4: Vortex vanished — razor-clean circular void carved through brick/roof/barrels (0 fire, 0 smoke!)
+            SaveVerifyShot(_antimatterVerifyDir, "04_antimatter_clean_void_carved.jpg");
+            GD.Print($"[ANTIMATTER_VERIFY] post_void voxels={voxel?.TotalSolidVoxels ?? 0}, erased={_antimatterInitialVoxels - (voxel?.TotalSolidVoxels ?? 0)}, burning={voxel?.BurningVoxelCount ?? 0}, islands={voxel?.ActiveVoxelIslandCount ?? 0}");
+
+            // Rewind completely back to t=0 to verify 100% lossless restoration (voxels + barrels!)
+            if (services.TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw)
+                rw.RewindSpeedMultiplier = 4.2f;
+            services.TimeRewind?.SetRewindHeld(true);
+            SetCinemaCamera(services, new Vector3(-0.8f, 2.8f, -1.2f), 43.0f, 44.0f, -34.0f);
+            if (!services.HudVisible)
+                services.ToggleHudVisible();
+        }
+        else if (f == 74)
+        {
+            services.TimeRewind?.SetRewindHeld(false);
+            if (services.TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw)
+                rw.RewindSpeedMultiplier = 1.8f;
+        }
+        else if (f == 77)
+        {
+            SaveVerifyShot(_antimatterVerifyDir, "05_antimatter_rewind_restored.jpg");
+            int finalVoxels = voxel?.TotalSolidVoxels ?? 0;
+            GD.Print($"[ANTIMATTER_VERIFY_DONE] initial_voxels={_antimatterInitialVoxels}, final_voxels={finalVoxels}, delta={finalVoxels - _antimatterInitialVoxels}, burning={voxel?.BurningVoxelCount ?? 0}, islands={voxel?.ActiveVoxelIslandCount ?? 0}");
+            _antimatterVerifyDir = null;
+            GetTree().Quit(0);
+            return;
+        }
+
+        _antimatterVerifyFrame++;
     }
 
     private void StepDynamiteVerify()

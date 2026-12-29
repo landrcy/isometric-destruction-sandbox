@@ -554,6 +554,34 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         _scorchSpawnTimes[slot] = simTime;
     }
 
+    public void ClearSphere(Vector3 worldPos, float radius)
+    {
+        if (radius <= 0.05f) return;
+
+        _pyro.EraseSphere(ToSys(worldPos), radius * 1.15f);
+        UploadPyroVolumeTexture();
+        _volumeDirty = false;
+
+        _immediateOutput.Clear();
+        _core.ApplyWaterCooling(ToSys(worldPos), radius * 1.15f, 80.0f, _immediateOutput);
+
+        float rSq = radius * radius;
+        for (int i = 0; i < _scorchMeshes.Count; i++)
+        {
+            if (_scorchMeshes[i].Visible && _scorchMeshes[i].GlobalPosition.DistanceSquaredTo(worldPos) <= rSq)
+            {
+                _scorchMeshes[i].Visible = false;
+                _scorchSpawnTimes[i] = -999f;
+            }
+        }
+
+        for (int i = 0; i < _puddleMeshes.Count; i++)
+        {
+            if (_puddleMeshes[i].Visible && _puddleMeshes[i].GlobalPosition.DistanceSquaredTo(worldPos) <= rSq)
+                _puddleMeshes[i].Visible = false;
+        }
+    }
+
     public void ExtinguishAll()
     {
         _immediateOutput.Clear();

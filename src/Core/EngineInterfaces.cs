@@ -81,6 +81,9 @@ public interface IVoxelSandboxEngine : IStructuralEngine
     /// <summary>Applies kinetic collision impact from a flung/swung heavy body slamming into a static voxel wall or window.</summary>
     bool ApplyThrownBodyImpact(Vector3 worldPos, Vector3 impactNormal, float massKg, float impactSpeedMps);
 
+    /// <summary>WorldBox-style Antimatter total erasure: unconditionally deletes all static voxels, burning voxels, and dynamic islands inside radiusMeters with zero rubble and 100% lossless rewind.</summary>
+    int ApplyAntimatterAnnihilation(Vector3 worldOrigin, float radiusMeters);
+
     int TotalSolidVoxels { get; }
     int ActiveVoxelIslandCount { get; }
     int WholeBricksPoppedCount { get; }
@@ -114,6 +117,7 @@ public interface IElementalFireEngine
     void SpawnDustPlume(Vector3 worldPos, float radius, float intensity, Color dustTint);
     void InjectPulverizeDust(Vector3 worldPos, float radius, string materialId, float intensity = 1.0f);
     void SpawnGroundScorch(Vector3 worldPos, float radius);
+    void ClearSphere(Vector3 worldPos, float radius);
     void ExtinguishAll();
     void ApplyQualityPreset(QualityPreset preset, bool governorThrottled);
     void ApplyElementalConfig(ElementalConfig cfg);
@@ -151,6 +155,7 @@ public interface IPropManager
     Node3D SpawnProp(string propId, Vector3 worldPos, float rotDeg = 0f);
     void ApplyBlastToProps(BlastEvent blast);
     void ApplyHeatToProps(Vector3 worldPos, float radius, float heat);
+    int AnnihilatePropsInRadius(Vector3 worldPos, float radius);
     List<BlueprintPropEntry> ExportProps();
     void ClearProps();
 }

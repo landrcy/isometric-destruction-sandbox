@@ -673,6 +673,12 @@ public partial class DynamiteBody : RigidBody3D
         ));
     }
 
+    public void AnnihilateSilently()
+    {
+        if (IsDetonated || HiddenForRewind) return;
+        RetireAfterDetonation();
+    }
+
     private void RetireAfterDetonation()
     {
         IsDetonated = true;

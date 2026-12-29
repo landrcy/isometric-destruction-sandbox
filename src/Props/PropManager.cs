@@ -104,6 +104,30 @@ public partial class PropManager : Node3D, IPropManager
         }
     }
 
+    public int AnnihilatePropsInRadius(Vector3 worldPos, float radius)
+    {
+        if (radius <= 0.05f) return 0;
+        PruneDeadProps();
+
+        int erased = 0;
+        float reach = radius + 0.45f;
+        var snapshot = _props.ToArray();
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            InteractivePropBody prop = snapshot[i];
+            if (!GodotObject.IsInstanceValid(prop) || prop.IsDetonated || prop.IsParkedInVoid)
+                continue;
+
+            if (prop.GlobalPosition.DistanceTo(worldPos) <= reach)
+            {
+                prop.AnnihilateSilently();
+                erased++;
+            }
+        }
+
+        return erased;
+    }
+
     public List<BlueprintPropEntry> ExportProps()
     {
         PruneDeadProps();

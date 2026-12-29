@@ -1990,6 +1990,99 @@ public static class VoxelDestructionSolver
         }
     }
 
+    /// <summary>
+    /// WorldBox-style Antimatter total matter erasure: unconditionally deletes EVERY solid voxel
+    /// inside <paramref name="radiusMeters"/> (including Concrete, ReinforcedConcrete, and StructuralSteel)
+    /// directly to <see cref="VoxelCell.Air"/> with ZERO rubble clusters, ZERO knockback, and ZERO fire.
+    /// Records every mutation in <see cref="VoxelWorldCore"/> for 100% lossless Time Rewind restoration.
+    /// </summary>
+    public static int AnnihilateSphere(
+        VoxelWorldCore world,
+        Vector3 worldOrigin,
+        float radiusMeters,
+        float simTime)
+    {
+        if (radiusMeters <= 0.01f || world.SolidVoxelCount <= 0)
+            return 0;
+
+        float radiusSq = radiusMeters * radiusMeters;
+        int minVx = Math.Max(VoxelConstants.MinVoxelX, (int)MathF.Floor((worldOrigin.X - radiusMeters) * VoxelConstants.InvVoxelSize));
+        int maxVx = Math.Min(VoxelConstants.MaxVoxelX, (int)MathF.Ceiling((worldOrigin.X + radiusMeters) * VoxelConstants.InvVoxelSize));
+        int minVy = Math.Max(VoxelConstants.MinVoxelY, (int)MathF.Floor((worldOrigin.Y - radiusMeters) * VoxelConstants.InvVoxelSize));
+        int maxVy = Math.Min(VoxelConstants.MaxVoxelY, (int)MathF.Ceiling((worldOrigin.Y + radiusMeters) * VoxelConstants.InvVoxelSize));
+        int minVz = Math.Max(VoxelConstants.MinVoxelZ, (int)MathF.Floor((worldOrigin.Z - radiusMeters) * VoxelConstants.InvVoxelSize));
+        int maxVz = Math.Min(VoxelConstants.MaxVoxelZ, (int)MathF.Ceiling((worldOrigin.Z + radiusMeters) * VoxelConstants.InvVoxelSize));
+
+        int minCx = minVx >> VoxelConstants.ChunkShift;
+        int maxCx = maxVx >> VoxelConstants.ChunkShift;
+        int minCy = minVy >> VoxelConstants.ChunkShift;
+        int maxCy = maxVy >> VoxelConstants.ChunkShift;
+        int minCz = minVz >> VoxelConstants.ChunkShift;
+        int maxCz = maxVz >> VoxelConstants.ChunkShift;
+
+        var toErase = new List<VoxelCoord>(512);
+
+        for (int cz = minCz; cz <= maxCz; cz++)
+        {
+            for (int cy = minCy; cy <= maxCy; cy++)
+            {
+                for (int cx = minCx; cx <= maxCx; cx++)
+                {
+                    var cc = new ChunkCoord(cx, cy, cz);
+                    if (!world.TryGetChunk(cc, out VoxelChunk chunk) || chunk.SolidCount <= 0)
+                        continue;
+
+                    int baseX = cx << VoxelConstants.ChunkShift;
+                    int baseY = cy << VoxelConstants.ChunkShift;
+                    int baseZ = cz << VoxelConstants.ChunkShift;
+
+                    int lxStart = Math.Max(0, minVx - baseX);
+                    int lxEnd = Math.Min(VoxelConstants.ChunkMask, maxVx - baseX);
+                    int lyStart = Math.Max(chunk.MinLocalY, minVy - baseY);
+                    int lyEnd = Math.Min(chunk.MaxLocalY, maxVy - baseY);
+                    int lzStart = Math.Max(0, minVz - baseZ);
+                    int lzEnd = Math.Min(VoxelConstants.ChunkMask, maxVz - baseZ);
+
+                    if (lyStart > lyEnd) continue;
+
+                    VoxelCell[] cells = chunk.Cells;
+                    for (int lz = lzStart; lz <= lzEnd; lz++)
+                    {
+                        int vz = baseZ + lz;
+                        int zBase = lz << (VoxelConstants.ChunkShift * 2);
+
+                        for (int ly = lyStart; ly <= lyEnd; ly++)
+                        {
+                            int vy = baseY + ly;
+                            int yBase = zBase | (ly << VoxelConstants.ChunkShift);
+
+                            for (int lx = lxStart; lx <= lxEnd; lx++)
+                            {
+                                if (!cells[yBase | lx].IsSolid) continue;
+
+                                var coord = new VoxelCoord(baseX + lx, vy, vz);
+                                Vector3 center = VoxelConstants.VoxelCenterToWorld(coord);
+                                if (Vector3.DistanceSquared(worldOrigin, center) <= radiusSq)
+                                {
+                                    toErase.Add(coord);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        int erased = 0;
+        for (int i = 0; i < toErase.Count; i++)
+        {
+            world.SetVoxel(toErase[i], VoxelCell.Air, recordMutation: true, simTime);
+            erased++;
+        }
+
+        return erased;
+    }
+
     internal static uint HashUInt(VoxelCoord c)
     {
         unchecked

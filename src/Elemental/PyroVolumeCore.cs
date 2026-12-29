@@ -317,6 +317,50 @@ public sealed class PyroVolumeCore
         _hasInjectedSinceLastStep = false;
     }
 
+    public void EraseSphere(Vector3 worldPos, float radius)
+    {
+        if (radius <= 0.05f || _activeBox.IsEmpty) return;
+
+        float rSq = radius * radius;
+        int minX = Math.Clamp((int)MathF.Floor((worldPos.X - radius - WorldMin.X) / CellSizeX), 0, Nx - 1);
+        int maxX = Math.Clamp((int)MathF.Ceiling((worldPos.X + radius - WorldMin.X) / CellSizeX), 0, Nx - 1);
+        int minY = Math.Clamp((int)MathF.Floor((worldPos.Y - radius - WorldMin.Y) / CellSizeY), 0, Ny - 1);
+        int maxY = Math.Clamp((int)MathF.Ceiling((worldPos.Y + radius - WorldMin.Y) / CellSizeY), 0, Ny - 1);
+        int minZ = Math.Clamp((int)MathF.Floor((worldPos.Z - radius - WorldMin.Z) / CellSizeZ), 0, Nz - 1);
+        int maxZ = Math.Clamp((int)MathF.Ceiling((worldPos.Z + radius - WorldMin.Z) / CellSizeZ), 0, Nz - 1);
+
+        for (int z = minZ; z <= maxZ; z++)
+        {
+            float wz = WorldMin.Z + (z + 0.5f) * CellSizeZ;
+            float dz = wz - worldPos.Z;
+            int zOff = z * Ny * Nx;
+
+            for (int y = minY; y <= maxY; y++)
+            {
+                float wy = WorldMin.Y + (y + 0.5f) * CellSizeY;
+                float dy = wy - worldPos.Y;
+                int rowOff = zOff + y * Nx;
+
+                for (int x = minX; x <= maxX; x++)
+                {
+                    float wx = WorldMin.X + (x + 0.5f) * CellSizeX;
+                    float dx = wx - worldPos.X;
+                    if (dx * dx + dy * dy + dz * dz > rSq) continue;
+
+                    int idx = rowOff + x;
+                    _fuel[idx] = 0f;
+                    _temp[idx] = 0f;
+                    _smoke[idx] = 0f;
+                    _steam[idx] = 0f;
+                    _dust[idx] = 0f;
+                    _vx[idx] = 0f;
+                    _vy[idx] = 0f;
+                    _vz[idx] = 0f;
+                }
+            }
+        }
+    }
+
     /// <summary>
     /// Smoothly dissolves active volumetric plumes during Time Rewind so reconstructed intact
     /// structures are revealed cleanly without stale blast smoke lingering over them.

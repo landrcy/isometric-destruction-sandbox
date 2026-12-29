@@ -29,6 +29,7 @@ public partial class ToolController : Node3D
     private FireTool _fireTool = null!;
     private AnvilTool _anvilTool = null!;
     private DynamiteTool _dynamiteTool = null!;
+    private AntimatterTool _antimatterTool = null!;
 
     private IDemolitionTool? _activeHandler;
     private PropManager? _boundPropManager;
@@ -39,6 +40,7 @@ public partial class ToolController : Node3D
     public AnvilTool Anvil => _anvilTool;
     public GodHandTool GodHand => _godHandTool;
     public DynamiteTool Dynamite => _dynamiteTool;
+    public AntimatterTool Antimatter => _antimatterTool;
     public int ArmedC4Count => (_c4Tool?.ArmedCount ?? 0) + (_barrelTool?.PlacedBarrelCount ?? 0);
     public event Action<int>? ArmedC4CountChanged;
 
@@ -59,6 +61,7 @@ public partial class ToolController : Node3D
         _fireTool = new FireTool();
         _anvilTool = new AnvilTool();
         _dynamiteTool = new DynamiteTool();
+        _antimatterTool = new AntimatterTool();
 
         RegisterTool(_cannonTool);
         RegisterTool(_c4Tool);
@@ -70,6 +73,7 @@ public partial class ToolController : Node3D
         RegisterTool(_fireTool);
         RegisterTool(_anvilTool);
         RegisterTool(_dynamiteTool);
+        RegisterTool(_antimatterTool);
 
         _c4Tool.ArmedCountChanged += OnC4CountChanged;
         _barrelTool.PlacedBarrelCountChanged += OnC4CountChanged;
@@ -174,6 +178,7 @@ public partial class ToolController : Node3D
         foreach (var tool in _tools.Values)
             tool.ClearActiveState();
         _dynamiteTool?.ClearAllSticks();
+        _antimatterTool?.ClearAllActive();
     }
 
     /// <summary>
@@ -280,7 +285,7 @@ public partial class ToolController : Node3D
         if (services.ActiveMode != SandboxMode.Tool)
             return;
 
-        // Quick-select focused voxel tools 1..6 (Barrel, Fire, Metal Anvil, Water, God Hand, Dynamite)
+        // Quick-select focused voxel tools 1..7 (Barrel, Fire, Metal Anvil, Water, God Hand, Dynamite, Antimatter)
         if (@event is InputEventKey key && key.Pressed && !key.Echo && !key.CtrlPressed && !key.AltPressed && !key.MetaPressed)
         {
             ToolKind? hotkeyTool = key.Keycode switch
@@ -291,6 +296,7 @@ public partial class ToolController : Node3D
                 Key.Key4 => ToolKind.WaterTool,
                 Key.Key5 => ToolKind.GodHand,
                 Key.Key6 => ToolKind.Dynamite,
+                Key.Key7 => ToolKind.AntimatterBomb,
                 _ => null
             };
             if (hotkeyTool.HasValue)
@@ -331,7 +337,8 @@ public partial class ToolController : Node3D
 
         if (!services.HudVisible
             && !(_activeHandler is GodHandTool gh && gh.IsScriptedOverride)
-            && !(_activeHandler is DynamiteTool dyn && dyn.IsScriptedOverride))
+            && !(_activeHandler is DynamiteTool dyn && dyn.IsScriptedOverride)
+            && !(_activeHandler is AntimatterTool am && am.IsScriptedOverride))
         {
             _activeHandler.ClearActiveState();
             return;

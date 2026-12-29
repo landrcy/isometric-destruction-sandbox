@@ -441,6 +441,35 @@ public partial class SandboxServices : Node
         Audio?.PlayBlast(gOrigin, blast.Radius);
     }
 
+    public event Action<Vector3, float>? AntimatterTriggered;
+
+    /// <summary>
+    /// Unified WorldBox-style Antimatter total annihilation dispatch:
+    /// Deletes ALL voxels (including Steel &amp; Concrete), dynamic islands, props (without detonating barrels),
+    /// active dynamite sticks, and volumetric fire/smoke inside <paramref name="radiusMeters"/> with
+    /// ZERO rubble, ZERO fire, ZERO smoke, and 100% lossless Time Rewind restoration.
+    /// </summary>
+    public int TriggerAntimatterAnnihilation(Vector3 worldOrigin, float radiusMeters)
+    {
+        if (TimeRewind?.IsRewinding ?? false)
+            return 0;
+
+        int totalErased = 0;
+        if (Structural is IVoxelSandboxEngine voxel)
+            totalErased += voxel.ApplyAntimatterAnnihilation(worldOrigin, radiusMeters);
+
+        if (Props != null)
+            totalErased += Props.AnnihilatePropsInRadius(worldOrigin, radiusMeters);
+
+        ElementalFire?.ClearSphere(worldOrigin, radiusMeters);
+        AntimatterTriggered?.Invoke(worldOrigin, radiusMeters);
+
+        Camera?.AddTrauma(Mathf.Clamp(radiusMeters * 0.058f, 0.18f, 0.36f));
+        TriggerMicroHitstop(0.032f);
+        Audio?.PlayBlast(worldOrigin, MathF.Max(2.8f, radiusMeters * 0.85f));
+        return totalErased;
+    }
+
     public void QuickSaveSnapshot()
     {
         if (Structural == null) return;

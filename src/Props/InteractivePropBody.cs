@@ -99,7 +99,7 @@ public abstract partial class InteractivePropBody : RigidBody3D
         bool isRewinding = SandboxServices.Instance?.TimeRewind?.IsRewinding ?? false;
         if (isRewinding)
         {
-            if (IsParkedInVoid && GlobalPosition.Y > -38.0f)
+            if (IsParkedInVoid && Visible && GlobalPosition.Y > -38.0f)
                 IsParkedInVoid = false;
             if (_triggeredEdgeDigitize && GlobalPosition.Y > -1.0f)
                 _triggeredEdgeDigitize = false;
@@ -144,6 +144,27 @@ public abstract partial class InteractivePropBody : RigidBody3D
     }
 
     protected virtual void TickPropPhysics(float dt) { }
+
+    /// <summary>
+    /// Silently erases this prop inside an Antimatter singularity without detonating it,
+    /// parking it cleanly in the 15-second Time Rewind buffer so rewind restores it intact.
+    /// </summary>
+    public void AnnihilateSilently()
+    {
+        if (IsDetonated || IsParkedInVoid) return;
+
+        IsParkedInVoid = true;
+        var rewind = SandboxServices.Instance?.TimeRewind;
+        if (rewind != null)
+        {
+            rewind.ParkVoidBody(PropBodyId, this);
+        }
+        else
+        {
+            OwnerManager?.NotifyPropRemoved(this);
+            QueueFree();
+        }
+    }
 
     public virtual void ApplyBlast(BlastEvent blast)
     {

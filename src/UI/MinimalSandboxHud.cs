@@ -949,8 +949,14 @@ public partial class MinimalSandboxHud : CanvasLayer
             (
                 ToolKind.Dynamite,
                 "[6] Dynamite",
-                "Left-click to throw a bouncing dynamite stick (2s sparking fuse, small explosion) · Right-click for gentle close lob",
+                "Left-click to throw a bouncing dynamite stick (2s sparking fuse, strong compact explosion) · Right-click for gentle close lob",
                 new Color(0.86f, 0.20f, 0.14f, 1.0f)
+            ),
+            (
+                ToolKind.AntimatterBomb,
+                "[7] Antimatter",
+                "Left-click to drop a WorldBox-style Antimatter Bomb (deletes everything in a black-violet vortex) · Right-click for instant singularity · R cycles radius",
+                new Color(0.58f, 0.14f, 0.98f, 1.0f)
             )
         ];
 

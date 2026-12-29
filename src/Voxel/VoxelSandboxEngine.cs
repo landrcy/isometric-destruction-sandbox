@@ -421,6 +421,65 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         }
     }
 
+    /// <summary>
+    /// WorldBox-style Antimatter total matter erasure:
+    /// - Unconditionally deletes ALL static voxels (including Structural Steel &amp; Reinforced Concrete) inside radiusMeters
+    ///   with ZERO rubble clusters, ZERO dust clouds, and ZERO fire.
+    /// - Silently retires all dynamic voxel islands inside the sphere (100% restored on Time Rewind).
+    /// - Immediately remeshes affected chunks and solves structural connectivity so unsupported upper overhangs
+    ///   outside the void collapse realistically under gravity.
+    /// </summary>
+    public int ApplyAntimatterAnnihilation(Vector3 worldOrigin, float radiusMeters)
+    {
+        if (IsRewindingNow() || radiusMeters <= 0.05f)
+            return 0;
+
+        NumVec3 origin = ToNum(worldOrigin);
+
+        // 1. Delete every static solid voxel inside the sphere directly to Air (recorded in VoxelWorldCore rewind history!)
+        int erasedVoxels = VoxelDestructionSolver.AnnihilateSphere(World, origin, radiusMeters, _simTime);
+
+        // 2. Extinguish/delete any burning voxel flames inside the sphere cleanly
+        ExtinguishVoxelsAt(worldOrigin, radiusMeters * 1.25f, 120.0f);
+
+        // 3. Silently erase all dynamic debris islands inside the sphere (rewind-safe via MarkRetiredBySplit)
+        int erasedIslands = 0;
+        for (int i = 0; i < _islands.Count; i++)
+        {
+            VoxelIslandBody island = _islands[i];
+            if (!GodotObject.IsInstanceValid(island) || island.IsQueuedForDeletion() || !island.IsActiveInWorld)
+                continue;
+
+            float reach = radiusMeters + island.BoundingRadiusMeters * 0.55f;
+            if (island.GlobalPosition.DistanceTo(worldOrigin) <= reach)
+            {
+                island.MarkRetiredBySplit(_simTime);
+                erasedIslands++;
+            }
+        }
+
+        // 4. Solve structural connectivity for surviving overhangs OUTSIDE the void (zero floating parts!)
+        if (erasedVoxels > 0 || World.DirtyChunks.Count > 0)
+        {
+            _detachScratch.Clear();
+            VoxelStructuralSolver.SolveConnectivity(
+                World,
+                World.DirtyChunks,
+                _simTime,
+                _detachScratch,
+                recentVoidCenter: origin);
+
+            if (_detachScratch.Count > 0)
+                SpawnIslandsFromClusters(_detachScratch);
+
+            RunWeightAndPressureSolve();
+            RebuildDirtyChunks(Math.Max(ImmediateImpactChunkBudget, 48));
+            OccupancyDirty = true;
+        }
+
+        return erasedVoxels + erasedIslands;
+    }
+
     public bool ApplyAnvilPenetration(
         Vector3 footCenterWorld,
         Vector3 halfExtentsMeters,

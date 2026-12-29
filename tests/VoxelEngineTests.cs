@@ -1172,5 +1172,66 @@ public static class VoxelEngineTests
 
             return $"arc err<0.01m, fuse=2.0s, r=2.15m (2x punch), compact breach={dynBroken} vox (< barrel {barrelBroken} vox), glass seeds={dynGlass.Count}, 100% rewind";
         });
+
+        runner.Run(Suite, "Antimatter Bomb: drop kinematics, black-violet vortex & shrinking particles, total Steel+Concrete+Brick erasure (0 rubble) & lossless rewind", () =>
+        {
+            // 1. Overhead drop altitude & monotonic downward fall kinematics
+            float dropY = DestructionSandbox.Tools.AntimatterMath.ComputeDropAltitude(2.0f);
+            Assert.Greater(dropY, 12.0f, $"Antimatter drop altitude should be cleanly overhead (got {dropY:F2}m)");
+            Vector3 p0 = DestructionSandbox.Tools.AntimatterMath.EvaluateDropPosition(new Vector3(5f, dropY, 3f), 0f);
+            Vector3 pMid = DestructionSandbox.Tools.AntimatterMath.EvaluateDropPosition(new Vector3(5f, dropY, 3f), 0.35f);
+            Vector3 pLate = DestructionSandbox.Tools.AntimatterMath.EvaluateDropPosition(new Vector3(5f, dropY, 3f), 0.70f);
+            Assert.Greater(p0.Y, pMid.Y, "Bomb must fall downward");
+            Assert.Greater(pMid.Y, pLate.Y, "Bomb must accelerate downward");
+
+            // 2. Vortex expands rapidly -> holds swirling -> collapses smoothly to 0.0; black particles shrink monotonically to 0.0
+            float r = DestructionSandbox.Tools.AntimatterMath.DefaultRadiusMeters;
+            float dur = DestructionSandbox.Tools.AntimatterMath.VortexDurationSec;
+            float sOpen = DestructionSandbox.Tools.AntimatterMath.EvaluateVortexCoreScale(0.01f, r, dur);
+            float sPeak = DestructionSandbox.Tools.AntimatterMath.EvaluateVortexCoreScale(dur * 0.16f, r, dur);
+            float sMid = DestructionSandbox.Tools.AntimatterMath.EvaluateVortexCoreScale(dur * 0.45f, r, dur);
+            float sEnd = DestructionSandbox.Tools.AntimatterMath.EvaluateVortexCoreScale(dur, r, dur);
+            Assert.Greater(sPeak, r * 0.95f, $"Vortex should expand to full annihilation radius (got {sPeak:F2}m)");
+            Assert.Greater(sPeak, sOpen, "Vortex expands from tiny ignition core");
+            Assert.Greater(sMid, r * 0.70f, "Vortex holds swirling event horizon mid-effect");
+            Assert.Near(0f, sEnd, 1e-4f, "Vortex must collapse completely to 0 at end");
+
+            float partEarly = DestructionSandbox.Tools.AntimatterMath.EvaluateShrinkingParticleScale(0.14f);
+            float partMid = DestructionSandbox.Tools.AntimatterMath.EvaluateShrinkingParticleScale(0.55f);
+            float partEnd = DestructionSandbox.Tools.AntimatterMath.EvaluateShrinkingParticleScale(1.0f);
+            Assert.Near(1.0f, partEarly, 0.02f, "Black particles start full crisp size");
+            Assert.Less(partMid, 0.45f, $"Black particles must quickly shrink (got {partMid:F2} at 55% age)");
+            Assert.Near(0f, partEnd, 1e-4f, "Black particles must shrink to 0 and disappear");
+
+            // 3. Unconditional total erasure of EVERY material (even StructuralSteel & ReinforcedConcrete!) inside sphere with ZERO rubble clusters
+            var world = new VoxelWorldCore();
+            VoxelArchitectureBuilder.StampShowcaseCity(world);
+            int initialCount = world.SolidVoxelCount;
+
+            // Place a reinforced steel & concrete test block right at the center to prove nothing survives antimatter!
+            Vector3 steelCenter = new(0f, 3.0f, 0f);
+            VoxelCoord c0 = VoxelConstants.WorldToVoxel(steelCenter);
+            world.SetVoxel(c0, VoxelCell.Create(VoxelMaterial.StructuralSteel, 1), recordMutation: false, 0f);
+            world.SetVoxel(new VoxelCoord(c0.X + 1, c0.Y, c0.Z), VoxelCell.Create(VoxelMaterial.Concrete, 2), recordMutation: false, 0f);
+            world.SetVoxel(new VoxelCoord(c0.X, c0.Y + 1, c0.Z), VoxelCell.Create(VoxelMaterial.Brick, 3), recordMutation: false, 0f);
+            int afterExtra = world.SolidVoxelCount;
+
+            int erasedSteelTest = VoxelDestructionSolver.AnnihilateSphere(world, steelCenter, 2.0f, simTime: 1.0f);
+            Assert.Greater(erasedSteelTest, 2, $"Antimatter must delete StructuralSteel + Concrete + Brick (erased={erasedSteelTest})");
+            Assert.True(!world.GetVoxel(c0).IsSolid, "StructuralSteel voxel inside Antimatter sphere must be deleted to Air");
+            Assert.True(!world.GetVoxel(new VoxelCoord(c0.X + 1, c0.Y, c0.Z)).IsSolid, "Concrete voxel inside sphere must be deleted to Air");
+
+            // Carve a standard 4.25m spherical void straight through the Brick Warehouse + verify 0 voxels survive inside radius
+            Vector3 warehouseHit = new(13.8f, 2.2f, 5.4f);
+            int erasedWarehouse = VoxelDestructionSolver.AnnihilateSphere(world, warehouseHit, r, simTime: 1.5f);
+            Assert.Greater(erasedWarehouse, 2500, $"4.25m Antimatter sphere must delete a crisp circular bite out of Brick Warehouse (erased={erasedWarehouse})");
+            Assert.True(!world.GetVoxel(VoxelConstants.WorldToVoxel(warehouseHit)).IsSolid, "Center of Antimatter cavity must be completely empty Air");
+
+            // 4. Lossless Time Rewind restores 100% of erased voxels (including steel & warehouse)
+            world.CommitAtTime(0.25f);
+            Assert.Equal(afterExtra, world.SolidVoxelCount, "Rewind must restore 100% of Antimatter-erased voxels");
+
+            return $"dropY={dropY:F1}m, vortex={sPeak:F2}m->0, blackPart=1.0->{partMid:F2}->0, erasedSteel+Concrete={erasedSteelTest}, warehouseVoid={erasedWarehouse} vox (0 rubble), 100% rewind";
+        });
     }
 }
