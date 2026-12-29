@@ -711,5 +711,149 @@ public static class VoxelEngineTests
 
             return $"restored {initialCount - damagedCount} demolished+burned voxels -> 100% exact per-building match ({initialCount}/{initialCount})";
         });
+
+        runner.Run(Suite, "Zero-air-bloat hollow room colliders + 3D multi-bay Office Tower collapse & 7.5 m/s slab fracture", () =>
+        {
+            // 1. Hollow 24x16x24 (3m x 2m x 3m) concrete office bay with recessed glass windows + jagged fracture edge
+            var roomVoxels = new List<(VoxelCoord LocalCoord, VoxelCell Cell)>(1400);
+            for (int x = 0; x < 24; x++)
+            {
+                for (int z = 0; z < 24; z++)
+                {
+                    // Floor slab (y = 0..1)
+                    roomVoxels.Add((new VoxelCoord(x, 0, z), VoxelCell.Create(VoxelMaterial.Concrete, 1)));
+                    roomVoxels.Add((new VoxelCoord(x, 1, z), VoxelCell.Create(VoxelMaterial.Concrete, 1)));
+
+                    bool perimeter = x == 0 || x == 23 || z == 0 || z == 23;
+                    if (!perimeter) continue;
+
+                    for (int y = 2; y < 16; y++)
+                    {
+                        bool inWindowOpening = y >= 5 && y <= 12 &&
+                                               ((x >= 6 && x <= 17 && (z == 0 || z == 23)) ||
+                                                (z >= 6 && z <= 17 && (x == 0 || x == 23)));
+                        if (inWindowOpening)
+                        {
+                            roomVoxels.Add((new VoxelCoord(x, y, z), VoxelCell.Create(VoxelMaterial.Glass, 2)));
+                        }
+                        else
+                        {
+                            // Jagged fracture teeth along the top edge (y=15) to force > 48 greedy boxes before coalescing
+                            if (y == 15 && ((x + z) & 1) == 0) continue;
+                            roomVoxels.Add((new VoxelCoord(x, y, z), VoxelCell.Create(VoxelMaterial.Concrete, 1)));
+                        }
+                    }
+                }
+            }
+
+            DetachedVoxelCluster roomCluster = VoxelDestructionSolver.BuildClusterFromVoxels(roomVoxels, Vector3.Zero, Vector3.Zero);
+            VoxelMeshData roomMesh = VoxelGreedyMesher.BuildLocalGridMesh(
+                roomCluster.Voxels,
+                new VoxelCoord(24, 16, 24),
+                roomCluster.LocalComOffset,
+                buildColliders: true);
+
+            Assert.Greater(roomMesh.ColliderBoxes.Length, 3, "Hollow concrete bay must retain multiple distinct wall/floor colliders");
+            Assert.LessOrEqual(roomMesh.ColliderBoxes.Length, VoxelGreedyMesher.MaxIslandColliderBoxes,
+                $"Island colliders must stay <= {VoxelGreedyMesher.MaxIslandColliderBoxes} (got {roomMesh.ColliderBoxes.Length})");
+
+            // Center of empty interior room (12, 8, 12) must NEVER lie inside any collider box!
+            Vector3 roomCenterLocal = new Vector3(12.0f, 8.0f, 12.0f) * VoxelConstants.VoxelSize - roomCluster.LocalComOffset;
+            // Center of front glass window opening (12, 8, 0.5) must NOT be blocked by fragile glass on an opaque concrete island!
+            Vector3 windowCenterLocal = new Vector3(12.0f, 8.5f, 0.5f) * VoxelConstants.VoxelSize - roomCluster.LocalComOffset;
+
+            for (int i = 0; i < roomMesh.ColliderBoxes.Length; i++)
+            {
+                VoxelColliderBox cb = roomMesh.ColliderBoxes[i];
+                Vector3 half = cb.SizeMeters * 0.5f;
+                bool hitsRoomCenter =
+                    MathF.Abs(roomCenterLocal.X - cb.CenterLocal.X) < half.X - 0.01f &&
+                    MathF.Abs(roomCenterLocal.Y - cb.CenterLocal.Y) < half.Y - 0.01f &&
+                    MathF.Abs(roomCenterLocal.Z - cb.CenterLocal.Z) < half.Z - 0.01f;
+                Assert.False(hitsRoomCenter, $"Collider box {i} bridged across empty room interior!");
+
+                bool hitsWindowOpening =
+                    MathF.Abs(windowCenterLocal.X - cb.CenterLocal.X) < half.X - 0.01f &&
+                    MathF.Abs(windowCenterLocal.Y - cb.CenterLocal.Y) < half.Y - 0.01f &&
+                    MathF.Abs(windowCenterLocal.Z - cb.CenterLocal.Z) < half.Z - 0.01f;
+                Assert.False(hitsWindowOpening, $"Collider box {i} sealed glass window opening on opaque concrete island!");
+            }
+
+            // Pure glass shard still keeps exact glass colliders
+            var glassOnly = new (VoxelCoord, VoxelCell)[]
+            {
+                (new VoxelCoord(0, 0, 0), VoxelCell.Create(VoxelMaterial.Glass, 7)),
+                (new VoxelCoord(1, 0, 0), VoxelCell.Create(VoxelMaterial.Glass, 7)),
+            };
+            VoxelMeshData pureGlassMesh = VoxelGreedyMesher.BuildLocalGridMesh(
+                glassOnly, new VoxelCoord(2, 1, 1), new Vector3(0.125f, 0.0625f, 0.0625f), buildColliders: true);
+            Assert.Equal(1, pureGlassMesh.ColliderBoxes.Length, "Pure-glass shard must still generate exact collider box");
+
+            // 2. Undercut entire 4-story Office Tower base -> splits into multiple 3D structural bays (not giant cages!)
+            var world = new VoxelWorldCore();
+            VoxelShowcaseLayout layout = VoxelArchitectureBuilder.StampShowcaseCity(world);
+            int towerBefore = layout.OfficeTowerVoxels;
+
+            var baseVoxelsToCut = new List<VoxelCoord>(2048);
+            const byte towerBuildingId = 3;
+            foreach (var kvp in world.Chunks)
+            {
+                ChunkCoord cc = kvp.Key;
+                if (cc.Y != 0) continue;
+                VoxelChunk chunk = kvp.Value;
+                int baseX = cc.X * VoxelConstants.ChunkSize;
+                int baseZ = cc.Z * VoxelConstants.ChunkSize;
+                for (int ly = 0; ly <= 2; ly++)
+                {
+                    for (int lz = 0; lz < VoxelConstants.ChunkSize; lz++)
+                    {
+                        for (int lx = 0; lx < VoxelConstants.ChunkSize; lx++)
+                        {
+                            VoxelCell cell = chunk.Get(lx, ly, lz);
+                            if (cell.IsSolid && cell.BuildingId == towerBuildingId)
+                                baseVoxelsToCut.Add(new VoxelCoord(baseX + lx, ly, baseZ + lz));
+                        }
+                    }
+                }
+            }
+            for (int i = 0; i < baseVoxelsToCut.Count; i++)
+                world.SetVoxel(baseVoxelsToCut[i], VoxelCell.Air);
+
+            var detachedBays = new List<DetachedVoxelCluster>(32);
+            VoxelStructuralSolver.SolveConnectivity(world, null, simTime: 1.0f, detachedBays);
+
+            int detachedSum = 0;
+            int maxBayVoxels = 0;
+            DetachedVoxelCluster? testConcreteBay = null;
+            for (int i = 0; i < detachedBays.Count; i++)
+            {
+                int vc = detachedBays[i].Voxels.Length;
+                detachedSum += vc;
+                if (vc > maxBayVoxels) maxBayVoxels = vc;
+                if (testConcreteBay == null && vc >= 240 && detachedBays[i].DominantMaterial == VoxelMaterial.Concrete)
+                    testConcreteBay = detachedBays[i];
+            }
+
+            Assert.Equal(towerBefore - baseVoxelsToCut.Count, detachedSum, "100% voxel conservation on full Office Tower undercut collapse");
+            Assert.GreaterOrEqual(detachedBays.Count, 8, $"Full 4-story Tower must split into >= 8 3D structural bays (got {detachedBays.Count})");
+            Assert.NotNull(testConcreteBay, "Tower collapse must yield at least one hefty concrete bay (>= 240 vox)");
+
+            // 3. Falling concrete bay slamming at real gravity speed (7.5 m/s) fractures cleanly into cohesive sub-slabs!
+            var slamSubs = new List<DetachedVoxelCluster>(8);
+            bool bayFractured = VoxelDestructionSolver.TryFractureDynamicIsland(
+                testConcreteBay!.Voxels,
+                testConcreteBay.WorldOrigin,
+                testConcreteBay.LocalComOffset,
+                testConcreteBay.TotalMassKg,
+                impactSpeedMps: 7.5f,
+                impactNormal: Vector3.UnitY,
+                slamSubs);
+            Assert.True(bayFractured && slamSubs.Count >= 2, $"Concrete tower bay ({testConcreteBay.Voxels.Length} vox) must fracture on 7.5 m/s slam (got {slamSubs.Count} subs)");
+            int subSum = 0;
+            foreach (var sub in slamSubs) subSum += sub.Voxels.Length;
+            Assert.Equal(testConcreteBay.Voxels.Length, subSum, "100% voxel conservation on concrete bay slam fracture");
+
+            return $"hollow room={roomMesh.ColliderBoxes.Length}/48 tight boxes (0 air-bloat), tower collapse={detachedBays.Count} bays (max={maxBayVoxels} vox), 7.5m/s bay slam -> {slamSubs.Count} slabs";
+        });
     }
 }

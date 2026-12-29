@@ -1102,25 +1102,25 @@ public static class VoxelArchitectureBuilder
                     }
                 }
             }
-            // Dark StructuralSteel elevator doorway lintel trim
-            FillBox(grid, -118, clearY0 + 15, coreZ1, -115, clearY0 + 15, coreZ1, VoxelMaterial.StructuralSteel, buildingId, 96);
+            // Dark anodized aluminum (SheetMetal) elevator doorway lintel trim
+            FillBox(grid, -118, clearY0 + 15, coreZ1, -115, clearY0 + 15, coreZ1, VoxelMaterial.SheetMetal, buildingId, 240);
 
-            // Sleek dark StructuralSteel atrium gallery safety guardrail around back-left sunlit atrium on Floors 2..4
+            // Sleek dark anodized atrium gallery safety guardrail around back-left sunlit atrium on Floors 2..4
             if (floor >= 1)
             {
                 int railY = clearY0 + 4;
-                FillHollowRect(grid, skyX0 - 1, skyX1 + 1, skyZ0 - 1, skyZ1 + 1, railY, railY, VoxelMaterial.StructuralSteel, buildingId, 96);
+                FillHollowRect(grid, skyX0 - 1, skyX1 + 1, skyZ0 - 1, skyZ1 + 1, railY, railY, VoxelMaterial.SheetMetal, buildingId, 240);
                 int[] postXs = { skyX0 - 1, (skyX0 + skyX1) / 2, skyX1 + 1 };
                 int[] postZs = { skyZ0 - 1, (skyZ0 + skyZ1) / 2, skyZ1 + 1 };
                 foreach (int px in postXs)
                 {
-                    FillBox(grid, px, clearY0, skyZ0 - 1, px, railY, skyZ0 - 1, VoxelMaterial.StructuralSteel, buildingId, 96);
-                    FillBox(grid, px, clearY0, skyZ1 + 1, px, railY, skyZ1 + 1, VoxelMaterial.StructuralSteel, buildingId, 96);
+                    FillBox(grid, px, clearY0, skyZ0 - 1, px, railY, skyZ0 - 1, VoxelMaterial.SheetMetal, buildingId, 240);
+                    FillBox(grid, px, clearY0, skyZ1 + 1, px, railY, skyZ1 + 1, VoxelMaterial.SheetMetal, buildingId, 240);
                 }
                 foreach (int pz in postZs)
                 {
-                    FillBox(grid, skyX0 - 1, clearY0, pz, skyX0 - 1, railY, pz, VoxelMaterial.StructuralSteel, buildingId, 96);
-                    FillBox(grid, skyX1 + 1, clearY0, pz, skyX1 + 1, railY, pz, VoxelMaterial.StructuralSteel, buildingId, 96);
+                    FillBox(grid, skyX0 - 1, clearY0, pz, skyX0 - 1, railY, pz, VoxelMaterial.SheetMetal, buildingId, 240);
+                    FillBox(grid, skyX1 + 1, clearY0, pz, skyX1 + 1, railY, pz, VoxelMaterial.SheetMetal, buildingId, 240);
                 }
             }
         }
@@ -1136,7 +1136,7 @@ public static class VoxelArchitectureBuilder
         FillBox(grid, xMin + 4, 1, zMax - 3, xMin + 4, 21, zMax - 1, VoxelMaterial.Concrete, buildingId, 92);
         FillBox(grid, xMax - 3, 1, zMin + 4, xMax - 1, 21, zMin + 4, VoxelMaterial.Concrete, buildingId, 92);
 
-        // --- 5. Upper Stories (Floors 2, 3, 4): Recessed Glass Curtain Wall Bays & Anodized Steel Mullions ---
+        // --- 5. Upper Stories (Floors 2, 3, 4): Recessed Glass Curtain Wall Bays & Anodized Aluminum Mullions ---
         for (int floor = 1; floor < 4; floor++)
         {
             int clearY0 = slabBaseYs[floor] + 3;
@@ -1166,15 +1166,15 @@ public static class VoxelArchitectureBuilder
             }
         }
 
-        // Rooftop steel-framed raised glass skylight over back-left sunlit atrium (vy = 91..93, 100% 6-neighbor face-connected!)
-        FillHollowRect(grid, skyX0 - 1, skyX1 + 1, skyZ0 - 1, skyZ1 + 1, 91, 93, VoxelMaterial.StructuralSteel, buildingId, 96);
+        // Rooftop anodized-aluminum-framed raised glass skylight over back-left sunlit atrium (vy = 91..93, 100% 6-neighbor face-connected!)
+        FillHollowRect(grid, skyX0 - 1, skyX1 + 1, skyZ0 - 1, skyZ1 + 1, 91, 93, VoxelMaterial.SheetMetal, buildingId, 240);
         for (int vx = skyX0; vx <= skyX1; vx++)
         {
             for (int vz = skyZ0; vz <= skyZ1; vz++)
             {
                 bool isBar = (vx == skyX0 + 7 || vx == skyX0 + 14 || vz == skyZ0 + 7 || vz == skyZ0 + 14);
-                VoxelMaterial m = isBar ? VoxelMaterial.StructuralSteel : VoxelMaterial.Glass;
-                SetVoxelSafe(grid, vx, 93, vz, VoxelCell.Create(m, 0, isBar ? (byte)92 : (byte)112, buildingId));
+                VoxelMaterial m = isBar ? VoxelMaterial.SheetMetal : VoxelMaterial.Glass;
+                SetVoxelSafe(grid, vx, 93, vz, VoxelCell.Create(m, 0, isBar ? (byte)240 : (byte)112, buildingId));
             }
         }
         // Assign crisp Glass pane UnitIds across the 3x3 rooftop skylight grid
@@ -1310,14 +1310,14 @@ public static class VoxelArchitectureBuilder
         int doorU1 = doorCenterU + 4;
         int doorTopY = y0 + 14;
 
-        // Top & bottom dark StructuralSteel lobby mullions
-        StampWallSpan(grid, alongX, uMin, uMax, vLine, vLine, y0, y0, VoxelMaterial.StructuralSteel, buildingId, 92);
-        StampWallSpan(grid, alongX, uMin, uMax, vLine, vLine, y1, y1, VoxelMaterial.StructuralSteel, buildingId, 92);
-        StampWallSpan(grid, alongX, uMin, uMax, vLine, vLine, doorTopY + 1, doorTopY + 1, VoxelMaterial.StructuralSteel, buildingId, 96);
+        // Top & bottom dark anodized aluminum (SheetMetal) lobby mullions — breaks realistically instead of acting like bridge girders!
+        StampWallSpan(grid, alongX, uMin, uMax, vLine, vLine, y0, y0, VoxelMaterial.SheetMetal, buildingId, 240);
+        StampWallSpan(grid, alongX, uMin, uMax, vLine, vLine, y1, y1, VoxelMaterial.SheetMetal, buildingId, 240);
+        StampWallSpan(grid, alongX, uMin, uMax, vLine, vLine, doorTopY + 1, doorTopY + 1, VoxelMaterial.SheetMetal, buildingId, 244);
 
         // Tall double entry door frame (open entrance bay in center with recessed glass transom above!)
-        StampWallSpan(grid, alongX, doorU0, doorU0, vLine, vLine, y0, y1, VoxelMaterial.StructuralSteel, buildingId, 84);
-        StampWallSpan(grid, alongX, doorU1, doorU1, vLine, vLine, y0, y1, VoxelMaterial.StructuralSteel, buildingId, 84);
+        StampWallSpan(grid, alongX, doorU0, doorU0, vLine, vLine, y0, y1, VoxelMaterial.SheetMetal, buildingId, 236);
+        StampWallSpan(grid, alongX, doorU1, doorU1, vLine, vLine, y0, y1, VoxelMaterial.SheetMetal, buildingId, 236);
         // Clear floor threshold right inside entry doors (leaves crisp open lobby entrance!)
         for (int u = doorU0 + 1; u <= doorU1 - 1; u++)
         {
@@ -1327,7 +1327,7 @@ public static class VoxelArchitectureBuilder
         ushort transomId = grid.AllocateUnitId();
         StampWallSpan(grid, alongX, doorU0 + 1, doorU1 - 1, vLine, vLine, doorTopY + 2, y1 - 1, VoxelMaterial.Glass, buildingId, 112, transomId);
 
-        // Tall lobby glass panes flanking entry doors with crisp vertical steel mullions every 7 voxels
+        // Tall lobby glass panes flanking entry doors with crisp vertical dark-anodized mullions every 7 voxels
         int segStart = uMin;
         for (int u = uMin; u <= uMax; u++)
         {
@@ -1335,7 +1335,7 @@ public static class VoxelArchitectureBuilder
             bool isMullion = !inDoor && (u == uMin || u == uMax || ((u - uMin) % 7 == 0));
             if (isMullion)
             {
-                StampWallSpan(grid, alongX, u, u, vLine, vLine, y0, y1, VoxelMaterial.StructuralSteel, buildingId, 96);
+                StampWallSpan(grid, alongX, u, u, vLine, vLine, y0, y1, VoxelMaterial.SheetMetal, buildingId, 244);
             }
             if (inDoor || isMullion || u == uMax)
             {
@@ -1361,17 +1361,17 @@ public static class VoxelArchitectureBuilder
         int glassY0 = y0 + (hasSpandrelBase ? 1 : 0);
         int transomY = y1 - 3;
 
-        // Sleek 1-voxel architectural Concrete curb + dark anodized StructuralSteel sill & transom rails
+        // Sleek 1-voxel architectural Concrete curb + dark anodized aluminum (SheetMetal) sill & transom rails
         if (hasSpandrelBase)
             StampWallSpan(grid, alongX, uMin, uMax, vRecess, vRecess, y0, y0, VoxelMaterial.Concrete, buildingId, 118);
-        StampWallSpan(grid, alongX, uMin, uMax, vRecess, vRecess, glassY0, glassY0, VoxelMaterial.StructuralSteel, buildingId, 92);
-        StampWallSpan(grid, alongX, uMin, uMax, vRecess, vRecess, transomY, transomY, VoxelMaterial.StructuralSteel, buildingId, 96);
-        StampWallSpan(grid, alongX, uMin, uMax, vRecess, vRecess, y1, y1, VoxelMaterial.StructuralSteel, buildingId, 92);
+        StampWallSpan(grid, alongX, uMin, uMax, vRecess, vRecess, glassY0, glassY0, VoxelMaterial.SheetMetal, buildingId, 240);
+        StampWallSpan(grid, alongX, uMin, uMax, vRecess, vRecess, transomY, transomY, VoxelMaterial.SheetMetal, buildingId, 244);
+        StampWallSpan(grid, alongX, uMin, uMax, vRecess, vRecess, y1, y1, VoxelMaterial.SheetMetal, buildingId, 240);
 
         int m1 = uMin + 8;
         int m2 = uMin + 17;
-        StampWallSpan(grid, alongX, m1, m1, vRecess, vRecess, y0, y1, VoxelMaterial.StructuralSteel, buildingId, 88);
-        StampWallSpan(grid, alongX, m2, m2, vRecess, vRecess, y0, y1, VoxelMaterial.StructuralSteel, buildingId, 88);
+        StampWallSpan(grid, alongX, m1, m1, vRecess, vRecess, y0, y1, VoxelMaterial.SheetMetal, buildingId, 238);
+        StampWallSpan(grid, alongX, m2, m2, vRecess, vRecess, y0, y1, VoxelMaterial.SheetMetal, buildingId, 238);
 
         // 3 equal 1.0m-wide vertical curtain wall bays (lower main pane + upper clerestory pane each)
         (int a, int b)[] paneCols = { (uMin, m1 - 1), (m1 + 1, m2 - 1), (m2 + 1, uMax) };

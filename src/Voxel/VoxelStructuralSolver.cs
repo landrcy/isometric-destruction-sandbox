@@ -13,12 +13,12 @@ namespace DestructionSandbox.Voxel;
 /// </summary>
 public static class VoxelStructuralSolver
 {
-    public const int MaxSingleClusterVoxels = 4000;
-    public const int MaxOverloadedMacroCellsPerStep = 24;
+    public const int MaxSingleClusterVoxels = 1100;
+    public const int MaxOverloadedMacroCellsPerStep = 48;
 
     private const float UnreachableSpan = 1e6f;
     private const float GravityMps2 = 9.81f;
-    private const float StaticCompressionReserveFactor = 4.8f;
+    private const float StaticCompressionReserveFactor = 3.8f;
     private const float BilateralSpanMultiplier = 2.15f;
 
     private static readonly VoxelCoord[] SixNeighbors =
@@ -1209,9 +1209,9 @@ public static class VoxelStructuralSolver
             return;
         }
 
-        // Huge collapsed assembly (> 4000 voxels, e.g. sheared 4-story tower top):
-        // cleanly split into connected dramatic slabs <= MaxSingleClusterVoxels preserving 100% of voxels
-        // and coherent rigid-body overturning velocities!
+        // Huge collapsed assembly (> 1100 voxels, e.g. sheared 4-story tower top):
+        // cleanly split into connected 3D structural bay slabs (floor quadrants / facade corners / roof bays)
+        // preserving 100% of voxels so large buildings actually buckle, separate, and fall cleanly to the ground!
         int targetBlocks = (count + MaxSingleClusterVoxels - 1) / MaxSingleClusterVoxels;
         SplitLargeComponentConnected(componentVoxels, targetBlocks, parentCom, parentLinVel, parentAngVel, outDetached);
     }
@@ -1241,60 +1241,101 @@ public static class VoxelStructuralSolver
             if (c.Z > maxZ) maxZ = c.Z;
         }
 
-        // Pick well-spaced seeds along the longest spatial axis for multi-source connected partitioning.
         int spanX = maxX - minX + 1;
         int spanY = maxY - minY + 1;
         int spanZ = maxZ - minZ + 1;
-        int axis = spanY >= spanX && spanY >= spanZ ? 1 : (spanX >= spanZ ? 0 : 2);
 
-        int k = Math.Clamp(targetBlocks, 2, 8);
-        var queues = new Queue<VoxelCoord>[k];
-        var parts = new List<(VoxelCoord WorldCoord, VoxelCell Cell)>[k];
+        // Partition wide 3D buildings across X, Y, and Z structural bays (never 8m-wide hollow wireframe cages!)
+        int nx = spanX >= 48 ? 3 : (spanX >= 22 ? 2 : 1);
+        int nz = spanZ >= 48 ? 3 : (spanZ >= 22 ? 2 : 1);
+        int ny = spanY >= 56 ? 4 : (spanY >= 36 ? 3 : (spanY >= 18 ? 2 : 1));
+
+        // Trim subdivisions gently if product exceeds 24, preferring to keep X/Z bay separation & story slices balanced
+        while (nx * ny * nz > 24)
+        {
+            if (ny >= nx && ny >= nz && ny > 2) ny--;
+            else if (nx >= nz && nx > 2) nx--;
+            else if (nz > 2) nz--;
+            else if (ny > 1) ny--;
+            else break;
+        }
+
+        // Ensure at least targetBlocks seeds on tall/long narrow spans (like bridges or walls)
+        int k = Math.Clamp(Math.Max(targetBlocks, nx * ny * nz), 2, 24);
+        if (nx * ny * nz < k)
+        {
+            if (spanY >= spanX && spanY >= spanZ)
+                ny = Math.Min(24 / Math.Max(1, nx * nz), Math.Max(ny, (k + nx * nz - 1) / Math.Max(1, nx * nz)));
+            else if (spanX >= spanZ)
+                nx = Math.Min(24 / Math.Max(1, ny * nz), Math.Max(nx, (k + ny * nz - 1) / Math.Max(1, ny * nz)));
+            else
+                nz = Math.Min(24 / Math.Max(1, nx * ny), Math.Max(nz, (k + nx * ny - 1) / Math.Max(1, nx * ny)));
+        }
+
+        var seedTargets = new List<Vector3>(nx * ny * nz);
+        for (int iy = 0; iy < ny; iy++)
+        {
+            float ty = minY + ((iy + 0.5f) / ny) * spanY;
+            for (int iz = 0; iz < nz; iz++)
+            {
+                float tz = minZ + ((iz + 0.5f) / nz) * spanZ;
+                for (int ix = 0; ix < nx; ix++)
+                {
+                    float tx = minX + ((ix + 0.5f) / nx) * spanX;
+                    seedTargets.Add(new Vector3(tx, ty, tz));
+                }
+            }
+        }
+
+        int actualK = seedTargets.Count;
+        var queues = new Queue<VoxelCoord>[actualK];
+        var parts = new List<(VoxelCoord WorldCoord, VoxelCell Cell)>[actualK];
         var owner = new Dictionary<VoxelCoord, int>(n);
 
-        int axisMin = axis == 0 ? minX : (axis == 1 ? minY : minZ);
-        int axisSpan = axis == 0 ? spanX : (axis == 1 ? spanY : spanZ);
-
-        for (int s = 0; s < k; s++)
+        for (int s = 0; s < actualK; s++)
         {
-            queues[s] = new Queue<VoxelCoord>(Math.Max(64, n / k));
-            parts[s] = new List<(VoxelCoord, VoxelCell)>(Math.Max(64, n / k));
+            queues[s] = new Queue<VoxelCoord>(Math.Max(64, n / actualK));
+            parts[s] = new List<(VoxelCoord, VoxelCell)>(Math.Max(64, n / actualK));
 
-            float targetAxisVal = axisMin + ((s + 0.5f) / k) * axisSpan;
-            int bestIdx = 0;
-            float bestDist = float.MaxValue;
+            Vector3 tgt = seedTargets[s];
+            int bestIdx = -1;
+            float bestDistSq = float.MaxValue;
 
             for (int i = 0; i < n; i++)
             {
                 VoxelCoord c = voxels[i].WorldCoord;
                 if (owner.ContainsKey(c)) continue;
-                int v = axis == 0 ? c.X : (axis == 1 ? c.Y : c.Z);
-                float d = MathF.Abs(v - targetAxisVal);
-                if (d < bestDist)
+                float dx = c.X - tgt.X;
+                float dy = c.Y - tgt.Y;
+                float dz = c.Z - tgt.Z;
+                float dSq = dx * dx + dy * dy + dz * dz;
+                if (dSq < bestDistSq)
                 {
-                    bestDist = d;
+                    bestDistSq = dSq;
                     bestIdx = i;
                 }
             }
 
-            VoxelCoord seed = voxels[bestIdx].WorldCoord;
-            if (owner.TryAdd(seed, s))
+            if (bestIdx >= 0)
             {
-                queues[s].Enqueue(seed);
-                parts[s].Add(voxels[bestIdx]);
+                VoxelCoord seed = voxels[bestIdx].WorldCoord;
+                if (owner.TryAdd(seed, s))
+                {
+                    queues[s].Enqueue(seed);
+                    parts[s].Add(voxels[bestIdx]);
+                }
             }
         }
 
-        // Round-robin connected BFS keeps every large collapsed block strictly 6-connected.
+        // Round-robin connected BFS keeps every collapsed architectural bay strictly 6-connected.
         bool active = true;
         while (active)
         {
             active = false;
-            for (int s = 0; s < k; s++)
+            for (int s = 0; s < actualK; s++)
             {
                 if (queues[s].Count == 0) continue;
                 active = true;
-                // Expand small batch per turn for balanced growth.
                 int steps = Math.Min(16, queues[s].Count);
                 for (int step = 0; step < steps; step++)
                 {
@@ -1312,7 +1353,7 @@ public static class VoxelStructuralSolver
             }
         }
 
-        // Preserve any remaining voxels (guaranteed 100% conservation).
+        // Preserve any disconnected sub-pocket cleanly (guaranteed 100% voxel conservation).
         if (owner.Count < n)
         {
             for (int i = 0; i < n; i++)
@@ -1325,13 +1366,21 @@ public static class VoxelStructuralSolver
             }
         }
 
-        for (int s = 0; s < k; s++)
+        for (int s = 0; s < actualK; s++)
         {
             if (parts[s].Count == 0) continue;
             DetachedVoxelCluster draft = VoxelDestructionSolver.BuildClusterFromVoxels(parts[s], Vector3.Zero, Vector3.Zero);
-            Vector3 subLinVel = parentLinVel + Vector3.Cross(parentAngVel, draft.WorldOrigin - parentCom);
+            Vector3 rel = draft.WorldOrigin - parentCom;
+            Vector3 horizOut = new(rel.X, 0f, rel.Z);
+            float hLen = horizOut.Length();
+            Vector3 shearSpread = hLen > 0.15f
+                ? (horizOut / hLen) * Math.Clamp(hLen * 0.18f, 0.25f, 1.15f)
+                : Vector3.Zero;
+
+            Vector3 subLinVel = parentLinVel + Vector3.Cross(parentAngVel, rel) + shearSpread + new Vector3(0f, -0.55f, 0f);
+            Vector3 subAngVel = parentAngVel + VoxelDestructionSolver.DeterministicUnitVector(parts[s][0].WorldCoord) * 0.45f;
             outDetached.Add(VoxelDestructionSolver.BuildClusterFromVoxels(
-                parts[s], subLinVel, parentAngVel, isWholeBrickUnit: false, fromInternalFracture: false));
+                parts[s], subLinVel, subAngVel, isWholeBrickUnit: false, fromInternalFracture: false));
         }
     }
 

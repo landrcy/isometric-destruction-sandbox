@@ -124,18 +124,19 @@ public static class VoxelMaterialTable
             HasMortarUnitSeams: false, HasGrainUnitSeams: false, AudioBankId: "concrete"));
 
         // REBAR STEEL: Embedded reinforcing bars inside concrete slabs/columns
+        // Tougher than surrounding concrete (exposes rebar on moderate blasts), but severs under heavy demolition & buckles once stripped!
         Register(new VoxelMaterialProps(
             VoxelMaterial.RebarSteel, "steel", "Rebar Steel",
-            DensityKgPerM3: 7850f, DurabilityHp: 560f,
-            MortarSeamThresholdKpa: 460f, InternalFractureKpa: 720f,
-            CompressionLimitKpa: 2200f, CantileverSpanMeters: 3.80f,
+            DensityKgPerM3: 7850f, DurabilityHp: 310f,
+            MortarSeamThresholdKpa: 230f, InternalFractureKpa: 360f,
+            CompressionLimitKpa: 1050f, CantileverSpanMeters: 2.75f,
             Flammability: 0f, BurnTimeSec: 0f, ThermalConductivity: 0.75f,
             BaseColorRgb: new Vector3(0.36f, 0.31f, 0.29f),
             AltColorRgb: new Vector3(0.28f, 0.24f, 0.22f),
             Roughness: 0.54f, Metallic: 0.78f,
             HasMortarUnitSeams: false, HasGrainUnitSeams: false, AudioBankId: "steel"));
 
-        // STRUCTURAL STEEL: Dark anodized/riveted girders, bridge trusses & window mullions — extreme durability!
+        // STRUCTURAL STEEL: Dark anodized/riveted girders & heavy bridge trusses — extreme durability!
         Register(new VoxelMaterialProps(
             VoxelMaterial.StructuralSteel, "steel", "Structural Steel",
             DensityKgPerM3: 7850f, DurabilityHp: 780f,
@@ -195,16 +196,16 @@ public static class VoxelMaterialTable
             Roughness: 0.88f, Metallic: 0.02f,
             HasMortarUnitSeams: true, HasGrainUnitSeams: false, AudioBankId: "concrete"));
 
-        // SHEET METAL: Rooftop HVAC units, flashing, industrial shutters
+        // SHEET METAL: Aluminum curtain-wall mullions (dark anodized AltColorRgb), rooftop HVAC units & industrial shutters
         Register(new VoxelMaterialProps(
             VoxelMaterial.SheetMetal, "steel", "Sheet Metal",
-            DensityKgPerM3: 5200f, DurabilityHp: 245f,
-            MortarSeamThresholdKpa: 185f, InternalFractureKpa: 360f,
-            CompressionLimitKpa: 640f, CantileverSpanMeters: 3.5f,
+            DensityKgPerM3: 3200f, DurabilityHp: 185f,
+            MortarSeamThresholdKpa: 135f, InternalFractureKpa: 245f,
+            CompressionLimitKpa: 580f, CantileverSpanMeters: 3.25f,
             Flammability: 0f, BurnTimeSec: 0f, ThermalConductivity: 0.72f,
-            BaseColorRgb: new Vector3(0.52f, 0.56f, 0.61f),
-            AltColorRgb: new Vector3(0.41f, 0.45f, 0.50f),
-            Roughness: 0.42f, Metallic: 0.76f,
+            BaseColorRgb: new Vector3(0.56f, 0.60f, 0.65f),
+            AltColorRgb: new Vector3(0.22f, 0.26f, 0.32f),
+            Roughness: 0.40f, Metallic: 0.78f,
             HasMortarUnitSeams: false, HasGrainUnitSeams: false, AudioBankId: "steel"));
 
         // CHARRED WOOD: Deeply charred burning timber before turning to ash

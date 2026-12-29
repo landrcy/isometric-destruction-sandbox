@@ -549,7 +549,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         if (IsRewindingNow() ||
             !GodotObject.IsInstanceValid(island) ||
             !island.CanSecondarySplit ||
-            _hardSplitsThisTick >= 6)
+            _hardSplitsThisTick >= 14)
         {
             return;
         }
@@ -658,14 +658,14 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             float impulseMag = impulseStrength * falloff * falloff * MathF.Min(island.Mass, 180.0f) * 0.28f;
             ApplySafeCentralImpulse(island, pushDir * impulseMag);
 
-            // Trigger secondary fracture only on huge first-generation slabs (>= 64 vox) right inside a heavy blast core
+            // Trigger secondary fracture on large slabs right inside a heavy blast core
             if (dist < radius * 1.10f &&
                 island.AgeSec >= 0.18f &&
                 island.CanSecondarySplit &&
-                island.SplitGeneration < 1 &&
+                island.SplitGeneration < island.MaxAllowedSplitGeneration &&
                 island.Voxels.Length >= VoxelIslandBody.HardImpactMinVoxels &&
                 peakPressureKpa * falloff >= 115.0f &&
-                _splitCandidateScratch.Count < 3)
+                _splitCandidateScratch.Count < 6)
             {
                 _splitCandidateScratch.Add(island);
             }
@@ -714,9 +714,9 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             {
                 island.Sleeping = false;
                 if (island.CanSecondarySplit &&
-                    island.SplitGeneration < 1 &&
+                    island.SplitGeneration < island.MaxAllowedSplitGeneration &&
                     island.Voxels.Length >= VoxelIslandBody.HardImpactMinVoxels &&
-                    _splitCandidateScratch.Count < 3)
+                    _splitCandidateScratch.Count < 6)
                 {
                     _splitCandidateScratch.Add(island);
                 }

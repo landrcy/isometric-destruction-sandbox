@@ -29,10 +29,12 @@ public partial class VoxelIslandBody : RigidBody3D
     public const float VoidUnparkY = -38.0f;
     public const float RewindGraceRetentionSec = 16.0f;
 
-    public const float HardImpactMinSpeedMps = 12.0f;
+    public const float HardImpactMinSpeedMps = 11.5f;
+    public const float LargeSlabHardImpactSpeedMps = 5.2f;
     public const int HardImpactMinVoxels = 64;
-    public const float HardImpactMinAgeSec = 0.35f;
-    public const float HardImpactCooldownSec = 0.65f;
+    public const int LargeSlabMinVoxels = 180;
+    public const float HardImpactMinAgeSec = 0.22f;
+    public const float HardImpactCooldownSec = 0.30f;
     private const float ImpactAudioCooldownSec = 0.18f;
     private const float ImpactAudioMinSpeedMps = 2.2f;
     private const float MaxInitialLinearSpeedMps = 32.0f;
@@ -84,13 +86,16 @@ public partial class VoxelIslandBody : RigidBody3D
 
     public bool IsRetired => RetiredByDissolve || RetiredBySplit;
     public bool IsActiveInWorld => !IsRetired && !HiddenForRewind && !IsVoidParked && Visible;
+    public int MaxAllowedSplitGeneration => Voxels.Length >= LargeSlabMinVoxels ? 2 : 1;
+    public float EffectiveHardImpactSpeedMps =>
+        Voxels.Length >= LargeSlabMinVoxels ? LargeSlabHardImpactSpeedMps : HardImpactMinSpeedMps;
     public bool CanSecondarySplit =>
         !IsRetired &&
         !DissolvingToDust &&
         !HiddenForRewind &&
         !IsVoidParked &&
         Voxels.Length >= HardImpactMinVoxels &&
-        SplitGeneration < 1;
+        SplitGeneration < MaxAllowedSplitGeneration;
 
     private Action<VoxelIslandBody, Vector3, float, Vector3>? _onHardImpact;
     private Vector3 _prevLinearVelocity;
@@ -153,10 +158,10 @@ public partial class VoxelIslandBody : RigidBody3D
         Mass = Mathf.Max(0.8f, cluster.TotalMassKg);
         ContinuousCd = Voxels.Length <= 48;
         ContactMonitor = true;
-        MaxContactsReported = 4;
+        MaxContactsReported = 6;
         CanSleep = true;
-        LinearDamp = 0.08f;
-        AngularDamp = 0.14f;
+        LinearDamp = 0.04f;
+        AngularDamp = 0.08f;
 
         bool isWoodOrGlass = DominantMaterial is
             VoxelMaterial.WoodPlank or
@@ -167,8 +172,8 @@ public partial class VoxelIslandBody : RigidBody3D
 
         PhysicsMaterialOverride = new PhysicsMaterial
         {
-            Friction = 0.82f,
-            Bounce = isWoodOrGlass ? 0.14f : 0.08f
+            Friction = 0.68f,
+            Bounce = isWoodOrGlass ? 0.12f : 0.05f
         };
 
         ActiveCollisionLayer = Voxels.Length <= 12
@@ -288,13 +293,13 @@ public partial class VoxelIslandBody : RigidBody3D
                 _audioCooldown = ImpactAudioCooldownSec;
                 ref readonly VoxelMaterialProps props = ref VoxelMaterialTable.Get(DominantMaterial);
                 float energy = 0.5f * Mathf.Clamp(Mass, 0.8f, 1200f) * maxSpeed * maxSpeed;
-                bool isShatter = maxSpeed >= HardImpactMinSpeedMps && Voxels.Length >= HardImpactMinVoxels;
+                bool isShatter = maxSpeed >= EffectiveHardImpactSpeedMps && Voxels.Length >= HardImpactMinVoxels;
                 SandboxServices.Instance?.Audio?.PlayImpact(
                     new ImpactAudioEvent(props.AudioBankId, ToNum(bestContactWorld), energy, isShatter));
             }
 
             // High-impact secondary fracture queued cleanly for _PhysicsProcess (Jolt-safe!)
-            if (maxSpeed >= HardImpactMinSpeedMps &&
+            if (maxSpeed >= EffectiveHardImpactSpeedMps &&
                 CanSecondarySplit &&
                 AgeSec >= HardImpactMinAgeSec &&
                 _hardImpactCooldown <= 0f &&

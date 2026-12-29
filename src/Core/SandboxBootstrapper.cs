@@ -900,61 +900,90 @@ public partial class SandboxBootstrapper : Node3D
                 // Drop an 8,000 kg Mega Forged Metal Anvil squarely aligned over the front-right concrete bay -> punches through ALL stories!
                 DropShowcaseAnvil(services, new Vector3(-12.75f, 12.25f, -4.75f), dropHeightMeters: 21.5f, massKg: 8000f, rotDeg: 0f);
             }
-            else if (f == 284)
+            else if (f == 280)
             {
-                // Controlled demolition wave 1: hero fireball on front-right corner + clean structural cut on front-left column
+                // Controlled demolition wave 1: sever front-right (-10.75, -2.75), front-mid (-14.5, -2.75), and front-left (-18.25, -2.75) columns
                 services.TriggerBlast(new BlastEvent(
-                    WorldOrigin: new NumVec3(-11.0f, 1.35f, -3.0f),
-                    Radius: 4.9f,
+                    WorldOrigin: new NumVec3(-10.8f, 1.35f, -2.8f),
+                    Radius: 5.2f,
                     Impulse: 310f,
-                    StructuralDamage: 430f,
-                    FireSplashRadius: 1.2f
+                    StructuralDamage: 520f,
+                    FireSplashRadius: 1.0f
                 ));
                 services.Structural?.ApplyBlast(new BlastEvent(
-                    WorldOrigin: new NumVec3(-17.4f, 1.35f, -3.2f),
-                    Radius: 4.9f,
-                    Impulse: 300f,
-                    StructuralDamage: 430f,
+                    WorldOrigin: new NumVec3(-14.5f, 1.35f, -2.8f),
+                    Radius: 4.8f,
+                    Impulse: 280f,
+                    StructuralDamage: 520f,
                     FireSplashRadius: 0f
                 ));
-                services.ElementalFire?.SpawnExplosionBoom(new Vector3(-17.4f, 1.35f, -3.2f), 2.6f, 220f);
+                services.Structural?.ApplyBlast(new BlastEvent(
+                    WorldOrigin: new NumVec3(-18.2f, 1.35f, -2.8f),
+                    Radius: 5.2f,
+                    Impulse: 300f,
+                    StructuralDamage: 520f,
+                    FireSplashRadius: 0f
+                ));
+                services.ElementalFire?.SpawnExplosionBoom(new Vector3(-18.0f, 1.4f, -2.8f), 2.5f, 210f);
             }
-            else if (f == 292)
+            else if (f == 288)
             {
-                // Controlled demolition wave 2: hero demolition flash at central elevator core + clean cut on East mid-column
+                // Controlled demolition wave 2: blow central elevator core (-14.5, -6.5) + East (-10.8, -6.5) & West (-18.2, -6.5) mid columns
                 services.TriggerBlast(new BlastEvent(
                     WorldOrigin: new NumVec3(-14.5f, 1.45f, -6.5f),
                     Radius: 5.4f,
                     Impulse: 280f,
-                    StructuralDamage: 450f,
+                    StructuralDamage: 540f,
                     FireSplashRadius: 0f
                 ));
                 services.Structural?.ApplyBlast(new BlastEvent(
-                    WorldOrigin: new NumVec3(-11.0f, 1.35f, -6.5f),
-                    Radius: 4.6f,
+                    WorldOrigin: new NumVec3(-10.8f, 1.35f, -6.5f),
+                    Radius: 4.8f,
                     Impulse: 270f,
-                    StructuralDamage: 430f,
+                    StructuralDamage: 520f,
+                    FireSplashRadius: 0f
+                ));
+                services.Structural?.ApplyBlast(new BlastEvent(
+                    WorldOrigin: new NumVec3(-18.2f, 1.35f, -6.5f),
+                    Radius: 4.8f,
+                    Impulse: 270f,
+                    StructuralDamage: 520f,
                     FireSplashRadius: 0f
                 ));
             }
-            else if (f == 298)
+            else if (f == 294)
             {
-                // Controlled demolition wave 3: clean structural cuts on back-left & back-right columns -> ENTIRE upper tower tilts & drops in clear view!
+                // Controlled demolition wave 3: sever back-left, back-mid & back-right columns + mid-story core buckle -> full 4-story collapse to ground!
                 services.Structural?.ApplyBlast(new BlastEvent(
-                    WorldOrigin: new NumVec3(-17.4f, 1.35f, -9.4f),
-                    Radius: 5.1f,
-                    Impulse: 240f,
-                    StructuralDamage: 440f,
+                    WorldOrigin: new NumVec3(-18.2f, 1.35f, -10.2f),
+                    Radius: 5.2f,
+                    Impulse: 250f,
+                    StructuralDamage: 520f,
                     FireSplashRadius: 0f
                 ));
                 services.Structural?.ApplyBlast(new BlastEvent(
-                    WorldOrigin: new NumVec3(-11.4f, 1.35f, -9.5f),
+                    WorldOrigin: new NumVec3(-14.5f, 1.35f, -10.2f),
                     Radius: 4.8f,
-                    Impulse: 240f,
-                    StructuralDamage: 440f,
+                    Impulse: 250f,
+                    StructuralDamage: 520f,
                     FireSplashRadius: 0f
                 ));
-                services.ElementalFire?.SpawnExplosionBoom(new Vector3(-14.4f, 1.5f, -9.4f), 3.0f, 240f);
+                services.Structural?.ApplyBlast(new BlastEvent(
+                    WorldOrigin: new NumVec3(-10.8f, 1.35f, -10.2f),
+                    Radius: 5.2f,
+                    Impulse: 250f,
+                    StructuralDamage: 520f,
+                    FireSplashRadius: 0f
+                ));
+                // Floor-2 core shear charge breaks the upper stories apart cleanly as the tower falls
+                services.Structural?.ApplyBlast(new BlastEvent(
+                    WorldOrigin: new NumVec3(-14.5f, 5.2f, -6.5f),
+                    Radius: 4.9f,
+                    Impulse: 210f,
+                    StructuralDamage: 460f,
+                    FireSplashRadius: 0f
+                ));
+                services.ElementalFire?.SpawnExplosionBoom(new Vector3(-14.5f, 1.6f, -10.0f), 2.8f, 220f);
             }
 
             float t = (f - 245) / 91.0f;

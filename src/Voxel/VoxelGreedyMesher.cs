@@ -32,6 +32,7 @@ namespace DestructionSandbox.Voxel;
 public static class VoxelGreedyMesher
 {
     public const int MaxColliderBoxes = 24;
+    public const int MaxIslandColliderBoxes = 48;
 
     public const float CustomFlagNone = 0.0f;
     public const float CustomFlagStressed = 0.35f;
@@ -257,7 +258,7 @@ public static class VoxelGreedyMesher
             scratch);
 
         VoxelColliderBox[] colliders = buildColliders
-            ? BuildGreedyBoxCollidersInternal(occupied, cs, cs, cs, minX, maxX, minY, maxY, minZ, maxZ, Vector3.Zero, MaxColliderBoxes)
+            ? BuildGreedyBoxCollidersInternal(occupied, cs, cs, cs, minX, maxX, minY, maxY, minZ, maxZ, Vector3.Zero, MaxColliderBoxes, preserveAirGaps: true)
             : Array.Empty<VoxelColliderBox>();
 
         return BuildResult(scratch, colliders);
@@ -281,6 +282,7 @@ public static class VoxelGreedyMesher
         int minX = int.MaxValue, minY = int.MaxValue, minZ = int.MaxValue;
         int maxX = int.MinValue, maxY = int.MinValue, maxZ = int.MinValue;
         int solidCount = 0;
+        int opaqueCount = 0;
 
         for (int i = 0; i < voxels.Length; i++)
         {
@@ -295,6 +297,8 @@ public static class VoxelGreedyMesher
             if (c.Z < minZ) minZ = c.Z;
             if (c.Z > maxZ) maxZ = c.Z;
             solidCount++;
+            if (voxels[i].Cell.Material != VoxelMaterial.Glass)
+                opaqueCount++;
         }
 
         if (solidCount == 0)
@@ -312,6 +316,7 @@ public static class VoxelGreedyMesher
 
         var padded = new VoxelCell[px * py * pz];
         bool[]? occupied = buildColliders ? new bool[sx * sy * sz] : null;
+        bool excludeFragileGlassFromCollider = opaqueCount > 0;
 
         for (int i = 0; i < voxels.Length; i++)
         {
@@ -324,7 +329,7 @@ public static class VoxelGreedyMesher
             int lz = entry.LocalCoord.Z - minZ;
 
             padded[(lz + 1) * strideZ + (ly + 1) * strideY + (lx + 1)] = entry.Cell;
-            if (occupied != null)
+            if (occupied != null && (!excludeFragileGlassFromCollider || entry.Cell.Material != VoxelMaterial.Glass))
                 occupied[(lz * sy + ly) * sx + lx] = true;
         }
 
@@ -344,8 +349,9 @@ public static class VoxelGreedyMesher
             originOffset,
             scratch);
 
+        int maxBoxes = solidCount >= 180 ? MaxIslandColliderBoxes : MaxColliderBoxes;
         VoxelColliderBox[] colliders = occupied != null
-            ? BuildGreedyBoxCollidersInternal(occupied, sx, sy, sz, 0, sx - 1, 0, sy - 1, 0, sz - 1, originOffset, MaxColliderBoxes)
+            ? BuildGreedyBoxCollidersInternal(occupied, sx, sy, sz, 0, sx - 1, 0, sy - 1, 0, sz - 1, originOffset, maxBoxes, preserveAirGaps: true)
             : Array.Empty<VoxelColliderBox>();
 
         return BuildResult(scratch, colliders);
@@ -354,7 +360,7 @@ public static class VoxelGreedyMesher
     /// <summary>
     /// Runs a 3D greedy box-merging sweep over a solid occupancy grid (<paramref name="occupied"/>
     /// indexed as <c>(z * sizeY + y) * sizeX + x</c>), coalescing smoothly to at most
-    /// <paramref name="maxBoxes"/> tight bounding boxes that cover 100% of solid voxels.
+    /// <paramref name="maxBoxes"/> tight bounding boxes.
     /// </summary>
     public static VoxelColliderBox[] BuildGreedyBoxColliders(
         ReadOnlySpan<bool> occupied,
@@ -362,7 +368,8 @@ public static class VoxelGreedyMesher
         int sizeY,
         int sizeZ,
         Vector3 gridOriginOffsetMeters,
-        int maxBoxes = MaxColliderBoxes)
+        int maxBoxes = MaxColliderBoxes,
+        bool preserveAirGaps = false)
     {
         if (sizeX <= 0 || sizeY <= 0 || sizeZ <= 0 || occupied.Length < sizeX * sizeY * sizeZ)
             return Array.Empty<VoxelColliderBox>();
@@ -399,7 +406,8 @@ public static class VoxelGreedyMesher
             copy, sizeX, sizeY, sizeZ,
             minX, maxX, minY, maxY, minZ, maxZ,
             gridOriginOffsetMeters,
-            Math.Max(1, maxBoxes));
+            Math.Max(1, maxBoxes),
+            preserveAirGaps);
     }
 
     /// <summary>
@@ -765,7 +773,8 @@ public static class VoxelGreedyMesher
         int minY, int maxY,
         int minZ, int maxZ,
         Vector3 originOffset,
-        int maxBoxes)
+        int maxBoxes,
+        bool preserveAirGaps = false)
     {
         var boxes = new List<IntBox>(32);
         int planeSize = sx * sy;
@@ -859,7 +868,7 @@ public static class VoxelGreedyMesher
             return Array.Empty<VoxelColliderBox>();
 
         if (boxes.Count > maxBoxes)
-            CoalesceBoxes(boxes, sx, sy, sz, maxBoxes);
+            CoalesceBoxes(boxes, sx, sy, sz, maxBoxes, preserveAirGaps);
 
         // Convert integer voxel AABBs to metric VoxelColliderBox(CenterLocal, SizeMeters)
         const float s = VoxelConstants.VoxelSize;
@@ -884,38 +893,60 @@ public static class VoxelGreedyMesher
     /// <summary>
     /// Gracefully reduces a complex/lacy collider box list to &lt;= <paramref name="maxBoxes"/> tight
     /// bounding boxes while keeping large structural slabs/walls razor-sharp and openings open.
-    /// Guarantees 100% solid voxel coverage (every merged box is a superset union).
+    /// When <paramref name="preserveAirGaps"/> is true, merges across &gt; 2-voxel gaps or below
+    /// 42% fill ratio are strictly forbidden so hollow rooms, windows, and craters NEVER become
+    /// invisible air-filled blocks in Jolt Physics.
     /// </summary>
-    private static void CoalesceBoxes(List<IntBox> boxes, int sx, int sy, int sz, int maxBoxes)
+    private static void CoalesceBoxes(
+        List<IntBox> boxes,
+        int sx, int sy, int sz,
+        int maxBoxes,
+        bool preserveAirGaps = false)
     {
-        const int pairwiseLimit = 64;
+        int pairwiseLimit = preserveAirGaps ? 96 : 64;
 
-        // Phase 1: If very fragmented (> 64 boxes), spatially bucket only tiny chips first
-        // so large wall/floor boxes stay uninflated and doorway/crater holes remain open.
+        // Phase 1: If very fragmented, spatially bucket tiny local chips first
+        // so large wall/floor boxes stay uninflated and doorway/room/crater holes remain open.
         if (boxes.Count > pairwiseLimit)
         {
-            int maxDim = Math.Max(sx, Math.Max(sy, sz));
-            int cellSize4 = Math.Max(4, (maxDim + 3) / 4);
-            SpatialBucketMerge(boxes, cellSize4, maxVolumeToBucket: 8);
-
-            if (boxes.Count > pairwiseLimit)
-                SpatialBucketMerge(boxes, cellSize4, maxVolumeToBucket: 32);
-
-            if (boxes.Count > pairwiseLimit)
-                SpatialBucketMerge(boxes, cellSize4, maxVolumeToBucket: int.MaxValue);
-
-            if (boxes.Count > pairwiseLimit)
+            if (preserveAirGaps)
             {
-                int cellSize2 = Math.Max(cellSize4 * 2, (maxDim + 1) / 2);
-                SpatialBucketMerge(boxes, cellSize2, maxVolumeToBucket: int.MaxValue);
+                SpatialBucketMerge(boxes, cellSize: 3, maxVolumeToBucket: 6);
+                if (boxes.Count > pairwiseLimit)
+                    SpatialBucketMerge(boxes, cellSize: 4, maxVolumeToBucket: 24);
+
+                // Never bridge room-spanning structural slabs; drop smallest outlier nubs beyond pairwiseLimit
+                if (boxes.Count > pairwiseLimit)
+                {
+                    boxes.Sort(static (a, b) => b.FilledVoxels.CompareTo(a.FilledVoxels));
+                    boxes.RemoveRange(pairwiseLimit, boxes.Count - pairwiseLimit);
+                }
+            }
+            else
+            {
+                int maxDim = Math.Max(sx, Math.Max(sy, sz));
+                int cellSize4 = Math.Max(4, (maxDim + 3) / 4);
+                SpatialBucketMerge(boxes, cellSize4, maxVolumeToBucket: 8);
+
+                if (boxes.Count > pairwiseLimit)
+                    SpatialBucketMerge(boxes, cellSize4, maxVolumeToBucket: 32);
+
+                if (boxes.Count > pairwiseLimit)
+                    SpatialBucketMerge(boxes, cellSize4, maxVolumeToBucket: int.MaxValue);
+
+                if (boxes.Count > pairwiseLimit)
+                {
+                    int cellSize2 = Math.Max(cellSize4 * 2, (maxDim + 1) / 2);
+                    SpatialBucketMerge(boxes, cellSize2, maxVolumeToBucket: int.MaxValue);
+                }
             }
         }
 
         // Phase 2: Exact greedy minimum-added-volume pairwise coalescing down to <= maxBoxes
         while (boxes.Count > maxBoxes)
         {
-            int bestI = 0;
-            int bestJ = 1;
+            int bestI = -1;
+            int bestJ = -1;
             long bestScore = long.MaxValue;
 
             int count = boxes.Count;
@@ -926,10 +957,26 @@ public static class VoxelGreedyMesher
                 for (int j = i + 1; j < count; j++)
                 {
                     IntBox b = boxes[j];
+
+                    if (preserveAirGaps)
+                    {
+                        int gapX = Math.Max(0, Math.Max(a.MinX - b.MaxX, b.MinX - a.MaxX));
+                        int gapY = Math.Max(0, Math.Max(a.MinY - b.MaxY, b.MinY - a.MaxY));
+                        int gapZ = Math.Max(0, Math.Max(a.MinZ - b.MaxZ, b.MinZ - a.MaxZ));
+                        if (gapX > 2 || gapY > 2 || gapZ > 2)
+                            continue;
+                    }
+
                     IntBox u = IntBox.Union(in a, in b);
                     long volU = u.Volume;
+                    long filledU = (long)a.FilledVoxels + b.FilledVoxels;
+
+                    // Strictly forbid merging two walls/floors into an air-bloated hollow bounding box (>58% empty air)
+                    if (preserveAirGaps && filledU * 100L < volU * 42L)
+                        continue;
+
                     long deltaVol = volU - (volA + b.Volume);
-                    long deltaEmpty = volU - (a.FilledVoxels + b.FilledVoxels);
+                    long deltaEmpty = volU - filledU;
 
                     // Strongly prefer touching/overlapping & small local merges over bridging voids
                     long score = deltaVol * 2L + deltaEmpty;
@@ -945,6 +992,27 @@ public static class VoxelGreedyMesher
             }
 
         MergePair:
+            if (bestI < 0)
+            {
+                // No dense local merge exists without bridging empty room air:
+                // drop the smallest trim/chip box instead of fabricating an invisible solid cube!
+                int dropIdx = 0;
+                int minFilled = boxes[0].FilledVoxels;
+                for (int i = 1; i < boxes.Count; i++)
+                {
+                    if (boxes[i].FilledVoxels < minFilled)
+                    {
+                        minFilled = boxes[i].FilledVoxels;
+                        dropIdx = i;
+                    }
+                }
+                int lastDrop = boxes.Count - 1;
+                if (dropIdx != lastDrop)
+                    boxes[dropIdx] = boxes[lastDrop];
+                boxes.RemoveAt(lastDrop);
+                continue;
+            }
+
             boxes[bestI] = IntBox.Union(boxes[bestI], boxes[bestJ]);
             int last = boxes.Count - 1;
             if (bestJ != last)

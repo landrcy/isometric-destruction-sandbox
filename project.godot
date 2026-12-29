@@ -115,7 +115,9 @@ jolt_physics_3d/simulation/baumgarte_stabilization_factor=0.2
 jolt_physics_3d/simulation/position_steps=4
 jolt_physics_3d/simulation/velocity_steps=8
 jolt_physics_3d/collisions/collision_margin_fraction=0.04
-jolt_physics_3d/limits/temporary_memory_buffer_size=32
+jolt_physics_3d/limits/temporary_memory_buffer_size=64
+jolt_physics_3d/limits/max_body_pairs=65536
+jolt_physics_3d/limits/max_contact_constraints=65536
 jolt_physics_3d/limits/max_linear_velocity=200.0
 
 [rendering]

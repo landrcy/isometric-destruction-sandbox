@@ -781,16 +781,24 @@ public static class VoxelDestructionSolver
         float sizeY = (maxY - minY + 1) * VoxelConstants.VoxelSize;
         float sizeZ = (maxZ - minZ + 1) * VoxelConstants.VoxelSize;
 
-        // Cross-section contact area estimated perpendicular to impact normal.
+        // Cross-section contact area estimated perpendicular to impact normal, adjusted for
+        // actual solid fill so hollow room bays don't divide impact force by empty interior air.
         Vector3 nNorm = impactNormal.LengthSquared() > 1e-6f ? Vector3.Normalize(impactNormal) : Vector3.UnitY;
         float areaM2 = MathF.Abs(nNorm.Y) * (sizeX * sizeZ) +
                        MathF.Abs(nNorm.X) * (sizeY * sizeZ) +
                        MathF.Abs(nNorm.Z) * (sizeX * sizeY);
-        areaM2 = MathF.Max(VoxelConstants.VoxelFaceAreaM2, areaM2);
+        float bboxVolM3 = MathF.Max(0.002f, sizeX * sizeY * sizeZ);
+        float solidFill = Math.Clamp((voxels.Length * VoxelConstants.VoxelVolumeM3) / bboxVolM3, 0.14f, 1.0f);
+        float effectiveAreaM2 = MathF.Max(VoxelConstants.VoxelFaceAreaM2, areaM2 * solidFill);
+        // Wide multi-meter slabs strike uneven rubble/ground on edges & corners, concentrating load
+        if (voxels.Length >= 180)
+        {
+            effectiveAreaM2 = MathF.Min(effectiveAreaM2, 1.35f + 0.15f * effectiveAreaM2);
+        }
 
         // Stagnation stress + impulse momentum stress over ~40ms rigid impact duration.
         float stagnationKpa = 0.5f * domProps.DensityKgPerM3 * impactSpeedMps * impactSpeedMps * 0.001f;
-        float momentumKpa = (mass * impactSpeedMps / (0.04f * areaM2)) * 0.001f;
+        float momentumKpa = (mass * impactSpeedMps / (0.04f * effectiveAreaM2)) * 0.001f;
         float impactStressKpa = stagnationKpa + momentumKpa;
 
         if (impactStressKpa < domProps.MortarSeamThresholdKpa)
@@ -838,10 +846,11 @@ public static class VoxelDestructionSolver
         }
 
         // Internal mid-brick fracture (or monolithic Concrete/Glass/Stone/Steel impact split):
-        // crack cleanly into 2..3 hefty chunks so collapsing slabs stay cohesive instead of bursting into confetti!
+        // crack cleanly into 2..3 cohesive chunks for normal rubble, or up to 5 slabs for huge (>=240 vox) collapsing bays.
         if (rawGroups == null)
         {
-            int maxInternalParts = Math.Min(3, Math.Min(MaxSubClustersPerImpact, voxels.Length));
+            int partCap = voxels.Length >= 240 ? 5 : 3;
+            int maxInternalParts = Math.Min(partCap, Math.Min(MaxSubClustersPerImpact, voxels.Length));
             int targetParts = Math.Clamp(
                 2 + (int)((impactStressKpa - domProps.MortarSeamThresholdKpa) / MathF.Max(45f, domProps.MortarSeamThresholdKpa * 0.95f)),
                 2,
