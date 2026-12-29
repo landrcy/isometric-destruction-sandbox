@@ -69,12 +69,25 @@ public interface IVoxelSandboxEngine : IStructuralEngine
     void IgniteVoxelsAt(Vector3 worldPos, float radiusMeters, float heatIntensity);
     void StampVoxelShowcaseCity();
 
+    /// <summary>Samples the static voxel at a raycast surface point for God Hand hover/tension-rip.</summary>
+    bool TrySampleStaticVoxelAt(Vector3 worldPos, Vector3 surfaceNormal, out string materialId, out Vector3 voxelWorldCenter, out float ripThreshold);
+
+    /// <summary>Rips a cohesive chunk out of a static building and returns the newly spawned dynamic RigidBody3D to carry immediately.</summary>
+    RigidBody3D? RipVoxelClusterAt(Vector3 anchorWorld, Vector3 surfaceNormal, Vector3 pullImpulse, float radiusMeters = 1.05f);
+
+    /// <summary>Delivers a directional empty-handed God Hand telekinetic shockwave punch (zero fire, cascades connected glass).</summary>
+    int ApplyGodHandShockwavePunch(Vector3 worldPos, Vector3 surfaceNormal, Vector3 punchDir, float radiusMeters = 2.6f, float punchForce = 185f);
+
+    /// <summary>Applies kinetic collision impact from a flung/swung heavy body slamming into a static voxel wall or window.</summary>
+    bool ApplyThrownBodyImpact(Vector3 worldPos, Vector3 impactNormal, float massKg, float impactSpeedMps);
+
     int TotalSolidVoxels { get; }
     int ActiveVoxelIslandCount { get; }
     int WholeBricksPoppedCount { get; }
     int InternalBrickFracturesCount { get; }
     int AnvilPenetrationsCount { get; }
     int BurningVoxelCount { get; }
+    int GlassCascadeShattersCount { get; }
 }
 
 public interface IFluidWaterEngine

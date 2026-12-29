@@ -36,6 +36,7 @@ public partial class ToolController : Node3D
     public BarrelTool Barrels => _barrelTool;
     public FireTool Fire => _fireTool;
     public AnvilTool Anvil => _anvilTool;
+    public GodHandTool GodHand => _godHandTool;
     public int ArmedC4Count => (_c4Tool?.ArmedCount ?? 0) + (_barrelTool?.PlacedBarrelCount ?? 0);
     public event Action<int>? ArmedC4CountChanged;
 
@@ -274,7 +275,7 @@ public partial class ToolController : Node3D
         if (services.ActiveMode != SandboxMode.Tool)
             return;
 
-        // Quick-select focused voxel weapons 1..4 (Barrel, Fire, Metal Anvil, Water)
+        // Quick-select focused voxel tools 1..5 (Barrel, Fire, Metal Anvil, Water, God Hand)
         if (@event is InputEventKey key && key.Pressed && !key.Echo && !key.CtrlPressed && !key.AltPressed && !key.MetaPressed)
         {
             ToolKind? hotkeyTool = key.Keycode switch
@@ -283,6 +284,7 @@ public partial class ToolController : Node3D
                 Key.Key2 => ToolKind.SpawnFire,
                 Key.Key3 => ToolKind.MetalAnvil,
                 Key.Key4 => ToolKind.WaterTool,
+                Key.Key5 => ToolKind.GodHand,
                 _ => null
             };
             if (hotkeyTool.HasValue)

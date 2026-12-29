@@ -133,7 +133,8 @@ public static class VoxelDestructionSolver
         float peakPressureKpa,
         float impulseStrength,
         float simTime,
-        List<DetachedVoxelCluster> outClusters)
+        List<DetachedVoxelCluster> outClusters,
+        List<VoxelCoord>? outBrokenGlassCoords = null)
     {
         if (radiusMeters <= 0.01f || peakPressureKpa <= 0.01f || world.SolidVoxelCount <= 0)
         {
@@ -389,6 +390,7 @@ public static class VoxelDestructionSolver
                         if (!gCell.IsSolid) continue;
                         world.SetVoxel(gc, VoxelCell.Air, recordMutation: true, simTime);
                         removedGlass.Add((gc, gCell));
+                        outBrokenGlassCoords?.Add(gc);
                         totalBroken++;
                     }
                 }
@@ -404,6 +406,7 @@ public static class VoxelDestructionSolver
                         if (!gCell.IsSolid) continue;
                         world.SetVoxel(gc, VoxelCell.Air, recordMutation: true, simTime);
                         removedGlass.Add((gc, gCell));
+                        outBrokenGlassCoords?.Add(gc);
                         totalBroken++;
                     }
                 }
@@ -509,7 +512,8 @@ public static class VoxelDestructionSolver
         float simTime,
         List<DetachedVoxelCluster> outClusters,
         out float remainingDownwardSpeedMps,
-        out int voxelsBroken)
+        out int voxelsBroken,
+        List<VoxelCoord>? outBrokenGlassCoords = null)
     {
         voxelsBroken = 0;
         float speed = MathF.Max(0f, downwardSpeedMps);
@@ -612,6 +616,8 @@ public static class VoxelDestructionSolver
 
                 world.SetVoxel(coord, VoxelCell.Air, recordMutation: true, simTime);
                 fracturedCoreVoxels.Add((coord, cell));
+                if (cell.Material == VoxelMaterial.Glass)
+                    outBrokenGlassCoords?.Add(coord);
                 remainingEnergyJ -= workJ;
                 voxelsBroken++;
             }
@@ -681,6 +687,7 @@ public static class VoxelDestructionSolver
                 removedCoords.Add(coord);
                 world.SetVoxel(coord, VoxelCell.Air, recordMutation: true, simTime);
                 fracturedCoreVoxels.Add((coord, cell));
+                outBrokenGlassCoords?.Add(coord);
                 remainingEnergyJ = MathF.Max(0f, remainingEnergyJ - workJ);
                 voxelsBroken++;
             }
@@ -882,6 +889,463 @@ public static class VoxelDestructionSolver
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Discovers all static <see cref="VoxelMaterial.Glass"/> voxels connected to <paramref name="seedOrigins"/>
+    /// via 26-connected face/edge/corner contact AND thin 1-voxel glazing mullions (<see cref="VoxelMaterial.SheetMetal"/>
+    /// or <see cref="VoxelMaterial.StructuralSteel"/> bars sandwiched directly between two glass panes),
+    /// strictly stopping at solid concrete/brick/wood walls, columns, or floor slabs.
+    /// Buckets discovered voxels by outward distance into 1..<paramref name="maxWaves"/> ordered ripple waves.
+    /// </summary>
+    public static int CollectConnectedGlassCascadeWaves(
+        VoxelWorldCore world,
+        ReadOnlySpan<VoxelCoord> seedOrigins,
+        List<List<VoxelCoord>> outWaves,
+        int maxVoxels = 1024,
+        int maxWaves = 6)
+    {
+        outWaves.Clear();
+        if (seedOrigins.IsEmpty || world.SolidVoxelCount <= 0 || maxVoxels <= 0)
+            return 0;
+
+        var queue = new Queue<(VoxelCoord Coord, int Dist)>(128);
+        var visited = new HashSet<VoxelCoord>(256);
+        var discovered = new List<(VoxelCoord Coord, int Dist)>(128);
+
+        for (int i = 0; i < seedOrigins.Length; i++)
+        {
+            VoxelCoord seed = seedOrigins[i];
+            if (world.GetVoxel(seed).Material == VoxelMaterial.Glass && visited.Add(seed))
+            {
+                queue.Enqueue((seed, 0));
+            }
+
+            // Expand 26-connected neighbors immediately around broken glass seeds (already set to Air)
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                for (int dy = -1; dy <= 1; dy++)
+                {
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        if (dx == 0 && dy == 0 && dz == 0) continue;
+                        VoxelCoord n = new(seed.X + dx, seed.Y + dy, seed.Z + dz);
+                        if (world.GetVoxel(n).Material == VoxelMaterial.Glass && visited.Add(n))
+                        {
+                            queue.Enqueue((n, 1));
+                        }
+                    }
+                }
+            }
+
+            // Thin 1-voxel glazing mullion / skylight bar hop directly from broken seed
+            for (int d = 0; d < SixNeighbors.Length; d++)
+            {
+                VoxelCoord dir = SixNeighbors[d];
+                VoxelCoord mid = seed + dir;
+                VoxelMaterial midMat = world.GetVoxel(mid).Material;
+                if (midMat is VoxelMaterial.SheetMetal or VoxelMaterial.StructuralSteel)
+                {
+                    VoxelCoord far = mid + dir;
+                    if (world.GetVoxel(far).Material == VoxelMaterial.Glass && visited.Add(far))
+                    {
+                        queue.Enqueue((far, 3));
+                    }
+                }
+            }
+        }
+
+        int minDist = int.MaxValue;
+        int maxDist = int.MinValue;
+
+        while (queue.Count > 0 && discovered.Count < maxVoxels)
+        {
+            (VoxelCoord curr, int dist) = queue.Dequeue();
+            discovered.Add((curr, dist));
+            if (dist < minDist) minDist = dist;
+            if (dist > maxDist) maxDist = dist;
+
+            if (discovered.Count >= maxVoxels)
+                break;
+
+            // 26-connected directly touching glass voxels
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                for (int dy = -1; dy <= 1; dy++)
+                {
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        if (dx == 0 && dy == 0 && dz == 0) continue;
+                        VoxelCoord next = new(curr.X + dx, curr.Y + dy, curr.Z + dz);
+                        if (!visited.Contains(next) && world.GetVoxel(next).Material == VoxelMaterial.Glass)
+                        {
+                            visited.Add(next);
+                            queue.Enqueue((next, dist + 1));
+                        }
+                    }
+                }
+            }
+
+            // Jump across thin 1-voxel glazing mullions / skylight bars (never solid concrete/brick/wood walls!)
+            for (int d = 0; d < SixNeighbors.Length; d++)
+            {
+                VoxelCoord dir = SixNeighbors[d];
+                VoxelCoord mid = curr + dir;
+                VoxelMaterial midMat = world.GetVoxel(mid).Material;
+                if (midMat is VoxelMaterial.SheetMetal or VoxelMaterial.StructuralSteel)
+                {
+                    VoxelCoord far = mid + dir;
+                    if (!visited.Contains(far) && world.GetVoxel(far).Material == VoxelMaterial.Glass)
+                    {
+                        visited.Add(far);
+                        queue.Enqueue((far, dist + 3));
+                    }
+                }
+            }
+        }
+
+        if (discovered.Count == 0)
+            return 0;
+
+        int span = Math.Max(0, maxDist - minDist);
+        int waveCount = Math.Clamp((span / 4) + 1, 1, Math.Max(1, maxWaves));
+        for (int w = 0; w < waveCount; w++)
+        {
+            outWaves.Add(new List<VoxelCoord>(Math.Max(8, discovered.Count / waveCount)));
+        }
+
+        for (int i = 0; i < discovered.Count; i++)
+        {
+            (VoxelCoord c, int d) = discovered[i];
+            int bucket = span == 0
+                ? 0
+                : Math.Clamp(((d - minDist) * waveCount) / (span + 1), 0, waveCount - 1);
+            outWaves[bucket].Add(c);
+        }
+
+        // Remove any empty buckets cleanly
+        for (int w = outWaves.Count - 1; w >= 0; w--)
+        {
+            if (outWaves[w].Count == 0)
+                outWaves.RemoveAt(w);
+        }
+
+        return discovered.Count;
+    }
+
+    /// <summary>
+    /// Removes a single ripple wave of connected <see cref="VoxelMaterial.Glass"/> voxels from
+    /// <paramref name="world"/> (with rewind logging) and emits crisp, mullion-free translucent glass shard clusters.
+    /// Partitioned strictly by <see cref="VoxelCell.UnitId"/> so no shard ever straddles a static glazing bar.
+    /// </summary>
+    public static int ShatterGlassWave(
+        VoxelWorldCore world,
+        IReadOnlyList<VoxelCoord> waveCoords,
+        Vector3 originWorld,
+        Vector3 outwardDir,
+        float impulseSpeed,
+        float simTime,
+        List<DetachedVoxelCluster> outClusters)
+    {
+        if (waveCoords.Count == 0)
+            return 0;
+
+        var removed = new List<(VoxelCoord Coord, VoxelCell Cell)>(waveCoords.Count);
+        for (int i = 0; i < waveCoords.Count; i++)
+        {
+            VoxelCoord c = waveCoords[i];
+            VoxelCell cell = world.GetVoxel(c);
+            if (cell.Material != VoxelMaterial.Glass)
+                continue;
+
+            world.SetVoxel(c, VoxelCell.Air, recordMutation: true, simTime);
+            removed.Add((c, cell));
+        }
+
+        if (removed.Count == 0)
+            return 0;
+
+        Vector3 pushDir = outwardDir.LengthSquared() > 1e-4f
+            ? Vector3.Normalize(outwardDir)
+            : Vector3.UnitY;
+        float speed = Math.Clamp(impulseSpeed, 3.2f, 10.5f);
+
+        // Group strictly by UnitId (each glass pane between mullions has its own UnitId) so NO shard
+        // ever spans across a static SheetMetal/StructuralSteel mullion bar and gets handcuffed in Jolt!
+        var byPane = new Dictionary<ushort, List<(VoxelCoord Coord, VoxelCell Cell)>>(6);
+        for (int i = 0; i < removed.Count; i++)
+        {
+            var item = removed[i];
+            if (!byPane.TryGetValue(item.Cell.UnitId, out var paneList))
+            {
+                paneList = new List<(VoxelCoord, VoxelCell)>(24);
+                byPane[item.Cell.UnitId] = paneList;
+            }
+            paneList.Add(item);
+        }
+
+        // Emit 1..3 compact shards per pane slice (capped cleanly at 8 total clusters per wave)
+        int maxTotalShards = 8;
+        int paneCount = Math.Max(1, byPane.Count);
+        int perPaneCap = Math.Max(1, maxTotalShards / paneCount);
+
+        foreach (var kvp in byPane)
+        {
+            List<(VoxelCoord Coord, VoxelCell Cell)> paneVoxels = kvp.Value;
+            int shardCount = paneVoxels.Count >= 32
+                ? Math.Min(perPaneCap, 3)
+                : (paneVoxels.Count >= 14 ? Math.Min(perPaneCap, 2) : 1);
+
+            if (shardCount <= 1)
+            {
+                EmitGlassShardCluster(paneVoxels, originWorld, pushDir, speed, outClusters);
+                continue;
+            }
+
+            // Split pane slice cleanly along a deterministic diagonal projection so jagged glass facets burst apart!
+            Vector3 splitAxis = DeterministicUnitVector(paneVoxels[0].Coord);
+            var buckets = new List<(VoxelCoord Coord, VoxelCell Cell)>[shardCount];
+            for (int b = 0; b < shardCount; b++)
+                buckets[b] = new List<(VoxelCoord, VoxelCell)>(paneVoxels.Count / shardCount + 4);
+
+            float minProj = float.MaxValue;
+            float maxProj = float.MinValue;
+            for (int i = 0; i < paneVoxels.Count; i++)
+            {
+                float p = Vector3.Dot(VoxelConstants.VoxelCenterToWorld(paneVoxels[i].Coord), splitAxis);
+                if (p < minProj) minProj = p;
+                if (p > maxProj) maxProj = p;
+            }
+            float span = MathF.Max(0.01f, maxProj - minProj);
+
+            for (int i = 0; i < paneVoxels.Count; i++)
+            {
+                float p = Vector3.Dot(VoxelConstants.VoxelCenterToWorld(paneVoxels[i].Coord), splitAxis);
+                int bIdx = Math.Clamp((int)(((p - minProj) / span) * shardCount), 0, shardCount - 1);
+                buckets[bIdx].Add(paneVoxels[i]);
+            }
+
+            for (int b = 0; b < shardCount; b++)
+            {
+                if (buckets[b].Count > 0)
+                    EmitGlassShardCluster(buckets[b], originWorld, pushDir, speed, outClusters);
+            }
+        }
+
+        return removed.Count;
+    }
+
+    private static void EmitGlassShardCluster(
+        List<(VoxelCoord Coord, VoxelCell Cell)> shardVoxels,
+        Vector3 originWorld,
+        Vector3 pushDir,
+        float speed,
+        List<DetachedVoxelCluster> outClusters)
+    {
+        Vector3 avgPos = Vector3.Zero;
+        for (int i = 0; i < shardVoxels.Count; i++)
+            avgPos += VoxelConstants.VoxelCenterToWorld(shardVoxels[i].Coord);
+        avgPos /= shardVoxels.Count;
+
+        Vector3 radial = avgPos - originWorld;
+        radial = radial.LengthSquared() > 1e-4f ? Vector3.Normalize(radial) : pushDir;
+
+        // Strongly bias outward perpendicular to the window frame so shards burst cleanly clear of mullions!
+        uint h = HashUInt(shardVoxels[0].Coord);
+        Vector3 jitter = DeterministicUnitVector(shardVoxels[0].Coord) * 0.22f;
+        Vector3 launchDir = Vector3.Normalize(pushDir * 0.78f + radial * 0.26f + new Vector3(0f, 0.16f, 0f) + jitter);
+        Vector3 linVel = launchDir * (speed * (0.85f + (h % 45u) * 0.01f));
+        Vector3 angVel = DeterministicUnitVector(shardVoxels[^1].Coord) * Math.Clamp(speed * 1.25f, 3.8f, 11.5f);
+
+        DetachedVoxelCluster raw = BuildClusterFromVoxels(
+            shardVoxels, linVel, angVel, isWholeBrickUnit: false, fromInternalFracture: true);
+
+        // Nudge 0.09m along pushDir so the dynamic shard clears the tight 1-voxel glazing groove cleanly
+        outClusters.Add(new DetachedVoxelCluster
+        {
+            MinCoord = raw.MinCoord,
+            MaxCoord = raw.MaxCoord,
+            WorldOrigin = raw.WorldOrigin + pushDir * 0.09f,
+            LocalComOffset = raw.LocalComOffset,
+            TotalMassKg = raw.TotalMassKg,
+            InitialLinearVelocity = raw.InitialLinearVelocity,
+            InitialAngularVelocity = raw.InitialAngularVelocity,
+            DominantMaterial = raw.DominantMaterial,
+            IsWholeBrickUnit = raw.IsWholeBrickUnit,
+            FromInternalFracture = raw.FromInternalFracture,
+            Voxels = raw.Voxels
+        });
+    }
+
+    /// <summary>
+    /// Rips a cohesive structural voxel chunk straight out of an intact building for the Telekinetic God Hand,
+    /// respecting mortar/plank seams and flagging any touched/shattered glass for connected glass rippling.
+    /// </summary>
+    public static int RipVoxelCluster(
+        VoxelWorldCore world,
+        VoxelCoord seedCoord,
+        Vector3 pullImpulse,
+        float radiusMeters,
+        float simTime,
+        List<DetachedVoxelCluster> outClusters,
+        List<VoxelCoord>? outBrokenGlassCoords = null)
+    {
+        VoxelCell seedCell = world.GetVoxel(seedCoord);
+        if (!seedCell.IsSolid)
+            return 0;
+
+        Vector3 seedWorld = VoxelConstants.VoxelCenterToWorld(seedCoord);
+        float maxRad = Math.Clamp(radiusMeters, 0.45f, 1.65f);
+        float maxRadSq = maxRad * maxRad;
+
+        var collected = new List<(VoxelCoord Coord, VoxelCell Cell)>(128);
+        var visited = new HashSet<VoxelCoord>(256);
+        var queue = new Queue<VoxelCoord>(128);
+
+        // Glass rips shatter an immediate initial patch (strictly within the struck pane) and trigger connected ripple!
+        if (seedCell.Material == VoxelMaterial.Glass)
+        {
+            const int maxInitialGlass = 18;
+            ushort seedUnitId = seedCell.UnitId;
+            queue.Enqueue(seedCoord);
+            visited.Add(seedCoord);
+
+            while (queue.Count > 0 && collected.Count < maxInitialGlass)
+            {
+                VoxelCoord curr = queue.Dequeue();
+                VoxelCell c = world.GetVoxel(curr);
+                if (c.Material != VoxelMaterial.Glass) continue;
+                collected.Add((curr, c));
+
+                for (int d = 0; d < SixNeighbors.Length && collected.Count < maxInitialGlass; d++)
+                {
+                    VoxelCoord next = curr + SixNeighbors[d];
+                    if (visited.Add(next))
+                    {
+                        VoxelCell nc = world.GetVoxel(next);
+                        if (nc.Material == VoxelMaterial.Glass &&
+                            (seedUnitId == 0 || nc.UnitId == seedUnitId) &&
+                            Vector3.DistanceSquared(VoxelConstants.VoxelCenterToWorld(next), seedWorld) <= 0.48f * 0.48f)
+                        {
+                            queue.Enqueue(next);
+                        }
+                    }
+                }
+            }
+
+            for (int i = 0; i < collected.Count; i++)
+            {
+                world.SetVoxel(collected[i].Coord, VoxelCell.Air, recordMutation: true, simTime);
+                outBrokenGlassCoords?.Add(collected[i].Coord);
+            }
+
+            Vector3 dir = pullImpulse.LengthSquared() > 1e-4f ? Vector3.Normalize(pullImpulse) : Vector3.UnitY;
+            EmitGlassShardCluster(collected, seedWorld, dir, Math.Clamp(pullImpulse.Length() * 0.45f, 4.5f, 9.5f), outClusters);
+            return collected.Count;
+        }
+
+        // Solid masonry/concrete/wood/steel rip: grow a cohesive 6-connected chunk respecting brick/plank UnitIds!
+        const int maxRipVoxels = 210;
+        byte targetBuildingId = seedCell.BuildingId;
+        var unitScratch = new List<VoxelCoord>(48);
+        var addedUnits = new HashSet<(ushort UnitId, VoxelMaterial Mat)>();
+
+        queue.Enqueue(seedCoord);
+        visited.Add(seedCoord);
+
+        while (queue.Count > 0 && collected.Count < maxRipVoxels)
+        {
+            VoxelCoord curr = queue.Dequeue();
+            VoxelCell c = world.GetVoxel(curr);
+            if (!c.IsSolid || c.Material == VoxelMaterial.Glass) continue;
+
+            ref readonly VoxelMaterialProps props = ref VoxelMaterialTable.Get(c.Material);
+            if ((props.HasMortarUnitSeams || props.HasGrainUnitSeams) && c.UnitId != 0 && addedUnits.Add((c.UnitId, c.Material)))
+            {
+                int found = world.CollectUnitVoxels(curr, unitScratch, maxCount: 32);
+                for (int u = 0; u < found && collected.Count < maxRipVoxels; u++)
+                {
+                    VoxelCoord uc = unitScratch[u];
+                    VoxelCell uCell = world.GetVoxel(uc);
+                    if (!uCell.IsSolid || uCell.Material == VoxelMaterial.Glass) continue;
+                    visited.Add(uc);
+                    collected.Add((uc, uCell));
+                    EnqueueRipNeighbors(world, uc, seedWorld, maxRadSq, targetBuildingId, visited, queue, outBrokenGlassCoords);
+                }
+            }
+            else if (c.UnitId == 0 || !props.HasMortarUnitSeams && !props.HasGrainUnitSeams)
+            {
+                collected.Add((curr, c));
+                EnqueueRipNeighbors(world, curr, seedWorld, maxRadSq, targetBuildingId, visited, queue, outBrokenGlassCoords);
+            }
+        }
+
+        if (collected.Count == 0)
+            return 0;
+
+        // Deduplicate & remove ripped voxels cleanly with rewind mutation logging
+        var uniqueRemoved = new List<(VoxelCoord Coord, VoxelCell Cell)>(collected.Count);
+        var removedSet = new HashSet<VoxelCoord>(collected.Count);
+        for (int i = 0; i < collected.Count; i++)
+        {
+            VoxelCoord rc = collected[i].Coord;
+            if (!removedSet.Add(rc)) continue;
+            VoxelCell cur = world.GetVoxel(rc);
+            if (!cur.IsSolid) continue;
+            world.SetVoxel(rc, VoxelCell.Air, recordMutation: true, simTime);
+            uniqueRemoved.Add((rc, cur));
+        }
+
+        if (uniqueRemoved.Count == 0)
+            return 0;
+
+        Vector3 pullDir = pullImpulse.LengthSquared() > 1e-4f ? Vector3.Normalize(pullImpulse) : Vector3.UnitY;
+        float tearSpeed = Math.Clamp(pullImpulse.Length() * 0.14f, 1.8f, 6.2f);
+        Vector3 linVel = pullDir * tearSpeed + new Vector3(0f, 1.25f, 0f);
+        Vector3 angVel = DeterministicUnitVector(seedCoord) * 1.4f;
+
+        outClusters.Add(BuildClusterFromVoxels(
+            uniqueRemoved,
+            linVel,
+            angVel,
+            isWholeBrickUnit: addedUnits.Count == 1 && uniqueRemoved.Count <= 16,
+            fromInternalFracture: false));
+
+        return uniqueRemoved.Count;
+    }
+
+    private static void EnqueueRipNeighbors(
+        VoxelWorldCore world,
+        VoxelCoord curr,
+        Vector3 seedWorld,
+        float maxRadSq,
+        byte targetBuildingId,
+        HashSet<VoxelCoord> visited,
+        Queue<VoxelCoord> queue,
+        List<VoxelCoord>? outBrokenGlassCoords)
+    {
+        for (int d = 0; d < SixNeighbors.Length; d++)
+        {
+            VoxelCoord next = curr + SixNeighbors[d];
+            VoxelCell nc = world.GetVoxel(next);
+            if (!nc.IsSolid) continue;
+
+            if (nc.Material == VoxelMaterial.Glass)
+            {
+                // Tearing away a mullion/frame right next to a glass pane shatters the connected window!
+                outBrokenGlassCoords?.Add(next);
+                continue;
+            }
+
+            if (targetBuildingId != 0 && nc.BuildingId != targetBuildingId)
+                continue;
+
+            if (Vector3.DistanceSquared(VoxelConstants.VoxelCenterToWorld(next), seedWorld) > maxRadSq)
+                continue;
+
+            if (visited.Add(next))
+                queue.Enqueue(next);
+        }
     }
 
     private static DetachedVoxelCluster BuildSubClusterInParentFrame(

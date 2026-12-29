@@ -158,6 +158,9 @@ public partial class SandboxBootstrapper : Node3D
     private int _videoSavedFrames;
     private string? _galleryDir;
     private int _galleryFrame;
+    private string? _godHandVerifyDir;
+    private int _godHandVerifyFrame;
+    private int _godHandInitialVoxels;
 
     public override void _Ready()
     {
@@ -189,7 +192,23 @@ public partial class SandboxBootstrapper : Node3D
         services.Camera?.FocusOn(new Vector3(0f, 2.0f, 0f), 46.0f);
         services.QuickSaveSnapshot();
 
-        // 6. Check for fast 4-shot visual report gallery capture (--capture-gallery=<dir>)
+        // 6. Check for fast 5-shot God Hand + Connected Glass Cascade verification (--verify-godhand-glass=<dir>)
+        _godHandVerifyDir = ParseCliDirArg("--verify-godhand-glass");
+        if (!string.IsNullOrWhiteSpace(_godHandVerifyDir))
+        {
+            Directory.CreateDirectory(_godHandVerifyDir);
+            _godHandVerifyFrame = 0;
+            _godHandInitialVoxels = (services.Structural as IVoxelSandboxEngine)?.TotalSolidVoxels ?? 0;
+            services.Governor.AutoGovernorEnabled = false;
+            services.ApplyQualityTier(QualityTier.High);
+            services.SetTool(ToolKind.GodHand);
+            if (!services.HudVisible)
+                services.ToggleHudVisible();
+            GD.Print($"[SandboxBootstrapper] God Hand + Connected Glass verify armed (initial_voxels={_godHandInitialVoxels}) -> {_godHandVerifyDir}");
+            return;
+        }
+
+        // 7. Check for fast 4-shot visual report gallery capture (--capture-gallery=<dir>)
         _galleryDir = ParseCliDirArg("--capture-gallery");
         if (!string.IsNullOrWhiteSpace(_galleryDir))
         {
@@ -204,7 +223,7 @@ public partial class SandboxBootstrapper : Node3D
             return;
         }
 
-        // 7. Check for CLI cinema video capture (--record-video=<dir> / --record-video-long=<dir> / --verify-voxel-shots=<dir>) or 11-shot verification
+        // 8. Check for CLI cinema video capture (--record-video=<dir> / --record-video-long=<dir> / --verify-voxel-shots=<dir>) or 11-shot verification
         string? longDir = ParseCliDirArg("--record-video-long");
         string? voxelShotsDir = ParseCliDirArg("--verify-voxel-shots");
         _recordVideoDir = !string.IsNullOrWhiteSpace(longDir)
@@ -240,6 +259,12 @@ public partial class SandboxBootstrapper : Node3D
 
     public override void _Process(double delta)
     {
+        if (!string.IsNullOrWhiteSpace(_godHandVerifyDir))
+        {
+            StepGodHandGlassVerify();
+            return;
+        }
+
         if (!string.IsNullOrWhiteSpace(_galleryDir))
         {
             StepGalleryCapture();
@@ -741,6 +766,116 @@ public partial class SandboxBootstrapper : Node3D
         Image? img = CaptureRawViewportImage();
         if (img != null)
             img.SaveJpg(Path.Combine(_galleryDir, fileName), 0.94f);
+    }
+
+    private void StepGodHandGlassVerify()
+    {
+        var services = SandboxServices.Instance;
+        if (services == null || string.IsNullOrWhiteSpace(_godHandVerifyDir))
+        {
+            _godHandVerifyDir = null;
+            return;
+        }
+
+        IVoxelSandboxEngine? voxel = services.Structural as IVoxelSandboxEngine;
+        int f = _godHandVerifyFrame;
+
+        if (f == 0)
+        {
+            SetCinemaCamera(services, new Vector3(-0.8f, 2.8f, -1.2f), 43.0f, 44.0f, -34.0f);
+            services.ApplyLightingPreset(LightingPresetKind.DaylightPhotoStudio);
+            services.SetTool(ToolKind.GodHand);
+            if (!services.HudVisible)
+                services.ToggleHudVisible();
+        }
+        else if (f == 4)
+        {
+            // Shot 1: Overview HUD with [5] God Hand active
+            SaveVerifyShot(_godHandVerifyDir, "01_hud_godhand_active.jpg");
+            if (services.HudVisible)
+                services.ToggleHudVisible();
+            // Frame Office Tower front (+Z) curtain-wall facade showing both Floor 2 bays + Floor 3/4 above
+            SetCinemaCamera(services, new Vector3(-14.6f, 4.8f, -2.8f), 11.8f, 16.0f, -16.0f);
+        }
+        else if (f == 6)
+        {
+            // Poke/rip the far-left glass pane of Floor 2 front-left bay -> triggers 6-pane left-to-right domino ripple!
+            voxel?.RipVoxelClusterAt(
+                new Vector3(-17.45f, 4.05f, -2.69f),
+                Vector3.Back,
+                new Vector3(0.5f, 1.4f, 6.8f),
+                radiusMeters: 0.42f);
+        }
+        else if (f == 8)
+        {
+            // Shot 2a: ~0.083s mid-ripple (shards bursting outward while downstream panes telegraph stress)
+            SaveVerifyShot(_godHandVerifyDir, "02a_glass_cascade_mid_ripple.jpg");
+            GD.Print($"[GODHAND_VERIFY] mid_ripple voxels={voxel?.TotalSolidVoxels ?? 0}, glass_cascade={voxel?.GlassCascadeShattersCount ?? 0}, islands={voxel?.ActiveVoxelIslandCount ?? 0}");
+        }
+        else if (f == 20)
+        {
+            // Shot 2b: ~0.58s post-ripple (entire 6-pane bay cleanly cleared & shards falling, adjacent concrete-separated bay & Floors 3-4 intact!)
+            SaveVerifyShot(_godHandVerifyDir, "02b_glass_bay_cleared.jpg");
+            GD.Print($"[GODHAND_VERIFY] post_ripple voxels={voxel?.TotalSolidVoxels ?? 0}, glass_cascade={voxel?.GlassCascadeShattersCount ?? 0}, islands={voxel?.ActiveVoxelIslandCount ?? 0}");
+
+            // Pivot to sunlit East brick wall of Brick Warehouse (clear of barrels -> zero fire!)
+            SetCinemaCamera(services, new Vector3(13.2f, 2.2f, 4.6f), 12.2f, 58.0f, -22.0f);
+        }
+        else if (f == 22)
+        {
+            // Tension-rip a cohesive brick chunk from the sunlit East brick pilaster/wall (between left & middle windows)
+            RigidBody3D? ripped = voxel?.RipVoxelClusterAt(
+                new Vector3(14.32f, 2.15f, 5.95f),
+                Vector3.Right,
+                new Vector3(8.5f, 3.2f, 1.2f),
+                radiusMeters: 1.05f);
+            GD.Print($"[GODHAND_VERIFY] wall_rip_body={(ripped != null ? ripped.Name : "null")}, mass={(ripped?.Mass ?? 0f):F0}kg");
+
+            // Deliver Right-Click empty-handed Telekinetic Shockwave Punch into East brick wall & north window (zero fire!)
+            DestructionSandbox.Tools.ToolController.Instance?.GodHand.DeliverTelekineticShockwavePunchAtWorld(
+                new Vector3(14.32f, 2.05f, 3.15f),
+                Vector3.Right,
+                new Vector3(-1.0f, -0.08f, 0.0f));
+        }
+        else if (f == 30)
+        {
+            // Shot 3: ~0.33s post-rip/punch — ripped brick chunk airborne in sunlit yard + gaping brick punch crater (zero fire!)
+            SaveVerifyShot(_godHandVerifyDir, "03_godhand_rip_and_punch.jpg");
+            GD.Print($"[GODHAND_VERIFY] after_rip_and_punch voxels={voxel?.TotalSolidVoxels ?? 0}, islands={voxel?.ActiveVoxelIslandCount ?? 0}, burning={voxel?.BurningVoxelCount ?? 0}");
+
+            // Engage continuous Time Rewind back to t=0
+            if (services.TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw)
+                rw.RewindSpeedMultiplier = 2.8f;
+            services.TimeRewind?.SetRewindHeld(true);
+            SetCinemaCamera(services, new Vector3(-0.8f, 2.8f, -1.2f), 43.0f, 44.0f, -34.0f);
+            if (!services.HudVisible)
+                services.ToggleHudVisible();
+        }
+        else if (f == 50)
+        {
+            services.TimeRewind?.SetRewindHeld(false);
+            if (services.TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw)
+                rw.RewindSpeedMultiplier = 1.8f;
+        }
+        else if (f == 53)
+        {
+            // Shot 4: Lossless Time Rewind fully restored (exact voxel match!)
+            SaveVerifyShot(_godHandVerifyDir, "04_rewind_restored.jpg");
+            int finalVoxels = voxel?.TotalSolidVoxels ?? 0;
+            GD.Print($"[GODHAND_GLASS_VERIFY_DONE] initial_voxels={_godHandInitialVoxels}, final_voxels={finalVoxels}, delta={finalVoxels - _godHandInitialVoxels}, glass_cascade_total={voxel?.GlassCascadeShattersCount ?? 0}, islands={voxel?.ActiveVoxelIslandCount ?? 0}, burning={voxel?.BurningVoxelCount ?? 0}");
+            _godHandVerifyDir = null;
+            GetTree().Quit(0);
+            return;
+        }
+
+        _godHandVerifyFrame++;
+    }
+
+    private void SaveVerifyShot(string dir, string fileName)
+    {
+        Image? img = CaptureRawViewportImage();
+        if (img != null)
+            img.SaveJpg(Path.Combine(dir, fileName), 0.94f);
     }
 
     private static void SetCinemaCamera(SandboxServices services, Vector3 target, float orthoSize, float yawDeg, float pitchDeg = DestructionSandbox.Camera.IsoCameraRig.TrueIsoPitchDeg)

@@ -939,6 +939,12 @@ public partial class MinimalSandboxHud : CanvasLayer
                 "[4] Water",
                 "Left-click to spray Fire Hose or unleash Flood Dump (extinguishes fire into steam) · Right-click toggles Hose / Flood",
                 new Color(0.24f, 0.78f, 0.96f, 1.0f)
+            ),
+            (
+                ToolKind.GodHand,
+                "[5] God Hand",
+                "Left-drag chunks/props to lift & slam (R/F height) · Hold-drag buildings to rip & carry · Right-click empty-handed for Telekinetic Shockwave Punch",
+                new Color(0.14f, 0.85f, 0.96f, 1.0f)
             )
         ];
 

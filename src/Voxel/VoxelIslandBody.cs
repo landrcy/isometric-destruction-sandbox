@@ -163,17 +163,17 @@ public partial class VoxelIslandBody : RigidBody3D
         LinearDamp = 0.04f;
         AngularDamp = 0.08f;
 
-        bool isWoodOrGlass = DominantMaterial is
+        bool isGlass = DominantMaterial == VoxelMaterial.Glass;
+        bool isWood = DominantMaterial is
             VoxelMaterial.WoodPlank or
             VoxelMaterial.WoodBeam or
             VoxelMaterial.CharredWood or
-            VoxelMaterial.RoofShingle or
-            VoxelMaterial.Glass;
+            VoxelMaterial.RoofShingle;
 
         PhysicsMaterialOverride = new PhysicsMaterial
         {
-            Friction = 0.68f,
-            Bounce = isWoodOrGlass ? 0.12f : 0.05f
+            Friction = isGlass ? 0.16f : 0.68f,
+            Bounce = isGlass ? 0.28f : (isWood ? 0.12f : 0.05f)
         };
 
         ActiveCollisionLayer = Voxels.Length <= 12
@@ -223,7 +223,26 @@ public partial class VoxelIslandBody : RigidBody3D
         MeshNode.Rotation = Vector3.Zero;
         MeshNode.Scale = Vector3.One;
 
-        VoxelMeshBridge.RebuildBoxColliders(this, meshData.ColliderBoxes, ColliderPool);
+        VoxelColliderBox[] colliderBoxes = meshData.ColliderBoxes;
+        if (isGlass && Voxels.Length <= 48 && colliderBoxes.Length > 0)
+        {
+            // Slightly inset pure-glass shard BoxShape3D extents (keeping Scale == Vector3.One) so
+            // shattered shards glide cleanly past recessed 1-voxel glazing mullions without wedging!
+            colliderBoxes = new VoxelColliderBox[meshData.ColliderBoxes.Length];
+            for (int i = 0; i < meshData.ColliderBoxes.Length; i++)
+            {
+                VoxelColliderBox b = meshData.ColliderBoxes[i];
+                var sz = b.SizeMeters;
+                colliderBoxes[i] = new VoxelColliderBox(
+                    b.CenterLocal,
+                    new System.Numerics.Vector3(
+                        MathF.Max(0.045f, sz.X * 0.78f),
+                        MathF.Max(0.045f, sz.Y * 0.78f),
+                        MathF.Max(0.045f, sz.Z * 0.78f)));
+            }
+        }
+
+        VoxelMeshBridge.RebuildBoxColliders(this, colliderBoxes, ColliderPool);
 
         Vector3 worldPos = ToGd(cluster.WorldOrigin);
         Basis rotBasis = initialBasis?.Orthonormalized() ?? Basis.Identity;

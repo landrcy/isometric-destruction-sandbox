@@ -7,13 +7,14 @@ using Godot;
 namespace DestructionSandbox.Tools;
 
 /// <summary>
-/// Tool 4: Telekinetic God-Hand.
-/// - Click-drag loose debris/shards/props (RigidBody3D on Layers 3/4/5) to lift and fling
-///   with PD spring velocity control.
-/// - Hold-drag an intact standing building piece (Layer 2) to render a glowing Tension Tether
-///   (shifting Cyan -> Amber -> Red as tension builds), ramp Audio.SetGodHandTension(norm, pos),
-///   and once pull force exceeds Structural.GetPieceRipThreshold(nodeId), call
-///   Structural.RipPiece(nodeId, pullImpulse) to rip pillars/roofs straight out of buildings!
+/// Tool 5: Telekinetic God-Hand.
+/// - Left-drag loose voxel chunks, debris, or props (RigidBody3D on Layers 3/4/5) to lift,
+///   slam into walls/windows, or fling with PD spring velocity control (R/F adjusts lift height).
+/// - Hold-drag an intact standing building (Layer 2) to charge a glowing Tension Tether
+///   (Cyan -> Amber -> Red), rip a cohesive voxel chunk straight out of the structure,
+///   and seamlessly keep holding it to carry, slam, or throw.
+/// - Right-click while holding to cancel/drop gently; right-click while empty-handed to
+///   deliver a Telekinetic Shockwave Punch (zero fire, blasts craters and shatters connected glass).
 /// </summary>
 public partial class GodHandTool : Node3D, IDemolitionTool
 {
@@ -37,13 +38,17 @@ public partial class GodHandTool : Node3D, IDemolitionTool
     private Vector2 _grabStartMousePos;
     private float _grabHeldSec;
 
-    // Static building rip state (Layer 2)
+    // Static building rip state (Layer 2 — supports both micro-voxel ripping and legacy nodes)
     private int _ripNodeId = -1;
+    private bool _ripIsVoxel;
+    private string _ripAudioBank = "concrete";
     private Vector3 _ripAnchorPos;
+    private Vector3 _ripSurfaceNormal = Vector3.Up;
     private Vector3 _ripHandlePos;
     private float _ripThreshold = 100f;
     private float _ripPullForce;
     private float _ripElapsed;
+    private float _slamImpactCooldown;
 
     // Visuals
     private GizmoCanvas _gizmo = null!;
@@ -129,30 +134,38 @@ public partial class GodHandTool : Node3D, IDemolitionTool
     {
         if (!_isActive) return;
 
+        // While carrying a chunk or prop, R / F adjusts telekinetic lift altitude cleanly without conflicting with camera zoom!
+        if (_state == GrabState.GrabbingDynamic && @event is InputEventKey key && key.Pressed)
+        {
+            if (key.Keycode == Key.R)
+            {
+                _liftPlaneY = Math.Clamp(_liftPlaneY + 1.25f, 1.0f, 22.0f);
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+            if (key.Keycode == Key.F)
+            {
+                _liftPlaneY = Math.Clamp(_liftPlaneY - 1.25f, 0.8f, 22.0f);
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+        }
+
         if (@event is InputEventMouseButton mb)
         {
             if (mb.ButtonIndex == MouseButton.Right && mb.Pressed)
             {
                 if (_state != GrabState.Idle)
                 {
+                    // Right-click while holding cancels/drops gently
                     ResetInteraction(flingDynamic: false);
                     return;
                 }
 
                 if (!pointerOverUi)
                 {
-                    // Right-Click when idle delivers a focused Telekinetic Crush Strike onto any Stage 1/2/3 shard or resting rubble
-                    bool crushed = ToolController.Instance?.TrySmashDebrisAtCursor(
-                        camera,
-                        mb.Position,
-                        damage: 125f,
-                        impulseForce: 52f,
-                        splashRadius: 1.55f
-                    ) ?? false;
-                    if (crushed && ToolRaycastUtil.TryAimWorldPoint(camera, mb.Position, PhysicsLayers.SolidWorld, out Vector3 crushPos, out _, out _))
-                    {
-                        PropPhysicsUtil.SpawnBlastFlashVfx(this, crushPos, 1.5f, AmberCol);
-                    }
+                    // Right-Click when empty-handed delivers a Telekinetic Shockwave Punch!
+                    DeliverTelekineticShockwavePunch(camera, mb.Position);
                 }
                 return;
             }
@@ -166,48 +179,61 @@ public partial class GodHandTool : Node3D, IDemolitionTool
                 }
                 else if (_state != GrabState.Idle)
                 {
-                    // Quick tap (< 0.22s and < 10px drag) on a broken VoronoiShard shatters it down a stage toward pure dust!
-                    bool isQuickShardTap = _state == GrabState.GrabbingDynamic
-                        && _grabbedBody != null
-                        && GodotObject.IsInstanceValid(_grabbedBody)
-                        && PropPhysicsUtil.IsVoronoiShardCollider(_grabbedBody)
-                        && _grabHeldSec < 0.22f
-                        && mb.Position.DistanceTo(_grabStartMousePos) < 10.0f;
-
-                    if (isQuickShardTap && _grabbedBody != null)
-                    {
-                        Vector3 hitPos = _grabbedBody.GlobalPosition;
-                        int hitCount = ToolController.Instance?.ApplyToolDebrisImpact(
-                            _grabbedBody,
-                            hitPos,
-                            splashRadius: 1.15f,
-                            damage: 98f,
-                            impulseForce: 40f
-                        ) ?? 0;
-
-                        if (hitCount > 0)
-                        {
-                            SandboxServices.Instance?.Camera?.AddTrauma(0.10f);
-                            SandboxServices.Instance?.Audio?.PlayImpact(
-                                new ImpactAudioEvent("concrete", PropPhysicsUtil.ToSys(hitPos), 65f, true)
-                            );
-                            PropPhysicsUtil.SpawnBlastFlashVfx(this, hitPos, 1.25f, AmberCol);
-                        }
-                        ResetInteraction(flingDynamic: false);
-                    }
-                    else
-                    {
-                        // Always release cleanly even if pointer moved over HUD
-                        ResetInteraction(flingDynamic: true);
-                    }
+                    // Always release cleanly even if pointer moved over HUD (flings dynamic bodies on release!)
+                    ResetInteraction(flingDynamic: _state == GrabState.GrabbingDynamic);
                 }
             }
         }
     }
 
+    /// <summary>
+    /// Delivers an empty-handed Right-Click Telekinetic Shockwave Punch into static walls, windows,
+    /// loose voxel debris, and interactive props (zero fire, triggers connected glass ripple cascade).
+    /// </summary>
+    public bool DeliverTelekineticShockwavePunch(Camera3D camera, Vector2 screenPos)
+    {
+        var services = SandboxServices.Instance;
+        if (services == null || (services.TimeRewind?.IsRewinding ?? false))
+            return false;
+
+        if (!ToolRaycastUtil.TryAimWorldPoint(camera, screenPos, PhysicsLayers.SolidWorld, out Vector3 hitPos, out Vector3 hitNormal, out _))
+            return false;
+
+        Vector3 punchDir = (hitPos - camera.GlobalPosition);
+        punchDir = punchDir.LengthSquared() > 1e-4f ? punchDir.Normalized() : -hitNormal.Normalized();
+
+        return DeliverTelekineticShockwavePunchAtWorld(hitPos, hitNormal, punchDir);
+    }
+
+    public bool DeliverTelekineticShockwavePunchAtWorld(Vector3 hitPos, Vector3 hitNormal, Vector3 punchDir)
+    {
+        var services = SandboxServices.Instance;
+        if (services == null || (services.TimeRewind?.IsRewinding ?? false))
+            return false;
+
+        int affected = 0;
+        if (services.Structural is IVoxelSandboxEngine voxelEngine)
+        {
+            affected = voxelEngine.ApplyGodHandShockwavePunch(hitPos, hitNormal, punchDir, radiusMeters: 2.65f, punchForce: 195f);
+        }
+        else if (services.Structural != null)
+        {
+            affected = services.Structural.ApplyDamageToDebrisAt(hitPos, 2.6f, 140f, 65f, allowInstantPulverize: false);
+        }
+
+        PropPhysicsUtil.SpawnBlastFlashVfx(this, hitPos, 2.55f, CyanCol);
+        services.Camera?.AddTrauma(Math.Clamp(0.18f + affected * 0.002f, 0.18f, 0.34f));
+        services.Audio?.PlayImpact(
+            new ImpactAudioEvent("concrete", PropPhysicsUtil.ToSys(hitPos), 145f, true));
+        return true;
+    }
+
     public void Tick(float dt, Camera3D camera, bool pointerOverUi)
     {
         if (!_isActive) return;
+
+        if (_slamImpactCooldown > 0f)
+            _slamImpactCooldown = MathF.Max(0f, _slamImpactCooldown - dt);
 
         Vector2 mousePos = GetViewport().GetMousePosition();
 
@@ -221,7 +247,7 @@ public partial class GodHandTool : Node3D, IDemolitionTool
 
             case GrabState.RippingStatic:
                 UpdateRipHandleTarget(camera, mousePos);
-                TickStaticRipTension(dt);
+                TickStaticRipTension(dt, camera, mousePos);
                 break;
 
             default:
@@ -256,19 +282,40 @@ public partial class GodHandTool : Node3D, IDemolitionTool
         var cfg = SandboxServices.Instance?.Catalog?.Tools?.GodHand ?? new GodHandConfig();
         _grabbedBody.Sleeping = false;
 
-        // Smooth PD spring velocity control so heavy props & rubble feel weighty yet snappy to fling
+        // Smooth PD spring velocity control so heavy props & ripped voxel chunks feel weighty yet snappy to slam & fling
         Vector3 posErr = _dynamicTargetPos - _grabbedBody.GlobalPosition;
-        float gain = Math.Clamp(cfg.SpringStiffness * 0.22f, 4.5f, 24.0f);
+        float gain = Math.Clamp(cfg.SpringStiffness * 0.24f, 5.5f, 26.0f);
         Vector3 desiredVel = posErr * gain;
         float speed = desiredVel.Length();
-        if (speed > 38.0f)
-            desiredVel = (desiredVel / speed) * 38.0f;
+        if (speed > 42.0f)
+            desiredVel = (desiredVel / speed) * 42.0f;
 
         float dampBlend = 1.0f - MathF.Exp(-MathF.Max(1.0f, cfg.SpringDamping) * dt);
-        _grabbedBody.LinearVelocity = _grabbedBody.LinearVelocity.Lerp(desiredVel, dampBlend);
+        Vector3 prevVel = _grabbedBody.LinearVelocity;
+        _grabbedBody.LinearVelocity = prevVel.Lerp(desiredVel, dampBlend);
         _grabbedBody.AngularVelocity *= MathF.Exp(-4.5f * dt);
 
         _smoothedVelocity = _smoothedVelocity.Lerp(_grabbedBody.LinearVelocity, MathF.Min(1.0f, dt * 18.0f));
+
+        // Battering-ram slam transfer: if dragging a heavy chunk/prop hard into a static building wall, smash voxels on impact!
+        float velDelta = (prevVel - _grabbedBody.LinearVelocity).Length();
+        if (_slamImpactCooldown <= 0f &&
+            _smoothedVelocity.Length() >= 6.5f &&
+            velDelta >= 4.0f &&
+            _grabbedBody.Mass >= 15f &&
+            SandboxServices.Instance?.Structural is IVoxelSandboxEngine voxelEngine)
+        {
+            Vector3 probeDir = _smoothedVelocity.Normalized();
+            Vector3 probePos = _grabbedBody.GlobalPosition + probeDir * 0.55f;
+            if (voxelEngine.TrySampleStaticVoxelAt(probePos, -probeDir, out _, out Vector3 hitCenter, out _))
+            {
+                if (voxelEngine.ApplyThrownBodyImpact(hitCenter, -probeDir, _grabbedBody.Mass, _smoothedVelocity.Length()))
+                {
+                    _slamImpactCooldown = 0.16f;
+                    SandboxServices.Instance?.Camera?.AddTrauma(0.16f);
+                }
+            }
+        }
     }
 
     private void TryBeginGrabOrRip(Camera3D camera, Vector2 screenPos)
@@ -277,33 +324,47 @@ public partial class GodHandTool : Node3D, IDemolitionTool
         if (!ToolRaycastUtil.TryRaycast(camera, screenPos, mask, out RaycastHit hit))
             return;
 
-        // Priority 1: Loose dynamic debris / compound islands / interactive props (Layers 3, 4, 5)
+        // Priority 1: Loose dynamic debris / voxel chunks / barrels / anvils (Layers 3, 4, 5)
         if (hit.Collider is RigidBody3D rb && !rb.Freeze && PropPhysicsUtil.HasPhysicsLayer(rb, PhysicsLayers.GrabbableDynamic))
         {
-            _state = GrabState.GrabbingDynamic;
-            _grabbedBody = rb;
-            _grabStartMousePos = screenPos;
-            _grabHeldSec = 0f;
-            _liftPlaneY = MathF.Max(rb.GlobalPosition.Y + 2.0f, 2.5f);
-            _dynamicTargetPos = new Vector3(rb.GlobalPosition.X, _liftPlaneY, rb.GlobalPosition.Z);
-            _smoothedVelocity = Vector3.Zero;
-            rb.Sleeping = false;
+            BeginHoldingDynamicBody(rb, screenPos);
             SandboxServices.Instance?.Audio?.PlayUiClick(1.18f);
             return;
         }
 
-        // Priority 2: Standing intact structural building piece (Layer 2) -> Tension Tether Rip!
+        // Priority 2: Standing intact structural building (Layer 2) -> Glowing Tension Tether Rip & Carry!
         if (PropPhysicsUtil.HasPhysicsLayer(hit.Collider, PhysicsLayers.StaticStructure))
         {
             var structural = SandboxServices.Instance?.Structural;
             if (structural == null) return;
 
+            if (structural is IVoxelSandboxEngine voxelEngine &&
+                voxelEngine.TrySampleStaticVoxelAt(hit.Position, hit.Normal, out string matId, out Vector3 voxelCenter, out float voxelRipThreshold))
+            {
+                _state = GrabState.RippingStatic;
+                _ripIsVoxel = true;
+                _ripNodeId = -1;
+                _ripAudioBank = matId;
+                _ripAnchorPos = voxelCenter;
+                _ripSurfaceNormal = hit.Normal.LengthSquared() > 1e-4f ? hit.Normal.Normalized() : Vector3.Up;
+                _ripHandlePos = hit.Position;
+                _ripThreshold = MathF.Max(8.0f, voxelRipThreshold);
+                _ripPullForce = 0f;
+                _ripElapsed = 0f;
+                SandboxServices.Instance?.Audio?.PlayUiClick(0.92f);
+                return;
+            }
+
+            // Legacy non-voxel piece fallback
             int nodeId = PropPhysicsUtil.TryResolveStructuralNodeId(hit.Collider, hit.Position, hit.Normal);
             if (nodeId >= 0)
             {
                 _state = GrabState.RippingStatic;
+                _ripIsVoxel = false;
                 _ripNodeId = nodeId;
+                _ripAudioBank = "concrete";
                 _ripAnchorPos = hit.Position;
+                _ripSurfaceNormal = hit.Normal;
                 _ripHandlePos = hit.Position;
                 _ripThreshold = MathF.Max(8.0f, structural.GetPieceRipThreshold(nodeId));
                 _ripPullForce = 0f;
@@ -312,12 +373,18 @@ public partial class GodHandTool : Node3D, IDemolitionTool
                 return;
             }
         }
+    }
 
-        // Priority 3: Clicking settled static rubble resting on the baseplate -> crack/pulverize into crumbs & dust!
-        if (ToolController.Instance?.TrySmashDebrisAtCursor(camera, screenPos, damage: 98f, impulseForce: 38f, splashRadius: 1.45f) == true)
-        {
-            PropPhysicsUtil.SpawnBlastFlashVfx(this, hit.Position, 1.25f, AmberCol);
-        }
+    private void BeginHoldingDynamicBody(RigidBody3D rb, Vector2 mousePos)
+    {
+        _state = GrabState.GrabbingDynamic;
+        _grabbedBody = rb;
+        _grabStartMousePos = mousePos;
+        _grabHeldSec = 0f;
+        _liftPlaneY = Math.Clamp(MathF.Max(rb.GlobalPosition.Y + 1.8f, 2.4f), 1.5f, 18.0f);
+        _dynamicTargetPos = new Vector3(rb.GlobalPosition.X, _liftPlaneY, rb.GlobalPosition.Z);
+        _smoothedVelocity = Vector3.Zero;
+        rb.Sleeping = false;
     }
 
     private void UpdateDynamicDragTarget(Camera3D camera, Vector2 mousePos)
@@ -345,13 +412,18 @@ public partial class GodHandTool : Node3D, IDemolitionTool
         }
     }
 
-    private void TickStaticRipTension(float dt)
+    private void TickStaticRipTension(float dt, Camera3D camera, Vector2 mousePos)
     {
         var services = SandboxServices.Instance;
         var structural = services?.Structural;
-        if (structural == null || !structural.TryGetNodeInfo(_ripNodeId, out _, out _, out _, out _, out _))
+        if (structural == null)
         {
-            // Target piece already collapsed or broke mid-pull
+            ResetInteraction(flingDynamic: false);
+            return;
+        }
+
+        if (!_ripIsVoxel && !structural.TryGetNodeInfo(_ripNodeId, out _, out _, out _, out _, out _))
+        {
             ResetInteraction(flingDynamic: false);
             return;
         }
@@ -368,11 +440,14 @@ public partial class GodHandTool : Node3D, IDemolitionTool
         Vector3 pullVec = _ripHandlePos - _ripAnchorPos;
         float pullDist = pullVec.Length();
 
-        if (pullDist >= 0.30f)
+        // Allow charging even on a short steady hold-drag (>= 0.15m) so fragile glass rips snappily!
+        bool canCharge = pullDist >= 0.20f || (_ripThreshold <= 16f && _ripElapsed >= 0.05f);
+        if (canCharge)
         {
-            float distFactor = Math.Clamp(pullDist / 3.6f, 0.25f, 1.6f);
-            float maxAchievable = cfg.MaxPullForce * Math.Clamp(pullDist / 2.2f, 0.25f, 1.0f);
-            float chargeDelta = cfg.MaxPullForce * cfg.RipChargeRate * distFactor * 0.68f * dt;
+            float effectiveDist = MathF.Max(pullDist, _ripThreshold <= 16f ? 1.2f : 0.35f);
+            float distFactor = Math.Clamp(effectiveDist / 3.0f, 0.35f, 1.8f);
+            float maxAchievable = MathF.Max(_ripThreshold * 1.15f, cfg.MaxPullForce * Math.Clamp(effectiveDist / 2.0f, 0.35f, 1.0f));
+            float chargeDelta = MathF.Max(cfg.MaxPullForce, 145f) * MathF.Max(cfg.RipChargeRate, 0.95f) * distFactor * 0.85f * dt;
             _ripPullForce = MathF.Min(maxAchievable, _ripPullForce + chargeDelta);
         }
         else
@@ -390,19 +465,41 @@ public partial class GodHandTool : Node3D, IDemolitionTool
         Color tetherColor = EvaluateTensionColor(tensionNorm);
         DrawTensionTether(_ripAnchorPos, _ripHandlePos, tetherColor, tensionNorm);
 
-        // Once pull force exceeds Structural.GetPieceRipThreshold(nodeId), rip the piece clean out!
-        if (_ripPullForce >= _ripThreshold && pullDist >= 0.30f)
+        // Once pull force exceeds threshold, rip the voxel chunk clean out AND immediately hold it to carry/slam/throw!
+        if (_ripPullForce >= _ripThreshold && canCharge)
         {
-            Vector3 pullDir = pullVec / pullDist;
-            Vector3 pullImpulse = pullDir * (Math.Clamp(pullDist, 2.5f, 7.5f) * 14.5f * cfg.ThrowVelocityScale)
-                + Vector3.Up * 7.2f;
+            Vector3 pullDir = pullDist > 0.08f ? (pullVec / pullDist) : _ripSurfaceNormal;
+            Vector3 pullImpulse = pullDir * (Math.Clamp(MathF.Max(pullDist, 2.0f), 2.0f, 7.5f) * 12.5f * cfg.ThrowVelocityScale)
+                + Vector3.Up * 5.2f;
 
-            structural.RipPiece(_ripNodeId, pullImpulse);
-            services?.Camera?.AddTrauma(0.30f);
-            services?.Audio?.PlayImpact(new ImpactAudioEvent("concrete", PropPhysicsUtil.ToSys(_ripAnchorPos), 135f, true));
-            PropPhysicsUtil.SpawnBlastFlashVfx(this, _ripAnchorPos, 2.0f, tetherColor);
+            RigidBody3D? rippedBody = null;
+            if (_ripIsVoxel && structural is IVoxelSandboxEngine voxelEngine)
+            {
+                rippedBody = voxelEngine.RipVoxelClusterAt(_ripAnchorPos, _ripSurfaceNormal, pullImpulse, radiusMeters: 1.05f);
+            }
+            else if (!_ripIsVoxel)
+            {
+                structural.RipPiece(_ripNodeId, pullImpulse);
+            }
 
-            ResetInteraction(flingDynamic: false);
+            services?.Camera?.AddTrauma(0.28f);
+            services?.Audio?.PlayImpact(new ImpactAudioEvent(_ripAudioBank, PropPhysicsUtil.ToSys(_ripAnchorPos), 135f, true));
+            PropPhysicsUtil.SpawnBlastFlashVfx(this, _ripAnchorPos, 1.95f, tetherColor);
+            SilenceTensionAudio();
+
+            // Seamlessly transition straight into carrying the ripped chunk while Left-Click is still held!
+            if (rippedBody != null && GodotObject.IsInstanceValid(rippedBody))
+            {
+                _ripIsVoxel = false;
+                _ripNodeId = -1;
+                _ripPullForce = 0f;
+                BeginHoldingDynamicBody(rippedBody, mousePos);
+                UpdateDynamicDragTarget(camera, mousePos);
+            }
+            else
+            {
+                ResetInteraction(flingDynamic: false);
+            }
         }
     }
 
@@ -528,11 +625,28 @@ public partial class GodHandTool : Node3D, IDemolitionTool
         if (ToolRaycastUtil.TryRaycast(camera, mousePos, mask, out RaycastHit hit))
         {
             bool isDynamic = PropPhysicsUtil.HasPhysicsLayer(hit.Collider, PhysicsLayers.GrabbableDynamic);
-            Color col = isDynamic
-                ? new Color(CyanCol.R, CyanCol.G, CyanCol.B, 0.92f)
-                : new Color(AmberCol.R, AmberCol.G, AmberCol.B, 0.85f);
+            Color col;
+            float ringRadius;
+            if (isDynamic)
+            {
+                col = new Color(CyanCol.R, CyanCol.G, CyanCol.B, 0.92f);
+                ringRadius = 0.62f;
+            }
+            else if (SandboxServices.Instance?.Structural is IVoxelSandboxEngine voxelEngine
+                     && voxelEngine.TrySampleStaticVoxelAt(hit.Position, hit.Normal, out string matId, out _, out _)
+                     && string.Equals(matId, "glass", StringComparison.OrdinalIgnoreCase))
+            {
+                // Crisp ice-cyan reticle when hovering shatterable connected glass
+                col = new Color(0.62f, 0.95f, 1.0f, 0.92f);
+                ringRadius = 0.56f;
+            }
+            else
+            {
+                col = new Color(AmberCol.R, AmberCol.G, AmberCol.B, 0.85f);
+                ringRadius = 0.50f;
+            }
 
-            _gizmo.AddRing(hit.Position, hit.Normal, isDynamic ? 0.62f : 0.50f, 22, col, 0.05f);
+            _gizmo.AddRing(hit.Position, hit.Normal, ringRadius, 22, col, 0.05f);
             _gizmo.AddCrosshair(hit.Position, hit.Normal, 0.36f, col, 0.05f);
             _gizmo.Commit();
         }
@@ -562,6 +676,7 @@ public partial class GodHandTool : Node3D, IDemolitionTool
         _state = GrabState.Idle;
         _grabbedBody = null;
         _ripNodeId = -1;
+        _ripIsVoxel = false;
         _ripPullForce = 0f;
         _tetherBeamMesh.Visible = false;
         _tetherLight.Visible = false;

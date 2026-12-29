@@ -855,5 +855,260 @@ public static class VoxelEngineTests
 
             return $"hollow room={roomMesh.ColliderBoxes.Length}/48 tight boxes (0 air-bloat), tower collapse={detachedBays.Count} bays (max={maxBayVoxels} vox), 7.5m/s bay slam -> {slamSubs.Count} slabs";
         });
+
+        runner.Run(Suite, "Connected Glass Ripple Cascade: whole window bay & rooftop skylight mullion hops, concrete boundary stop & lossless rewind", () =>
+        {
+            var world = new VoxelWorldCore();
+            VoxelArchitectureBuilder.StampShowcaseCity(world);
+            int initialCount = world.SolidVoxelCount;
+
+            // Locate an exact Floor 2 front (+Z) left curtain-wall glass voxel on the Office Tower (buildingId=3, vx in [-144..-119], vy in [28..42])
+            VoxelCoord baySeed = default;
+            bool foundBaySeed = false;
+            int frontZ = int.MinValue;
+            foreach (var kvp in world.Chunks)
+            {
+                ChunkCoord cc = kvp.Key;
+                VoxelChunk chunk = kvp.Value;
+                int bx = cc.X * VoxelConstants.ChunkSize;
+                int by = cc.Y * VoxelConstants.ChunkSize;
+                int bz = cc.Z * VoxelConstants.ChunkSize;
+                for (int ly = 0; ly < VoxelConstants.ChunkSize; ly++)
+                {
+                    int vy = by + ly;
+                    if (vy < 28 || vy > 42) continue;
+                    for (int lx = 0; lx < VoxelConstants.ChunkSize; lx++)
+                    {
+                        int vx = bx + lx;
+                        if (vx < -144 || vx > -119) continue;
+                        for (int lz = 0; lz < VoxelConstants.ChunkSize; lz++)
+                        {
+                            VoxelCell cell = chunk.Get(lx, ly, lz);
+                            if (cell.BuildingId == 3 && cell.Material == VoxelMaterial.Glass)
+                            {
+                                int vz = bz + lz;
+                                if (vz > frontZ)
+                                {
+                                    frontZ = vz;
+                                    baySeed = new VoxelCoord(vx, vy, vz);
+                                    foundBaySeed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Assert.True(foundBaySeed, "Must find a Floor 2 front curtain-wall Glass voxel on Office Tower");
+
+            // Break the single seed voxel at t=1.0s and collect connected cascade waves
+            VoxelCell seedCell = world.GetVoxel(baySeed);
+            ushort seedPaneId = seedCell.UnitId;
+            world.SetVoxel(baySeed, VoxelCell.Air, recordMutation: true, simTime: 1.0f);
+
+            var waves = new List<List<VoxelCoord>>(6);
+            int bayCascadeCount = VoxelDestructionSolver.CollectConnectedGlassCascadeWaves(
+                world,
+                new[] { baySeed },
+                waves,
+                maxVoxels: 1024,
+                maxWaves: 6);
+
+            Assert.GreaterOrEqual(waves.Count, 2, $"Full 6-pane curtain bay must ripple across >= 2 ordered waves (got {waves.Count})");
+            Assert.GreaterOrEqual(bayCascadeCount, 120, $"6-pane curtain bay must cascade >= 120 glass voxels (got {bayCascadeCount})");
+
+            // Verify mullion-hop spanned all 6 panes AND strictly stopped at concrete columns (vx > -119) and floor slabs (vy > 44 or vy < 24)
+            var bayUnitIds = new HashSet<ushort> { seedPaneId };
+            int adjacentBayLeaks = 0;
+            int otherFloorLeaks = 0;
+            for (int w = 0; w < waves.Count; w++)
+            {
+                foreach (VoxelCoord c in waves[w])
+                {
+                    VoxelCell cell = world.GetVoxel(c);
+                    Assert.Equal(VoxelMaterial.Glass, cell.Material, "Cascade wave must only target Glass voxels");
+                    bayUnitIds.Add(cell.UnitId);
+                    if (c.X > -119) adjacentBayLeaks++;
+                    if (c.Y < 24 || c.Y > 44) otherFloorLeaks++;
+                }
+            }
+            Assert.GreaterOrEqual(bayUnitIds.Count, 6, $"Mullion hop must cascade across all 6 curtain-wall panes (got {bayUnitIds.Count} panes)");
+            Assert.Equal(0, adjacentBayLeaks, "Cascade must strictly stop at 4-voxel Concrete columns separating adjacent bays");
+            Assert.Equal(0, otherFloorLeaks, "Cascade must strictly stop at 3-voxel Concrete floor slabs separating stories");
+
+            // Telegraph stress ahead and shatter all waves sequentially with 100% voxel conservation
+            var waveClusters = new List<DetachedVoxelCluster>(18);
+            int totalWaveBroken = 0;
+            for (int w = 0; w < waves.Count; w++)
+            {
+                if (w + 1 < waves.Count)
+                {
+                    foreach (VoxelCoord ahead in waves[w + 1])
+                    {
+                        VoxelCell sc = world.GetVoxel(ahead);
+                        if (sc.Material == VoxelMaterial.Glass && !sc.IsStressed)
+                        {
+                            sc.IsStressed = true;
+                            world.SetVoxel(ahead, sc, recordMutation: true, simTime: 1.0f + w * 0.025f);
+                        }
+                    }
+                }
+
+                totalWaveBroken += VoxelDestructionSolver.ShatterGlassWave(
+                    world,
+                    waves[w],
+                    VoxelConstants.VoxelCenterToWorld(baySeed),
+                    Vector3.UnitZ,
+                    impulseSpeed: 5.5f,
+                    simTime: 1.02f + w * 0.025f,
+                    waveClusters);
+            }
+
+            Assert.Equal(bayCascadeCount, totalWaveBroken, "Every wave glass voxel must shatter cleanly");
+            int shardVoxelSum = 0;
+            foreach (var cl in waveClusters) shardVoxelSum += cl.Voxels.Length;
+            Assert.Equal(totalWaveBroken, shardVoxelSum, "100% glass voxel conservation into flying shard clusters");
+
+            // Also verify Office Tower 3x3 rooftop skylight (vy == 93) cascades across all 9 panes via 1-voxel SheetMetal bars!
+            VoxelCoord skySeed = default;
+            bool foundSky = false;
+            foreach (var kvp in world.Chunks)
+            {
+                ChunkCoord cc = kvp.Key;
+                int by = cc.Y * VoxelConstants.ChunkSize;
+                if (93 < by || 93 >= by + VoxelConstants.ChunkSize) continue;
+                VoxelChunk chunk = kvp.Value;
+                int ly = 93 - by;
+                int bx = cc.X * VoxelConstants.ChunkSize;
+                int bz = cc.Z * VoxelConstants.ChunkSize;
+                for (int lz = 0; lz < VoxelConstants.ChunkSize && !foundSky; lz++)
+                {
+                    for (int lx = 0; lx < VoxelConstants.ChunkSize && !foundSky; lx++)
+                    {
+                        VoxelCell c = chunk.Get(lx, ly, lz);
+                        if (c.BuildingId == 3 && c.Material == VoxelMaterial.Glass)
+                        {
+                            skySeed = new VoxelCoord(bx + lx, 93, bz + lz);
+                            foundSky = true;
+                        }
+                    }
+                }
+            }
+            Assert.True(foundSky, "Must locate Office Tower rooftop skylight Glass voxel at vy=93");
+
+            ushort skySeedPane = world.GetVoxel(skySeed).UnitId;
+            world.SetVoxel(skySeed, VoxelCell.Air, recordMutation: true, simTime: 2.0f);
+            var skyWaves = new List<List<VoxelCoord>>(6);
+            int skyCascadeCount = VoxelDestructionSolver.CollectConnectedGlassCascadeWaves(world, new[] { skySeed }, skyWaves);
+
+            var skyPanes = new HashSet<ushort> { skySeedPane };
+            foreach (var sw in skyWaves)
+            {
+                foreach (VoxelCoord c in sw)
+                {
+                    Assert.Equal(93, c.Y, "Skylight cascade must stay on the rooftop skylight plane (vy=93)");
+                    skyPanes.Add(world.GetVoxel(c).UnitId);
+                }
+            }
+            Assert.Equal(9, skyPanes.Count, $"Rooftop 3x3 skylight cascade must shatter all 9 panes (got {skyPanes.Count})");
+            Assert.GreaterOrEqual(skyCascadeCount, 300, $"Skylight cascade must include >= 300 glass voxels (got {skyCascadeCount})");
+
+            // Full Time Rewind must restore 100% of glass cells with IsStressed == false
+            world.CommitAtTime(0.5f);
+            Assert.Equal(initialCount, world.SolidVoxelCount, $"Rewind must restore 100% voxels ({world.SolidVoxelCount}/{initialCount})");
+            VoxelCell restoredSeed = world.GetVoxel(baySeed);
+            Assert.Equal(VoxelMaterial.Glass, restoredSeed.Material, "Seed curtain-wall glass voxel restored by rewind");
+            Assert.False(restoredSeed.IsStressed, "Restored glass voxel must have IsStressed cleared");
+            VoxelCell restoredLast = world.GetVoxel(waves[^1][^1]);
+            Assert.Equal(VoxelMaterial.Glass, restoredLast.Material, "Final ripple wave glass voxel restored by rewind");
+            Assert.False(restoredLast.IsStressed, "Final ripple wave glass voxel IsStressed cleared by rewind");
+
+            return $"curtain bay={bayCascadeCount} vox ({bayUnitIds.Count} panes, {waves.Count} waves, 0 concrete leaks), skylight={skyCascadeCount} vox (9/9 panes), 100% rewind";
+        });
+
+        runner.Run(Suite, "God Hand Voxel Rip: cohesive brick-bounded carry chunk, glass-frame cascade trigger & lossless rewind", () =>
+        {
+            var world = new VoxelWorldCore();
+            VoxelShowcaseLayout layout = VoxelArchitectureBuilder.StampShowcaseCity(world);
+            int initialCount = world.SolidVoxelCount;
+
+            // 1. Rip a cohesive structural chunk out of the Brick Warehouse front wall
+            VoxelRaycastHit wallHit = world.Raycast(
+                new Vector3(layout.WarehouseCenter.X, 1.8f, layout.WarehouseCenter.Z + 8.0f),
+                -Vector3.UnitZ,
+                12.0f);
+            Assert.True(wallHit.Hit, "Raycast must hit Brick Warehouse front wall");
+
+            var rippedClusters = new List<DetachedVoxelCluster>(4);
+            var brokenGlass = new List<VoxelCoord>(32);
+            int rippedCount = VoxelDestructionSolver.RipVoxelCluster(
+                world,
+                wallHit.Coord,
+                pullImpulse: new Vector3(0f, 3.5f, 10.0f),
+                radiusMeters: 1.05f,
+                simTime: 1.5f,
+                rippedClusters,
+                outBrokenGlassCoords: brokenGlass);
+
+            Assert.InRange(rippedCount, 20, 220, $"God Hand wall rip must extract cohesive carryable chunk [20..220] vox (got {rippedCount})");
+            Assert.Equal(1, rippedClusters.Count, "God Hand masonry rip must emit 1 unified carryable cluster");
+            Assert.Equal(rippedCount, rippedClusters[0].Voxels.Length, "100% voxel conservation on God Hand wall rip");
+            Assert.Equal(initialCount - rippedCount, world.SolidVoxelCount, "World solid voxel count matches ripped delta");
+
+            // 2. Rip directly on a recessed Office Tower curtain-wall glass voxel -> shatters & triggers bay cascade!
+            VoxelCoord towerGlass = default;
+            bool foundTowerGlass = false;
+            foreach (var kvp in world.Chunks)
+            {
+                ChunkCoord cc = kvp.Key;
+                int bx = cc.X * VoxelConstants.ChunkSize;
+                int by = cc.Y * VoxelConstants.ChunkSize;
+                int bz = cc.Z * VoxelConstants.ChunkSize;
+                VoxelChunk chunk = kvp.Value;
+                for (int ly = 0; ly < VoxelConstants.ChunkSize && !foundTowerGlass; ly++)
+                {
+                    int vy = by + ly;
+                    if (vy < 30 || vy > 40) continue;
+                    for (int lx = 0; lx < VoxelConstants.ChunkSize && !foundTowerGlass; lx++)
+                    {
+                        int vx = bx + lx;
+                        if (vx < -144 || vx > -119) continue;
+                        for (int lz = 0; lz < VoxelConstants.ChunkSize && !foundTowerGlass; lz++)
+                        {
+                            VoxelCell cell = chunk.Get(lx, ly, lz);
+                            if (cell.BuildingId == 3 && cell.Material == VoxelMaterial.Glass)
+                            {
+                                towerGlass = new VoxelCoord(vx, vy, bz + lz);
+                                foundTowerGlass = true;
+                            }
+                        }
+                    }
+                }
+            }
+            Assert.True(foundTowerGlass, "Must locate Office Tower glass voxel for God Hand rip test");
+
+            var glassClusters = new List<DetachedVoxelCluster>(4);
+            var glassSeeds = new List<VoxelCoord>(64);
+            int rippedGlass = VoxelDestructionSolver.RipVoxelCluster(
+                world,
+                towerGlass,
+                pullImpulse: new Vector3(0f, 1.5f, 8.0f),
+                radiusMeters: 0.9f,
+                simTime: 2.0f,
+                glassClusters,
+                outBrokenGlassCoords: glassSeeds);
+
+            Assert.Greater(rippedGlass, 0, "Ripping Glass must immediately shatter initial patch");
+            Assert.Equal(rippedGlass, glassSeeds.Count, "Every ripped glass voxel must seed connected glass cascade");
+
+            var followWaves = new List<List<VoxelCoord>>(6);
+            int cascadeAfterRip = VoxelDestructionSolver.CollectConnectedGlassCascadeWaves(world, glassSeeds.ToArray(), followWaves);
+            Assert.Greater(cascadeAfterRip, 60, $"Ripping window glass must trigger connected cascade across remaining bay ({cascadeAfterRip} vox)");
+
+            // 3. Rewind restores 100% of ripped masonry + glass!
+            world.CommitAtTime(0.5f);
+            Assert.Equal(initialCount, world.SolidVoxelCount, "Rewind restores 100% of God Hand ripped voxels");
+
+            return $"wall rip={rippedCount} vox ({rippedClusters[0].DominantMaterial}, {rippedClusters[0].TotalMassKg:F0} kg), glass rip={rippedGlass} -> cascade={cascadeAfterRip} vox, 100% rewind";
+        });
     }
 }

@@ -53,6 +53,18 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     public int InternalBrickFracturesCount { get; private set; }
     public int AnvilPenetrationsCount { get; private set; }
     public int BurningVoxelCount => Fire.BurningVoxelCount;
+    public int GlassCascadeShattersCount { get; private set; }
+
+    private sealed class PendingGlassRipple
+    {
+        public Vector3 OriginWorld;
+        public Vector3 OutwardDir;
+        public float ImpulseSpeed;
+        public List<List<VoxelCoord>> Waves = new();
+        public int NextWaveIndex;
+        public float WaveTimer;
+        public float WaveIntervalSec;
+    }
 
     public int ActiveVoxelIslandCount
     {
@@ -116,6 +128,8 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     private readonly List<NumVec3> _flameEmitScratch = new(64);
     private readonly List<NumVec3> _smokeEmitScratch = new(64);
     private readonly List<VoxelIslandBody> _splitCandidateScratch = new(16);
+    private readonly List<VoxelCoord> _brokenGlassScratch = new(128);
+    private readonly List<PendingGlassRipple> _pendingGlassRipples = new(16);
 
     private int _maxActiveIslands = 550;
     private bool _governorThrottled;
@@ -132,6 +146,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     private int _ticksWithoutExternalLoad;
     private int _fireEmitCursor;
     private int _hardSplitsThisTick;
+    private float _glassAudioCooldown;
 
     private void EnsureContainersInitialized()
     {
@@ -174,6 +189,9 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         if (dt <= 0f)
             return;
 
+        if (_glassAudioCooldown > 0f)
+            _glassAudioCooldown = MathF.Max(0f, _glassAudioCooldown - dt);
+
         ITimeRewindEngine? rewind = SandboxServices.Instance?.TimeRewind;
         bool isRewinding = rewind is { IsRewinding: true };
         float curBuffered = rewind?.BufferedSeconds ?? 0f;
@@ -199,6 +217,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
 
         if (isRewinding)
         {
+            _pendingGlassRipples.Clear();
             _wasRewinding = true;
             _simTime = Mathf.Max(0f, _simTime - rewindDelta);
             StepRewindPlayback();
@@ -212,6 +231,10 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         }
 
         _simTime += dt;
+
+        // 0. Advance fast connected-glass ripple cascades (pane-by-pane domino shattering!)
+        if (_pendingGlassRipples.Count > 0)
+            TickGlassRipples(dt);
 
         // 1. Tick all dynamic voxel islands (high-impact fracture dispatch, void parking, 25-32s tiny-chip dust)
         float plateHalfExtent = (SandboxServices.Instance?.TestbedPlate?.SizeMeters ?? 64) * 0.5f;
@@ -332,6 +355,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         float impulseStrength = Mathf.Clamp(4.0f + blast.Impulse * 0.020f, 5.0f, 12.5f);
 
         _clusterScratch.Clear();
+        _brokenGlassScratch.Clear();
         int brokenVoxels = VoxelDestructionSolver.ApplyBlast(
             World,
             origin,
@@ -339,10 +363,20 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             peakPressureKpa,
             impulseStrength,
             _simTime,
-            _clusterScratch);
+            _clusterScratch,
+            outBrokenGlassCoords: _brokenGlassScratch);
 
         if (_clusterScratch.Count > 0)
             SpawnIslandsFromClusters(_clusterScratch);
+
+        if (_brokenGlassScratch.Count > 0)
+        {
+            QueueConnectedGlassCascade(
+                _brokenGlassScratch,
+                ToGd(origin),
+                Vector3.Up,
+                Mathf.Clamp(impulseStrength * 0.65f, 3.0f, 8.5f));
+        }
 
         // Zero-floating-parts connectivity solve (tilts collapsed upper stories toward the blast void!)
         if (brokenVoxels > 0 || World.DirtyChunks.Count > 0)
@@ -402,6 +436,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             return false;
 
         _clusterScratch.Clear();
+        _brokenGlassScratch.Clear();
         bool punchedThrough = VoxelDestructionSolver.ApplyAnvilPenetration(
             World,
             ToNum(footCenterWorld),
@@ -411,7 +446,17 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             _simTime,
             _clusterScratch,
             out remainingDownwardSpeedMps,
-            out voxelsBroken);
+            out voxelsBroken,
+            outBrokenGlassCoords: _brokenGlassScratch);
+
+        if (_brokenGlassScratch.Count > 0)
+        {
+            QueueConnectedGlassCascade(
+                _brokenGlassScratch,
+                footCenterWorld,
+                Vector3.Down,
+                Mathf.Clamp(downwardSpeedMps * 0.45f, 3.0f, 7.5f));
+        }
 
         if (_clusterScratch.Count > 0 || voxelsBroken > 0)
         {
@@ -481,19 +526,437 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     }
 
     // =========================================================================
+    // Connected Glass Fast Ripple Cascade & God Hand Voxel Interactions
+    // =========================================================================
+
+    private void QueueConnectedGlassCascade(
+        List<VoxelCoord> brokenGlassCoords,
+        Vector3 originWorld,
+        Vector3 outwardDir,
+        float impulseSpeed)
+    {
+        if (IsRewindingNow() || brokenGlassCoords.Count == 0)
+            return;
+
+        var waves = new List<List<VoxelCoord>>(6);
+        int found = VoxelDestructionSolver.CollectConnectedGlassCascadeWaves(
+            World,
+            System.Runtime.InteropServices.CollectionsMarshal.AsSpan(brokenGlassCoords),
+            waves,
+            maxVoxels: 1024,
+            maxWaves: 6);
+
+        if (found <= 0 || waves.Count == 0)
+            return;
+
+        // Immediately telegraph fracture stress across connected panes right ahead of the shatter wave!
+        for (int w = 0; w < waves.Count; w++)
+        {
+            List<VoxelCoord> wave = waves[w];
+            for (int i = 0; i < wave.Count; i++)
+            {
+                VoxelCoord c = wave[i];
+                VoxelCell cell = World.GetVoxel(c);
+                if (cell.Material == VoxelMaterial.Glass && !cell.IsStressed)
+                {
+                    cell.IsStressed = true;
+                    World.SetVoxel(c, cell, recordMutation: true, _simTime);
+                }
+            }
+        }
+
+        // Fast snappy ripple (~0.05–0.14s total duration across the entire window bay / skylight!)
+        float interval = Math.Clamp(0.13f / Math.Max(1, waves.Count), 0.018f, 0.030f);
+        _pendingGlassRipples.Add(new PendingGlassRipple
+        {
+            OriginWorld = originWorld,
+            OutwardDir = outwardDir.LengthSquared() > 1e-4f ? outwardDir.Normalized() : Vector3.Up,
+            ImpulseSpeed = Math.Clamp(impulseSpeed, 2.2f, 8.8f),
+            Waves = waves,
+            NextWaveIndex = 0,
+            WaveTimer = 0.016f, // First connected ripple ring pops one physics beat after seed impact!
+            WaveIntervalSec = interval
+        });
+    }
+
+    private void TickGlassRipples(float dt)
+    {
+        bool anyShattered = false;
+
+        for (int r = _pendingGlassRipples.Count - 1; r >= 0; r--)
+        {
+            PendingGlassRipple ripple = _pendingGlassRipples[r];
+            ripple.WaveTimer -= dt;
+            if (ripple.WaveTimer > 0f)
+                continue;
+
+            while (ripple.NextWaveIndex < ripple.Waves.Count && ripple.WaveTimer <= 0f)
+            {
+                List<VoxelCoord> wave = ripple.Waves[ripple.NextWaveIndex++];
+                ripple.WaveTimer += ripple.WaveIntervalSec;
+
+                _clusterScratch.Clear();
+                int shattered = VoxelDestructionSolver.ShatterGlassWave(
+                    World,
+                    wave,
+                    ToNum(ripple.OriginWorld),
+                    ToNum(ripple.OutwardDir),
+                    ripple.ImpulseSpeed,
+                    _simTime,
+                    _clusterScratch);
+
+                if (shattered > 0)
+                {
+                    anyShattered = true;
+                    GlassCascadeShattersCount += shattered;
+
+                    if (_clusterScratch.Count > 0)
+                        SpawnIslandsFromClusters(_clusterScratch);
+
+                    if (_glassAudioCooldown <= 0f)
+                    {
+                        _glassAudioCooldown = 0.045f;
+                        Vector3 wavePos = ToGd(VoxelConstants.VoxelCenterToWorld(wave[0]));
+                        SandboxServices.Instance?.Audio?.PlayImpact(
+                            new ImpactAudioEvent("glass", ToNum(wavePos), Mathf.Clamp(28f + shattered * 1.4f, 30f, 110f), true));
+                    }
+                }
+            }
+
+            if (ripple.NextWaveIndex >= ripple.Waves.Count)
+                _pendingGlassRipples.RemoveAt(r);
+        }
+
+        if (anyShattered)
+        {
+            _detachScratch.Clear();
+            VoxelStructuralSolver.SolveConnectivity(World, World.DirtyChunks, _simTime, _detachScratch);
+            if (_detachScratch.Count > 0)
+                SpawnIslandsFromClusters(_detachScratch);
+
+            RebuildDirtyChunks(24);
+            OccupancyDirty = true;
+        }
+    }
+
+    private bool TryFindStaticVoxelCoord(Vector3 worldPos, Vector3 surfaceNormal, out VoxelCoord foundCoord, out VoxelCell foundCell)
+    {
+        Vector3 n = surfaceNormal.LengthSquared() > 1e-4f ? surfaceNormal.Normalized() : Vector3.Up;
+        // Step 0.045m inward behind the struck face to land squarely inside the solid voxel
+        Vector3 probe = worldPos - n * 0.045f;
+        VoxelCoord baseCoord = VoxelConstants.WorldToVoxel(ToNum(probe));
+        VoxelCell cell = World.GetVoxel(baseCoord);
+        if (cell.IsSolid)
+        {
+            foundCoord = baseCoord;
+            foundCell = cell;
+            return true;
+        }
+
+        // Fallback: search immediate 3x3x3 neighborhood around hit point
+        float bestDistSq = float.MaxValue;
+        foundCoord = default;
+        foundCell = VoxelCell.Air;
+        bool ok = false;
+        NumVec3 numHit = ToNum(worldPos);
+
+        for (int dz = -1; dz <= 1; dz++)
+        {
+            for (int dy = -1; dy <= 1; dy++)
+            {
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    VoxelCoord c = new(baseCoord.X + dx, baseCoord.Y + dy, baseCoord.Z + dz);
+                    VoxelCell nc = World.GetVoxel(c);
+                    if (!nc.IsSolid) continue;
+                    float dSq = NumVec3.DistanceSquared(VoxelConstants.VoxelCenterToWorld(c), numHit);
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        foundCoord = c;
+                        foundCell = nc;
+                        ok = true;
+                    }
+                }
+            }
+        }
+
+        return ok;
+    }
+
+    public bool TrySampleStaticVoxelAt(
+        Vector3 worldPos,
+        Vector3 surfaceNormal,
+        out string materialId,
+        out Vector3 voxelWorldCenter,
+        out float ripThreshold)
+    {
+        materialId = "concrete";
+        voxelWorldCenter = worldPos;
+        ripThreshold = 85f;
+
+        if (!TryFindStaticVoxelCoord(worldPos, surfaceNormal, out VoxelCoord coord, out VoxelCell cell))
+            return false;
+
+        ref readonly VoxelMaterialProps props = ref VoxelMaterialTable.Get(cell.Material);
+        materialId = props.AudioBankId;
+        voxelWorldCenter = ToGd(VoxelConstants.VoxelCenterToWorld(coord));
+        ripThreshold = cell.Material switch
+        {
+            VoxelMaterial.Glass => 10f,
+            VoxelMaterial.CharredWood or VoxelMaterial.RoofShingle => 34f,
+            VoxelMaterial.WoodPlank or VoxelMaterial.WoodBeam => 44f,
+            VoxelMaterial.Mortar or VoxelMaterial.ConcreteInterior or VoxelMaterial.SheetMetal => 62f,
+            VoxelMaterial.Brick => 68f,
+            VoxelMaterial.Concrete or VoxelMaterial.Asphalt or VoxelMaterial.Stone => 92f,
+            VoxelMaterial.RebarSteel => 112f,
+            VoxelMaterial.StructuralSteel => 138f,
+            _ => 75f
+        };
+        return true;
+    }
+
+    public RigidBody3D? RipVoxelClusterAt(
+        Vector3 anchorWorld,
+        Vector3 surfaceNormal,
+        Vector3 pullImpulse,
+        float radiusMeters = 1.05f)
+    {
+        if (IsRewindingNow())
+            return null;
+
+        if (!TryFindStaticVoxelCoord(anchorWorld, surfaceNormal, out VoxelCoord seedCoord, out VoxelCell seedCell))
+            return null;
+
+        Vector3 outNormal = surfaceNormal.LengthSquared() > 1e-4f ? surfaceNormal.Normalized() : Vector3.Up;
+        _clusterScratch.Clear();
+        _brokenGlassScratch.Clear();
+
+        int ripped = VoxelDestructionSolver.RipVoxelCluster(
+            World,
+            seedCoord,
+            ToNum(pullImpulse),
+            radiusMeters,
+            _simTime,
+            _clusterScratch,
+            outBrokenGlassCoords: _brokenGlassScratch);
+
+        if (ripped <= 0)
+            return null;
+
+        // Pop solid ripped masonry/wood/concrete chunks cleanly past a 2-voxel (0.25m) wall thickness along
+        // surfaceNormal with clean perpendicular exit velocity so jagged brick courses never wedge on top lintels!
+        if (seedCell.Material != VoxelMaterial.Glass)
+        {
+            for (int i = 0; i < _clusterScratch.Count; i++)
+            {
+                DetachedVoxelCluster c = _clusterScratch[i];
+                Vector3 popVel = outNormal * MathF.Max(7.2f, ToGd(c.InitialLinearVelocity).Length() * 0.85f)
+                    + Vector3.Up * 0.45f;
+                _clusterScratch[i] = new DetachedVoxelCluster
+                {
+                    MinCoord = c.MinCoord,
+                    MaxCoord = c.MaxCoord,
+                    WorldOrigin = c.WorldOrigin + ToNum(outNormal * 0.28f),
+                    LocalComOffset = c.LocalComOffset,
+                    TotalMassKg = c.TotalMassKg,
+                    InitialLinearVelocity = ToNum(popVel),
+                    InitialAngularVelocity = c.InitialAngularVelocity * 0.35f,
+                    DominantMaterial = c.DominantMaterial,
+                    IsWholeBrickUnit = c.IsWholeBrickUnit,
+                    FromInternalFracture = c.FromInternalFracture,
+                    Voxels = c.Voxels
+                };
+            }
+        }
+
+        VoxelIslandBody? primaryBody = SpawnIslandsFromClusters(_clusterScratch);
+
+        if (_brokenGlassScratch.Count > 0)
+        {
+            // Blast connected glass outward along surfaceNormal (cleanly perpendicular to the window bay!)
+            QueueConnectedGlassCascade(_brokenGlassScratch, anchorWorld, outNormal, impulseSpeed: 6.4f);
+        }
+
+        // Solve structural connectivity immediately so ripping a load-bearing pier collapses upper stories!
+        _detachScratch.Clear();
+        VoxelStructuralSolver.SolveConnectivity(
+            World,
+            World.DirtyChunks,
+            _simTime,
+            _detachScratch,
+            recentVoidCenter: ToNum(anchorWorld));
+        if (_detachScratch.Count > 0)
+            SpawnIslandsFromClusters(_detachScratch);
+
+        RunWeightAndPressureSolve();
+        RebuildDirtyChunks(32);
+        OccupancyDirty = true;
+
+        NumVec3 tint = VoxelMaterialTable.GetDustTint(seedCell.Material);
+        SandboxServices.Instance?.ElementalFire?.SpawnDustPlume(
+            anchorWorld,
+            Mathf.Clamp(radiusMeters * 1.15f, 0.85f, 2.4f),
+            0.75f,
+            new Color(tint.X, tint.Y, tint.Z, 1.0f));
+
+        // If the player ripped Glass, let the shattered pane fly free instead of holding tiny glass dust
+        return seedCell.Material == VoxelMaterial.Glass ? null : primaryBody;
+    }
+
+    public int ApplyGodHandShockwavePunch(
+        Vector3 worldPos,
+        Vector3 surfaceNormal,
+        Vector3 punchDir,
+        float radiusMeters = 2.6f,
+        float punchForce = 185f)
+    {
+        if (IsRewindingNow())
+            return 0;
+
+        Vector3 dir = punchDir.LengthSquared() > 1e-4f ? punchDir.Normalized() : -surfaceNormal.Normalized();
+        float radius = Mathf.Clamp(radiusMeters, 1.0f, 4.2f);
+        float peakPressure = Mathf.Clamp(punchForce * 2.35f, 260f, 540f);
+        float impulseStrength = Mathf.Clamp(9.0f + punchForce * 0.040f, 10.5f, 18.0f);
+
+        _clusterScratch.Clear();
+        _brokenGlassScratch.Clear();
+
+        // Pure telekinetic crater + brick pop + connected glass shatter (zero fire/soot!)
+        int broken = VoxelDestructionSolver.ApplyBlast(
+            World,
+            ToNum(worldPos),
+            radius,
+            peakPressure,
+            impulseStrength,
+            _simTime,
+            _clusterScratch,
+            outBrokenGlassCoords: _brokenGlassScratch);
+
+        // Drive punched wall debris cleanly past the 0.25m wall thickness in the punch direction so craters blow wide open!
+        for (int i = 0; i < _clusterScratch.Count; i++)
+        {
+            DetachedVoxelCluster c = _clusterScratch[i];
+            Vector3 radialOut = ToGd(c.WorldOrigin) - worldPos;
+            radialOut = radialOut.LengthSquared() > 1e-4f ? radialOut.Normalized() : dir;
+            Vector3 biasedVel = dir * Mathf.Clamp(impulseStrength * 1.05f, 9.5f, 17.0f)
+                + radialOut * 2.6f
+                + Vector3.Up * 0.35f;
+            _clusterScratch[i] = new DetachedVoxelCluster
+            {
+                MinCoord = c.MinCoord,
+                MaxCoord = c.MaxCoord,
+                WorldOrigin = c.WorldOrigin + ToNum(dir * 0.26f),
+                LocalComOffset = c.LocalComOffset,
+                TotalMassKg = c.TotalMassKg,
+                InitialLinearVelocity = ToNum(biasedVel),
+                InitialAngularVelocity = c.InitialAngularVelocity,
+                DominantMaterial = c.DominantMaterial,
+                IsWholeBrickUnit = c.IsWholeBrickUnit,
+                FromInternalFracture = c.FromInternalFracture,
+                Voxels = c.Voxels
+            };
+        }
+
+        if (_clusterScratch.Count > 0)
+            SpawnIslandsFromClusters(_clusterScratch);
+
+        if (_brokenGlassScratch.Count > 0)
+        {
+            QueueConnectedGlassCascade(_brokenGlassScratch, worldPos, dir, Mathf.Clamp(impulseStrength * 0.68f, 5.2f, 9.5f));
+        }
+
+        if (broken > 0 || World.DirtyChunks.Count > 0)
+        {
+            _detachScratch.Clear();
+            VoxelStructuralSolver.SolveConnectivity(World, World.DirtyChunks, _simTime, _detachScratch, recentVoidCenter: ToNum(worldPos));
+            if (_detachScratch.Count > 0)
+                SpawnIslandsFromClusters(_detachScratch);
+
+            RunWeightAndPressureSolve();
+            RebuildDirtyChunks(36);
+            OccupancyDirty = true;
+        }
+
+        // Also blast nearby loose dynamic islands & interactive props (barrels, anvils, rubble) with kinetic shockwave!
+        int knocked = ApplyDamageToDebrisAt(worldPos, radius * 1.45f, damage: punchForce * 0.55f, impulseForce: punchForce * 0.45f, allowInstantPulverize: false);
+        SandboxServices.Instance?.Props?.ApplyBlastToProps(new BlastEvent(ToNum(worldPos), radius * 1.4f, punchForce * 0.9f, punchForce * 0.65f, FireSplashRadius: 0f));
+
+        NumVec3 dustTint = _clusterScratch.Count > 0
+            ? VoxelMaterialTable.GetDustTint(_clusterScratch[0].DominantMaterial)
+            : new NumVec3(0.72f, 0.80f, 0.86f);
+        SandboxServices.Instance?.ElementalFire?.SpawnDustPlume(
+            worldPos,
+            Mathf.Clamp(radius * 0.85f, 1.1f, 3.4f),
+            Mathf.Clamp(0.45f + broken / 160f, 0.45f, 1.25f),
+            new Color(dustTint.X, dustTint.Y, dustTint.Z, 1.0f));
+
+        return broken + knocked;
+    }
+
+    public bool ApplyThrownBodyImpact(Vector3 worldPos, Vector3 impactNormal, float massKg, float impactSpeedMps)
+    {
+        if (IsRewindingNow() || impactSpeedMps < 5.5f || massKg < 12f)
+            return false;
+
+        // Kinetic slam energy -> localized punch radius & pressure (smashes glass & brick cleanly when hurling slabs!)
+        float kineticJ = 0.5f * MathF.Min(massKg, 4500f) * impactSpeedMps * impactSpeedMps;
+        float radius = Mathf.Clamp(0.45f + MathF.Pow(kineticJ / 2200f, 0.25f) * 0.55f, 0.55f, 2.35f);
+        float pressureKpa = Mathf.Clamp(65f + MathF.Sqrt(kineticJ) * 1.65f, 95f, 410f);
+        float impulse = Mathf.Clamp(impactSpeedMps * 0.48f, 3.5f, 11.5f);
+
+        _clusterScratch.Clear();
+        _brokenGlassScratch.Clear();
+        int broken = VoxelDestructionSolver.ApplyBlast(
+            World,
+            ToNum(worldPos),
+            radius,
+            pressureKpa,
+            impulse,
+            _simTime,
+            _clusterScratch,
+            outBrokenGlassCoords: _brokenGlassScratch);
+
+        if (_clusterScratch.Count > 0)
+            SpawnIslandsFromClusters(_clusterScratch);
+
+        if (_brokenGlassScratch.Count > 0)
+        {
+            Vector3 push = impactNormal.LengthSquared() > 1e-4f ? -impactNormal.Normalized() : Vector3.Down;
+            QueueConnectedGlassCascade(_brokenGlassScratch, worldPos, push, Mathf.Clamp(impactSpeedMps * 0.45f, 3.5f, 8.2f));
+        }
+
+        if (broken > 0 || World.DirtyChunks.Count > 0)
+        {
+            _detachScratch.Clear();
+            VoxelStructuralSolver.SolveConnectivity(World, World.DirtyChunks, _simTime, _detachScratch, recentVoidCenter: ToNum(worldPos));
+            if (_detachScratch.Count > 0)
+                SpawnIslandsFromClusters(_detachScratch);
+
+            _pressureSolveRequested = true;
+            RebuildDirtyChunks(12);
+            OccupancyDirty = true;
+            return true;
+        }
+
+        return false;
+    }
+
+    // =========================================================================
     // Dynamic Island Spawning, Secondary Fracture & Budget Enforcement
     // =========================================================================
 
-    private void SpawnIslandsFromClusters(
+    private VoxelIslandBody? SpawnIslandsFromClusters(
         List<DetachedVoxelCluster> clusters,
         Basis? inheritedBasis = null,
         int splitGeneration = 0)
     {
         if (clusters.Count == 0)
-            return;
+            return null;
 
         EnsureContainersInitialized();
         ITimeRewindEngine? rewind = SandboxServices.Instance?.TimeRewind;
+        VoxelIslandBody? firstSpawned = null;
 
         for (int i = 0; i < clusters.Count; i++)
         {
@@ -512,11 +975,13 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             int bodyId = _nextIslandBodyId++;
             island.Initialize(bodyId, c, _simTime, OnIslandHardImpact, inheritedBasis, splitGeneration);
             _islands.Add(island);
+            firstSpawned ??= island;
 
             rewind?.RegisterTrackedBody(bodyId, island, "voxel_island");
         }
 
         EnforceIslandSafetyCap();
+        return firstSpawned;
     }
 
     private static void ApplySafeCentralImpulse(VoxelIslandBody island, Vector3 impulse)
@@ -546,10 +1011,19 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         float impactSpeedMps,
         Vector3 impactNormal)
     {
-        if (IsRewindingNow() ||
-            !GodotObject.IsInstanceValid(island) ||
-            !island.CanSecondarySplit ||
-            _hardSplitsThisTick >= 14)
+        if (IsRewindingNow() || !GodotObject.IsInstanceValid(island))
+            return;
+
+        // Heavy fast-flung/falling voxel slab slamming into a static wall or window smashes it & ripples connected glass!
+        if (impactSpeedMps >= 8.0f &&
+            island.Mass >= 22.0f &&
+            contactWorld.Y >= 0.30f &&
+            TryFindStaticVoxelCoord(contactWorld, impactNormal, out _, out _))
+        {
+            ApplyThrownBodyImpact(contactWorld, impactNormal, island.Mass, impactSpeedMps);
+        }
+
+        if (!island.CanSecondarySplit || _hardSplitsThisTick >= 14)
         {
             return;
         }
@@ -1166,6 +1640,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     {
         World.ClearAll();
         Fire.Clear();
+        _pendingGlassRipples.Clear();
         _pendingExternalLoads.Clear();
         _latestExternalLoads.Clear();
         _combinedLoadsScratch.Clear();
@@ -1197,6 +1672,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         InternalBrickFracturesCount = 0;
         AnvilPenetrationsCount = 0;
         ActivePulverizedCount = 0;
+        GlassCascadeShattersCount = 0;
         _pressureSolveRequested = false;
         _pressureTimer = 0f;
         _fireStepAccum = 0f;
@@ -1338,6 +1814,33 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         if (Fire.ActiveVoxelCount > 0)
         {
             Fire.ExtinguishArea(World, ToNum(worldPos), radiusMeters: 1.65f, coolingStrength: strength * 0.85f, _simTime);
+        }
+
+        // High-pressure water stream (Fire Hose / Flood deluge) shatters struck glass & ripples across connected panes!
+        float speed = velocity.Length();
+        if (speed >= 5.5f || strength >= 2.2f)
+        {
+            VoxelCoord centerVc = VoxelConstants.WorldToVoxel(ToNum(worldPos));
+            _brokenGlassScratch.Clear();
+            const int rVox = 4; // 0.50m scan around fluid impact point
+            for (int dz = -rVox; dz <= rVox; dz++)
+            {
+                for (int dy = -rVox; dy <= rVox; dy++)
+                {
+                    for (int dx = -rVox; dx <= rVox; dx++)
+                    {
+                        VoxelCoord vc = new(centerVc.X + dx, centerVc.Y + dy, centerVc.Z + dz);
+                        if (World.GetVoxel(vc).Material == VoxelMaterial.Glass)
+                            _brokenGlassScratch.Add(vc);
+                    }
+                }
+            }
+
+            if (_brokenGlassScratch.Count > 0)
+            {
+                Vector3 pushDir = speed > 0.1f ? velocity / speed : Vector3.Down;
+                QueueConnectedGlassCascade(_brokenGlassScratch, worldPos, pushDir, Mathf.Clamp(speed * 0.45f, 3.2f, 7.5f));
+            }
         }
 
         float radSq = 2.4f * 2.4f;
