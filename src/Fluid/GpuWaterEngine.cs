@@ -1533,7 +1533,8 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
         var structural = SandboxServices.Instance?.Structural;
         if (fire == null && structural == null) return;
 
-        bool hasActiveFires = fire != null && fire.BurningNodeCount > 0;
+        bool hasVoxelFire = structural is IVoxelSandboxEngine vx && vx.BurningVoxelCount > 0;
+        bool hasActiveFires = (fire != null && fire.BurningNodeCount > 0) || hasVoxelFire;
         int steamSpawnedThisTick = 0;
 
         for (int i = 0; i < sampleCount; i++)
@@ -1542,15 +1543,21 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
             var gPos = new Vector3(s.WorldPos.X, s.WorldPos.Y, s.WorldPos.Z);
             var gVel = new Vector3(s.AvgVelocity.X, s.AvgVelocity.Y, s.AvgVelocity.Z);
 
-            // 1. Fire cooling, wetness application, and 3D volumetric steam plume injection
+            // 1. Fire cooling, voxel fire suppression, wetness application, and 3D volumetric steam plume injection
             if (fire != null)
             {
                 float coolingStrength = MathF.Min(1.25f, s.ParticleCount / 8.0f) * _waterToolConfig.ExtinguishRate * dt * 2.4f;
                 fire.ApplyWaterCooling(gPos, 2.5f, coolingStrength);
 
-                if (hasActiveFires && _steamBurstCooldown <= 0f && steamSpawnedThisTick < 8 && s.ParticleCount >= 3)
+                bool extinguishedVoxels = false;
+                if (hasVoxelFire && structural is Voxel.VoxelSandboxEngine voxelEng)
                 {
-                    float steamIntensity = MathF.Min(1.8f, (s.ParticleCount / 9.0f) * _waterToolConfig.SteamRate);
+                    extinguishedVoxels = voxelEng.ExtinguishVoxelsAt(gPos, 2.4f, coolingStrength * 1.65f) > 0;
+                }
+
+                if ((hasActiveFires || extinguishedVoxels) && _steamBurstCooldown <= 0f && steamSpawnedThisTick < 8 && s.ParticleCount >= 3)
+                {
+                    float steamIntensity = MathF.Min(1.8f, (s.ParticleCount / 9.0f) * _waterToolConfig.SteamRate * (extinguishedVoxels ? 1.25f : 1.0f));
                     fire.SpawnSteamBurst(gPos, steamIntensity);
                     steamSpawnedThisTick++;
                 }

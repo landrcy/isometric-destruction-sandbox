@@ -561,13 +561,13 @@ public sealed class PyroVolumeCore
                     float hDist = MathF.Sqrt(dx * dx + dz * dz);
                     if (hDist >= localSmokeR && hDist >= clearSmokeR) continue;
 
-                    // 1. Rising wispy charcoal smoke plume crowning the flames & bending downwind (never opaque fog!)
+                    // 1. Towering billowing DARK CHARCOAL-BLACK SMOKE plume crowning the flames & bending downwind!
                     if (smokeEnv > 0.02f && hDist < localSmokeR && _temp[idx] < 0.75f)
                     {
                         float sr = 1.0f - hDist * invSmokeR;
                         float puff = 0.74f + 0.32f * MathF.Cos(x * 1.9f + y * 1.5f - z * 2.1f - jitterPhase * 5.2f);
-                        float targetSmoke = MathF.Min(0.95f, smokeRate * 0.62f * smokeEnv * MathF.Sqrt(sr) * puff);
-                        _smoke[idx] = MathF.Min(1.05f, MathF.Max(_smoke[idx], targetSmoke * 0.85f) + targetSmoke * dtScale * 1.25f);
+                        float targetSmoke = MathF.Min(1.80f, smokeRate * smokeEnv * MathF.Sqrt(sr) * puff);
+                        _smoke[idx] = MathF.Min(1.80f, MathF.Max(_smoke[idx], targetSmoke * 0.88f) + targetSmoke * dtScale * 1.8f);
                         _vy[idx] = MathF.Min(22.0f, MathF.Max(_vy[idx], (upwardVel * 0.68f) * (0.45f + 0.55f * sr)));
                         if (windLen > 0.1f)
                         {
@@ -621,8 +621,8 @@ public sealed class PyroVolumeCore
         float fuel,
         float radialVelocity)
     {
-        float r = Math.Clamp(radius, 1.6f, 4.4f);
-        float outerR = r * 1.20f;
+        float r = Math.Clamp(radius, 1.6f, 4.8f);
+        float outerR = r * 1.28f;
         Vector3 headCenter = new(worldPos.X, MathF.Max(1.4f, worldPos.Y + r * 0.42f), worldPos.Z);
         ComputeVoxelBounds(headCenter, outerR + 1.2f, out int minX, out int maxX, out int minY, out int maxY, out int minZ, out int maxZ);
         minY = 0; // Include ground-hugging stem root down to the slab
@@ -631,10 +631,10 @@ public sealed class PyroVolumeCore
         float invOuter = 1.0f / outerR;
         float invCore = 1.0f / (r * 0.82f);
         float clampedTemp = Math.Clamp(temperature, 1.6f, 4.8f);
-        float clampedFuel = Math.Clamp(fuel, 0.45f, 2.2f);
-        float clampedVel = Math.Clamp(radialVelocity, 8.0f, 28.0f);
-        float stemRadius = r * 0.52f;
-        float stemTopY = headCenter.Y + r * 0.22f;
+        float clampedFuel = Math.Clamp(fuel, 0.5f, 2.6f);
+        float clampedVel = Math.Clamp(radialVelocity, 8.0f, 30.0f);
+        float stemRadius = r * 0.56f;
+        float stemTopY = headCenter.Y + r * 0.25f;
         bool touched = false;
 
         for (int z = minZ; z <= maxZ; z++)
@@ -676,15 +676,15 @@ public sealed class PyroVolumeCore
                     {
                         float cw = combinedCore * combinedCore;
                         float localT = clampedTemp * (0.55f + 0.65f * cw);
-                        float localF = clampedFuel * cw * 0.75f;
-                        _temp[idx] = MathF.Min(4.80f, MathF.Max(_temp[idx], localT) + localT * 0.14f);
-                        _fuel[idx] = MathF.Min(2.20f, MathF.Max(_fuel[idx], localF) + localF * 0.10f);
+                        float localF = clampedFuel * cw * 0.90f;
+                        _temp[idx] = MathF.Min(4.80f, MathF.Max(_temp[idx], localT) + localT * 0.18f);
+                        _fuel[idx] = MathF.Min(2.60f, MathF.Max(_fuel[idx], localF) + localF * 0.14f);
                     }
 
-                    // Light translucent rising soot shell that clears quickly to showcase falling micro-voxel rubble
-                    float shellW = MathF.Max(outerW * (0.30f + 0.60f * (1.0f - coreW * 0.72f)), stemW * 0.38f);
-                    float localSmoke = 0.44f * shellW;
-                    _smoke[idx] = MathF.Min(0.78f, MathF.Max(_smoke[idx], localSmoke) + localSmoke * 0.10f);
+                    // Crisp dark soot wrapping the outer fireball shell without hiding collapsing voxel rubble
+                    float shellW = MathF.Max(outerW * (0.32f + 0.64f * (1.0f - coreW * 0.72f)), stemW * 0.42f);
+                    float localSmoke = 0.72f * shellW;
+                    _smoke[idx] = MathF.Min(1.18f, MathF.Max(_smoke[idx], localSmoke) + localSmoke * 0.13f);
 
                     // Upward buoyant mushroom cap + vortex swirl
                     float invDist = dist > 0.05f ? 1.0f / dist : 0f;
@@ -1745,22 +1745,22 @@ public sealed class PyroVolumeCore
                         float burned = fuel * burnFraction;
                         fuel -= burned;
                         temp = MathF.Min(4.80f, temp + burned * 2.25f);
-                        smoke = MathF.Min(1.05f, smoke + burned * 0.42f * smokeGenScale);
+                        smoke = MathF.Min(1.42f, smoke + burned * 0.72f * smokeGenScale);
                     }
 
-                    // Realistic radiative cooling: hot explosion cores blaze golden-orange and transition into
-                    // airy, translucent rising smoke plumes that never drown out collapsing voxel masonry!
+                    // Realistic radiative cooling: hot explosion cores blaze golden-orange inside
+                    // rich billowing charcoal smoke crowns that rise, thin, and fade naturally!
                     if (temp > 0.002f)
                     {
                         float cooled = (temp * 1.65f + temp * temp * 0.45f) * dt;
                         float nextTemp = MathF.Max(0f, temp - cooled);
                         if (temp > 0.55f)
-                            smoke = MathF.Min(1.05f, smoke + cooled * 0.12f * smokeGenScale);
+                            smoke = MathF.Min(1.42f, smoke + cooled * 0.21f * smokeGenScale);
                         temp = nextTemp;
                     }
 
-                    float smokeAltFade = y > 16 ? MathF.Exp(-0.065f * (y - 16) * dt) : 1.0f;
-                    smoke = MathF.Min(1.10f, smoke * smokeDecay * smokeAltFade);
+                    float smokeAltFade = y > 16 ? MathF.Exp(-0.055f * (y - 16) * dt) : 1.0f;
+                    smoke = MathF.Min(1.48f, smoke * smokeDecay * smokeAltFade);
                     float steamAltFade = y > 14 ? MathF.Exp(-1.35f * dt) : 1.0f;
                     steam = MathF.Min(steamClamp, steam * steamDecay * steamAltFade);
                     if (steam < 0.06f) steam *= steamTailFade;

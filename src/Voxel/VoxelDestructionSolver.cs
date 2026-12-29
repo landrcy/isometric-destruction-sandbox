@@ -12,9 +12,9 @@ namespace DestructionSandbox.Voxel;
 /// </summary>
 public static class VoxelDestructionSolver
 {
-    public const int MaxClustersPerBlast = 48;
-    public const int MaxClustersPerAnvilStep = 28;
-    public const int MaxSubClustersPerImpact = 8;
+    public const int MaxClustersPerBlast = 18;
+    public const int MaxClustersPerAnvilStep = 10;
+    public const int MaxSubClustersPerImpact = 4;
 
     private static readonly VoxelCoord[] SixNeighbors =
     {
@@ -293,14 +293,14 @@ public static class VoxelDestructionSolver
 
             if (removedInternal.Count > 0)
             {
-                int internalBudget = Math.Max(6, MaxClustersPerBlast / 3);
+                int internalBudget = Math.Max(3, Math.Min(6, MaxClustersPerBlast / 3));
                 EmitFragmentedBlastClusters(
                     removedInternal,
                     worldOrigin,
                     radiusMeters,
-                    impulseStrength * 1.25f,
-                    minFragSize: 1,
-                    maxFragSize: 6,
+                    impulseStrength * 1.10f,
+                    minFragSize: 16,
+                    maxFragSize: 64,
                     clusterBudget: internalBudget,
                     fromInternalFracture: true,
                     outClusters);
@@ -351,7 +351,7 @@ public static class VoxelDestructionSolver
 
             if (poppedUnits.Count > 0)
             {
-                int remainingBudget = Math.Max(8, MaxClustersPerBlast - (outClusters.Count - initialClusterCount) - 8);
+                int remainingBudget = Math.Max(4, Math.Min(9, MaxClustersPerBlast - (outClusters.Count - initialClusterCount) - 3));
                 EmitUnitClustersWithStairStepCap(
                     poppedUnits,
                     worldOrigin,
@@ -411,14 +411,14 @@ public static class VoxelDestructionSolver
 
             if (removedGlass.Count > 0)
             {
-                int glassBudget = Math.Max(4, Math.Min(12, MaxClustersPerBlast - (outClusters.Count - initialClusterCount)));
+                int glassBudget = Math.Max(2, Math.Min(4, MaxClustersPerBlast - (outClusters.Count - initialClusterCount)));
                 EmitFragmentedBlastClusters(
                     removedGlass,
                     worldOrigin,
                     glassRadius,
-                    impulseStrength * 1.1f,
-                    minFragSize: 1,
-                    maxFragSize: 4,
+                    impulseStrength * 0.95f,
+                    minFragSize: 10,
+                    maxFragSize: 36,
                     clusterBudget: glassBudget,
                     fromInternalFracture: true,
                     outClusters);
@@ -477,14 +477,14 @@ public static class VoxelDestructionSolver
 
         if (monolithicRemoved.Count > 0)
         {
-            int monoBudget = Math.Max(4, MaxClustersPerBlast - (outClusters.Count - initialClusterCount));
+            int monoBudget = Math.Max(2, Math.Min(5, MaxClustersPerBlast - (outClusters.Count - initialClusterCount)));
             EmitFragmentedBlastClusters(
                 monolithicRemoved,
                 worldOrigin,
                 radiusMeters,
-                impulseStrength * 0.9f,
-                minFragSize: 2,
-                maxFragSize: 8,
+                impulseStrength * 0.85f,
+                minFragSize: 24,
+                maxFragSize: 96,
                 clusterBudget: monoBudget,
                 fromInternalFracture: false,
                 outClusters);
@@ -688,19 +688,19 @@ public static class VoxelDestructionSolver
                 fracturedCoreVoxels,
                 footCenterWorld,
                 speed,
-                clusterBudget: Math.Max(6, MaxClustersPerAnvilStep / 2),
+                clusterBudget: Math.Max(3, MaxClustersPerAnvilStep / 2),
                 outClusters);
         }
 
-        // Emit popped rim whole bricks / planks cleanly!
+        // Emit popped rim whole bricks / planks cleanly (grouped into cohesive slabs beyond the immediate rim)!
         if (rimUnitsToEmit.Count > 0)
         {
-            int rimBudget = Math.Max(4, MaxClustersPerAnvilStep - (outClusters.Count - startClusters));
+            int rimBudget = Math.Max(3, MaxClustersPerAnvilStep - (outClusters.Count - startClusters));
             EmitUnitClustersWithStairStepCap(
                 rimUnitsToEmit,
                 footCenterWorld + new Vector3(0f, 0.25f, 0f),
                 MathF.Max(scanHalfX, scanHalfZ) * 1.5f,
-                Math.Clamp(speed * 0.65f, 2.5f, 10f),
+                Math.Clamp(speed * 0.42f, 1.8f, 6.5f),
                 rimBudget,
                 outClusters);
         }
@@ -718,7 +718,7 @@ public static class VoxelDestructionSolver
     /// <summary>
     /// Evaluates impact stress when a falling dynamic <c>VoxelIslandBody</c> slams into the ground or
     /// another structure. If stress overcomes the dominant material's mortar-seam threshold, splits
-    /// the island cleanly into 2..8 solid connected sub-clusters (preserving 100% of voxels!).
+    /// the island cleanly into 2..4 solid connected sub-clusters (preserving 100% of voxels!).
     /// Appends emitted sub-clusters to <paramref name="outSubClusters"/> and returns <c>true</c> if fractured.
     /// </summary>
     public static bool TryFractureDynamicIsland(
@@ -831,13 +831,15 @@ public static class VoxelDestructionSolver
             rawGroups = GroupUnitsIntoConnectedSubClusters(unitGroups, MaxSubClustersPerImpact);
         }
 
-        // Internal mid-brick fracture (or monolithic Concrete/Glass/Stone/Steel impact split).
+        // Internal mid-brick fracture (or monolithic Concrete/Glass/Stone/Steel impact split):
+        // crack cleanly into 2..3 hefty chunks so collapsing slabs stay cohesive instead of bursting into confetti!
         if (rawGroups == null)
         {
+            int maxInternalParts = Math.Min(3, Math.Min(MaxSubClustersPerImpact, voxels.Length));
             int targetParts = Math.Clamp(
-                2 + (int)((impactStressKpa - domProps.MortarSeamThresholdKpa) / MathF.Max(22f, domProps.MortarSeamThresholdKpa * 0.55f)),
+                2 + (int)((impactStressKpa - domProps.MortarSeamThresholdKpa) / MathF.Max(45f, domProps.MortarSeamThresholdKpa * 0.95f)),
                 2,
-                Math.Min(MaxSubClustersPerImpact, voxels.Length));
+                maxInternalParts);
 
             rawGroups = PartitionVoxelsVoronoiConnected(voxels, localMap, targetParts);
         }
@@ -928,7 +930,7 @@ public static class VoxelDestructionSolver
             rebased[i] = (group[i].LocalCoord - subMin, group[i].Cell);
         }
 
-        // Tangential scatter + mild rebound along impact normal.
+        // Gentle cohesive tangential separation + low rebound so fractured halves settle together in a pile.
         Vector3 radial = subWorldOrigin - parentComWorld;
         Vector3 tangent = radial - impactNormal * Vector3.Dot(radial, impactNormal);
         if (tangent.LengthSquared() < 1e-5f)
@@ -941,14 +943,14 @@ public static class VoxelDestructionSolver
             tangent = Vector3.Normalize(tangent);
         }
 
-        float scatterSpeed = Math.Clamp(impactSpeedMps * 0.34f, 0.8f, 9.0f);
-        float bounceSpeed = Math.Clamp(impactSpeedMps * 0.18f, 0.3f, 3.5f);
+        float scatterSpeed = Math.Clamp(impactSpeedMps * 0.20f, 0.5f, 4.5f);
+        float bounceSpeed = Math.Clamp(impactSpeedMps * 0.10f, 0.2f, 1.8f);
         Vector3 linVel = tangent * scatterSpeed + impactNormal * bounceSpeed;
 
         Vector3 spinAxis = Vector3.Cross(impactNormal, tangent);
         if (spinAxis.LengthSquared() < 1e-5f) spinAxis = DeterministicUnitVector(subMax);
         else spinAxis = Vector3.Normalize(spinAxis);
-        float spinMag = Math.Clamp(impactSpeedMps * 0.45f / MathF.Pow(MathF.Max(totalMass, 0.5f), 0.25f), 1.0f, 9.0f);
+        float spinMag = Math.Clamp(impactSpeedMps * 0.30f / MathF.Pow(MathF.Max(totalMass, 0.5f), 0.28f), 0.6f, 5.5f);
 
         return new DetachedVoxelCluster
         {
@@ -1220,7 +1222,7 @@ public static class VoxelDestructionSolver
         if (count == 0) return;
 
         int safeBudget = Math.Max(1, budget);
-        if (count <= safeBudget)
+        if (count <= 4)
         {
             for (int i = 0; i < count; i++)
             {
@@ -1230,9 +1232,9 @@ public static class VoxelDestructionSolver
             return;
         }
 
-        // Emit the innermost bricks individually so crater-rim bricks pop cleanly as whole bricks,
-        // and stair-step merge the outer failing bricks in 2-3 brick clusters to stay strictly within budget!
-        int individualCount = Math.Max(1, safeBudget / 2);
+        // Pop only 3-4 innermost rim bricks individually so mortar-seam whole bricks are unmistakable,
+        // while keeping the remaining outer masonry/timber bonded together in cohesive 6-neighbor-connected chunks!
+        int individualCount = Math.Min(count, Math.Min(4, Math.Max(1, safeBudget / 3)));
         for (int i = 0; i < individualCount && i < count; i++)
         {
             var u = units[i];
@@ -1240,8 +1242,10 @@ public static class VoxelDestructionSolver
         }
 
         int remainingUnits = count - individualCount;
+        if (remainingUnits <= 0) return;
+
         int remainingSlots = Math.Max(1, safeBudget - individualCount);
-        int groupSize = Math.Max(2, (remainingUnits + remainingSlots - 1) / remainingSlots);
+        int groupSize = Math.Max(4, (remainingUnits + remainingSlots - 1) / remainingSlots);
 
         // Index remaining units by voxel coordinate for 6-neighbor stair-step adjacency grouping.
         var coordToUnit = new Dictionary<VoxelCoord, int>(remainingUnits * 6);
@@ -1255,8 +1259,8 @@ public static class VoxelDestructionSolver
         }
 
         var consumed = new bool[count];
-        var mergedVoxels = new List<(VoxelCoord Coord, VoxelCell Cell)>(32);
-        var queue = new Queue<int>(8);
+        var mergedVoxels = new List<(VoxelCoord Coord, VoxelCell Cell)>(64);
+        var queue = new Queue<int>(16);
 
         for (int start = individualCount; start < count; start++)
         {
@@ -1297,7 +1301,7 @@ public static class VoxelDestructionSolver
                 }
             }
 
-            EmitSingleBlastCluster(mergedVoxels, blastOrigin, radiusMeters, impulseStrength, allWhole, anyInternal, outClusters);
+            EmitSingleBlastCluster(mergedVoxels, blastOrigin, radiusMeters, impulseStrength * 0.86f, allWhole, anyInternal, outClusters);
         }
     }
 
@@ -1322,8 +1326,8 @@ public static class VoxelDestructionSolver
             pool[voxels[i].Coord] = voxels[i].Cell;
         }
 
-        var frag = new List<(VoxelCoord Coord, VoxelCell Cell)>(16);
-        var queue = new Queue<VoxelCoord>(16);
+        var frag = new List<(VoxelCoord Coord, VoxelCell Cell)>(64);
+        var queue = new Queue<VoxelCoord>(64);
         int emitted = 0;
 
         for (int i = 0; i < total; i++)
@@ -1380,8 +1384,8 @@ public static class VoxelDestructionSolver
             pool[voxels[i].Coord] = voxels[i].Cell;
         }
 
-        var frag = new List<(VoxelCoord Coord, VoxelCell Cell)>(16);
-        var queue = new Queue<VoxelCoord>(16);
+        var frag = new List<(VoxelCoord Coord, VoxelCell Cell)>(48);
+        var queue = new Queue<VoxelCoord>(48);
         int emitted = 0;
 
         for (int i = 0; i < total; i++)
@@ -1391,7 +1395,8 @@ public static class VoxelDestructionSolver
 
             int remainingVoxels = pool.Count + 1;
             int remainingSlots = Math.Max(1, budget - emitted);
-            int targetSize = Math.Max(2 + (int)(HashUInt(seed) % 5u), (remainingVoxels + remainingSlots - 1) / remainingSlots);
+            // Keep punched roof/floor slabs together in hefty 18..48-voxel chunks!
+            int targetSize = Math.Max(18 + (int)(HashUInt(seed) % 30u), (remainingVoxels + remainingSlots - 1) / remainingSlots);
 
             frag.Clear();
             queue.Clear();
@@ -1417,14 +1422,14 @@ public static class VoxelDestructionSolver
             if (horiz.LengthSquared() < 1e-4f) horiz = DeterministicUnitVector(seed) with { Y = 0f };
             if (horiz.LengthSquared() > 1e-5f) horiz = Vector3.Normalize(horiz);
 
-            float outwardSpeed = Math.Clamp(anvilSpeedMps * 0.48f, 1.8f, 9.5f);
-            float downwardSpeed = Math.Clamp(anvilSpeedMps * 0.55f, 1.5f, 12.0f);
+            float outwardSpeed = Math.Clamp(anvilSpeedMps * 0.24f, 1.0f, 4.2f);
+            float downwardSpeed = Math.Clamp(anvilSpeedMps * 0.48f, 1.8f, 8.5f);
             Vector3 linVel = horiz * outwardSpeed - Vector3.UnitY * downwardSpeed;
 
             Vector3 spinAxis = Vector3.Cross(Vector3.UnitY, horiz);
             if (spinAxis.LengthSquared() < 1e-5f) spinAxis = Vector3.UnitX;
             else spinAxis = Vector3.Normalize(spinAxis);
-            Vector3 angVel = spinAxis * Math.Clamp(outwardSpeed * 1.15f, 2.0f, 10.0f);
+            Vector3 angVel = spinAxis * Math.Clamp(outwardSpeed * 0.85f, 1.0f, 5.2f);
 
             outClusters.Add(BuildClusterFromVoxels(frag, linVel, angVel, isWholeBrickUnit: false, fromInternalFracture: true));
             emitted++;
@@ -1457,18 +1462,18 @@ public static class VoxelDestructionSolver
         float dist = offset.Length();
         Vector3 dir = dist > 1e-4f ? offset / dist : Vector3.UnitY;
 
-        // Add subtle upward arc so blasted masonry & shards fly crisply above the ground plane.
-        Vector3 launchDir = Vector3.Normalize(dir + new Vector3(0f, 0.34f, 0f));
-        float proximity = Math.Clamp(1.15f - dist / MathF.Max(0.25f, radiusMeters * 1.35f), 0.22f, 1.15f);
-        float massAtten = 1.0f / MathF.Pow(MathF.Max(mass, 0.5f), 0.30f);
-        float speed = Math.Clamp(impulseStrength * proximity * massAtten, 1.4f, 26.0f);
+        // Weighty, grounded outward heave so cohesive masonry & wall slabs pile around the breach instead of flying 25m!
+        Vector3 launchDir = Vector3.Normalize(dir + new Vector3(0f, 0.24f, 0f));
+        float proximity = Math.Clamp(1.08f - dist / MathF.Max(0.25f, radiusMeters * 1.30f), 0.22f, 1.08f);
+        float massAtten = 1.0f / MathF.Pow(MathF.Max(mass, 0.5f), 0.34f);
+        float speed = Math.Clamp(impulseStrength * proximity * massAtten, 1.2f, 13.5f);
 
         Vector3 linVel = launchDir * speed;
 
-        Vector3 tumbleAxis = Vector3.Cross(launchDir, Vector3.UnitY) + DeterministicUnitVector(voxels[0].Coord) * 0.45f;
+        Vector3 tumbleAxis = Vector3.Cross(launchDir, Vector3.UnitY) + DeterministicUnitVector(voxels[0].Coord) * 0.40f;
         if (tumbleAxis.LengthSquared() < 1e-5f) tumbleAxis = Vector3.UnitX;
         else tumbleAxis = Vector3.Normalize(tumbleAxis);
-        float tumbleSpeed = Math.Clamp(speed * 0.65f / MathF.Pow(MathF.Max(mass, 0.5f), 0.18f), 1.8f, 11.5f);
+        float tumbleSpeed = Math.Clamp(speed * 0.48f / MathF.Pow(MathF.Max(mass, 0.5f), 0.22f), 1.0f, 6.5f);
 
         outClusters.Add(BuildClusterFromVoxels(voxels, linVel, tumbleAxis * tumbleSpeed, isWholeBrick, fromInternalFracture));
     }

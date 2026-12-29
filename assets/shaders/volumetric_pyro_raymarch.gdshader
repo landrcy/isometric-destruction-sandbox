@@ -271,8 +271,8 @@ void fragment() {
             float local_fire_scatter = smoothstep(1.30, 2.80, hot_neighbor) * exp(-smoke_val * 2.65);
             vec3 internal_fire = vec3(2.8, 0.36, 0.012) * (local_fire_scatter * 0.72);
 
-            // Thinning outer wisps read as soft smoky grey haze while dense cores stay realistic slate charcoal
-            vec3 smoke_albedo = mix(vec3(0.22, 0.23, 0.25), vec3(0.105, 0.112, 0.125), smoothstep(0.05, 0.55, smoke_val));
+            // Thinning outer wisps read as soft smoky grey haze while dense cores stay deep charcoal
+            vec3 smoke_albedo = mix(vec3(0.115, 0.122, 0.138), vec3(0.048, 0.052, 0.060), smoothstep(0.05, 0.55, smoke_val));
             // Natural misty translucent white-grey vapor (never glowing super-white!)
             vec3 steam_albedo = vec3(0.82, 0.85, 0.89);
             vec3 voxel_tint = texture(u_dust_tint_tex, uvw).rgb;
@@ -283,7 +283,7 @@ void fragment() {
             vec3 dust_albedo = mix(u_dust_tint, voxel_albedo, tint_w) * 0.88;
 
             vec3 smoke_lit = smoke_albedo * (u_sun_color * (direct_trans * phase_smoke * 0.85 + multi_trans * 0.38) * powder
-                           + u_ambient_color * (0.42 * height_ao * (0.60 + 0.40 * billow)))
+                           + u_ambient_color * (0.36 * height_ao * (0.60 + 0.40 * billow)))
                            + internal_fire;
 
             vec3 steam_shadow_amb = mix(vec3(0.42, 0.48, 0.56), u_ambient_color * 0.82, height_ao);
@@ -306,8 +306,8 @@ void fragment() {
             fire_sigma = clamp(smoothstep(0.72, 1.90, local_temp) * 1.55, 0.08, 1.65);
         }
 
-        // Airy translucent smoke/dust extinction so plumes read volumetric while keeping micro-voxel rubble crystal clear
-        float matter_sigma = smoke_val * 0.76 + steam_val * 0.48 + dust_val * 0.58;
+        // Balanced smoke/dust extinction so plumes read rich and volumetric without blanketing the scene
+        float matter_sigma = smoke_val * 1.32 + steam_val * 0.54 + dust_val * 0.72;
         float sigma_t = matter_sigma + fire_sigma;
         float step_trans = exp(-sigma_t * step_size);
         float step_alpha = 1.0 - step_trans;

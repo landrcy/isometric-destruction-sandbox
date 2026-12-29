@@ -274,7 +274,7 @@ public partial class ToolController : Node3D
         if (services.ActiveMode != SandboxMode.Tool)
             return;
 
-        // Quick-select focused voxel weapons 1..3 (Barrel, Fire, Metal Anvil)
+        // Quick-select focused voxel weapons 1..4 (Barrel, Fire, Metal Anvil, Water)
         if (@event is InputEventKey key && key.Pressed && !key.Echo && !key.CtrlPressed && !key.AltPressed && !key.MetaPressed)
         {
             ToolKind? hotkeyTool = key.Keycode switch
@@ -282,6 +282,7 @@ public partial class ToolController : Node3D
                 Key.Key1 => ToolKind.ExplosiveBarrel,
                 Key.Key2 => ToolKind.SpawnFire,
                 Key.Key3 => ToolKind.MetalAnvil,
+                Key.Key4 => ToolKind.WaterTool,
                 _ => null
             };
             if (hotkeyTool.HasValue)

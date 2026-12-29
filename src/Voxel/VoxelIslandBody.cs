@@ -29,14 +29,14 @@ public partial class VoxelIslandBody : RigidBody3D
     public const float VoidUnparkY = -38.0f;
     public const float RewindGraceRetentionSec = 16.0f;
 
-    public const float HardImpactMinSpeedMps = 8.5f;
-    public const int HardImpactMinVoxels = 18;
-    public const float HardImpactMinAgeSec = 0.30f;
-    public const float HardImpactCooldownSec = 0.55f;
+    public const float HardImpactMinSpeedMps = 12.0f;
+    public const int HardImpactMinVoxels = 64;
+    public const float HardImpactMinAgeSec = 0.35f;
+    public const float HardImpactCooldownSec = 0.65f;
     private const float ImpactAudioCooldownSec = 0.18f;
     private const float ImpactAudioMinSpeedMps = 2.2f;
-    private const float MaxInitialLinearSpeedMps = 64.0f;
-    private const float MaxInitialAngularSpeedRad = 22.0f;
+    private const float MaxInitialLinearSpeedMps = 32.0f;
+    private const float MaxInitialAngularSpeedRad = 14.0f;
 
     private readonly struct PendingImpact
     {
@@ -90,7 +90,7 @@ public partial class VoxelIslandBody : RigidBody3D
         !HiddenForRewind &&
         !IsVoidParked &&
         Voxels.Length >= HardImpactMinVoxels &&
-        (SplitGeneration < 1 || (SplitGeneration < 2 && Voxels.Length >= 48));
+        SplitGeneration < 1;
 
     private Action<VoxelIslandBody, Vector3, float, Vector3>? _onHardImpact;
     private Vector3 _prevLinearVelocity;

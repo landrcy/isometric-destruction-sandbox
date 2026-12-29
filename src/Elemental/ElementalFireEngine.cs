@@ -259,17 +259,17 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         float simTime = GetSimTime();
         ApplyStepOutput(_immediateOutput, simTime);
 
-        // Immediately seed crisp licking wood-fire tongues (T=2.25) crowned by light rising wispy smoke
+        // Immediately seed crisp licking wood-fire tongues (T=2.30) crowned by tall billowing charcoal smoke
         float colRad = Math.Clamp(radius * 0.30f, 0.70f, 1.25f);
         float strength = Math.Clamp(heatAmount, 0.7f, 2.0f);
         _pyro.InjectBurningColumn(
             ToSys(worldPos),
             baseRadius: colRad,
-            columnHeight: Math.Clamp(2.2f + strength * 0.55f, 2.2f, 3.3f),
+            columnHeight: Math.Clamp(2.4f + strength * 0.65f, 2.4f, 3.6f),
             tempPeak: Math.Clamp(2.05f + strength * 0.25f, 1.95f, 2.55f),
-            fuelRate: 0.90f,
-            smokeRate: 0.68f,
-            upwardVel: 6.4f,
+            fuelRate: 1.05f,
+            smokeRate: 1.55f,
+            upwardVel: 7.2f,
             _core.CurrentWind,
             dt: 0.08f,
             jitterPhase: simTime
@@ -298,15 +298,15 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
 
         if (burning && _core.TryGetNodeState(nodeId, out var st))
         {
-            // Crisp saturated orange-amber licking flames + rising wispy smoke directly off the charred piece
+            // Crisp saturated orange-amber licking flames + tall billowing black smoke directly off the charred piece
             _pyro.InjectBurningColumn(
                 st.LastWorldCenter,
-                baseRadius: 0.75f,
-                columnHeight: 2.7f,
+                baseRadius: 0.78f,
+                columnHeight: 2.9f,
                 tempPeak: 2.35f,
-                fuelRate: 0.92f,
-                smokeRate: 0.72f,
-                upwardVel: 6.6f,
+                fuelRate: 1.05f,
+                smokeRate: 1.55f,
+                upwardVel: 7.4f,
                 _core.CurrentWind,
                 dt: 0.08f,
                 jitterPhase: simTime + nodeId * 0.37f
@@ -327,16 +327,16 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         float simTime = GetSimTime();
         _core.SpawnBurningFuelPuddle(ToSys(worldPos), radius, durationSec, simTime);
 
-        // Fierce orange flames crowned by natural rising smoke plume (never opaque black fog!)
-        float colRad = Math.Clamp(radius * 0.40f, 0.85f, 1.55f);
+        // Fierce petroleum orange flames crowned by heavy rolling black oil smoke
+        float colRad = Math.Clamp(radius * 0.44f, 0.95f, 1.75f);
         _pyro.InjectBurningColumn(
             ToSys(worldPos) + new SysVec3(0f, 0.20f, 0f),
             baseRadius: colRad,
-            columnHeight: 3.0f,
-            tempPeak: 2.50f,
-            fuelRate: 1.05f,
-            smokeRate: 0.78f,
-            upwardVel: 7.4f,
+            columnHeight: 3.4f,
+            tempPeak: 2.55f,
+            fuelRate: 1.25f,
+            smokeRate: 1.75f,
+            upwardVel: 8.6f,
             _core.CurrentWind,
             dt: 0.08f,
             jitterPhase: simTime
@@ -345,29 +345,64 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         _volumeDirty = false;
         _volumeMesh.Visible = true;
 
-        int embers = Math.Clamp((int)(radius * 5.0f), 8, 24);
+        int embers = Math.Clamp((int)(radius * 6.0f), 10, 32);
         for (int i = 0; i < embers; i++)
-            SpawnMicroEmber(worldPos + RandomOnDisc(radius * 0.85f) + new Vector3(0f, 0.25f, 0f), simTime, 1.4f);
+            SpawnMicroEmber(worldPos + RandomOnDisc(radius * 0.85f) + new Vector3(0f, 0.25f, 0f), simTime, 1.5f);
 
         UpdateFuelPuddleVisuals();
         _clustersDirty = true;
     }
 
     /// <summary>
-    /// Lightweight per-voxel flame &amp; rising wispy smoke injector for <see cref="Voxel.VoxelSandboxEngine"/>.
-    /// Avoids full explosion mushroom clouds, synchronous obstacle re-scans, and immediate 3D texture uploads.
+    /// Full-fidelity Wave-9 volumetric burning column &amp; micro-ember injector for <see cref="Voxel.VoxelSandboxEngine"/>.
+    /// Emits tall licking golden-orange flames crowned by rising wind-bent charcoal smoke without triggering
+    /// expensive synchronous occupancy grid re-scans.
     /// </summary>
     public void InjectVoxelFlamePuff(Vector3 worldPos, float dt, float phase, bool emitSmoke = true)
     {
-        _pyro.InjectFireSource(
-            ToSys(worldPos) + new SysVec3(0f, 0.22f, 0f),
-            radius: 0.88f,
-            tempRate: 2.35f,
-            fuelRate: 0.45f,
-            smokeRate: emitSmoke ? 0.28f : 0.08f,
-            upwardVel: 3.6f,
-            dt: Math.Clamp(dt, 0.02f, 0.14f),
-            jitterPhase: phase);
+        float clampedDt = Math.Clamp(dt, 0.03f, 0.14f);
+        float smokeMult = Math.Clamp(_atmosphere.SmokeDensity, 0.25f, 2.0f);
+        SysVec3 pos = ToSys(worldPos) + new SysVec3(0f, 0.12f, 0f);
+        SysVec3 wind = _core.CurrentWind;
+
+        if (emitSmoke)
+        {
+            _pyro.InjectBurningColumn(
+                pos,
+                baseRadius: 0.84f,
+                columnHeight: 3.2f,
+                tempPeak: 2.48f,
+                fuelRate: 1.00f,
+                smokeRate: Math.Clamp(1.38f * smokeMult, 0.95f, 1.65f),
+                upwardVel: 7.4f,
+                wind,
+                dt: clampedDt,
+                jitterPhase: phase,
+                injectFlames: false,
+                injectSmoke: true);
+        }
+
+        _pyro.InjectBurningColumn(
+            pos,
+            baseRadius: 0.82f,
+            columnHeight: 3.1f,
+            tempPeak: 2.52f,
+            fuelRate: 1.08f,
+            smokeRate: 0f,
+            upwardVel: 7.8f,
+            wind,
+            dt: clampedDt,
+            jitterPhase: phase + 0.37f,
+            injectFlames: true,
+            injectSmoke: false);
+
+        float simTime = GetSimTime();
+        SpawnMicroEmber(worldPos + RandomInSphere(0.45f) + new Vector3(0f, 0.35f, 0f), simTime, 1.35f);
+        if (emitSmoke)
+        {
+            SpawnMicroEmber(worldPos + RandomInSphere(0.55f) + new Vector3(0f, 0.55f, 0f), simTime, 1.50f);
+        }
+
         _volumeDirty = true;
         _volumeMesh.Visible = true;
     }
@@ -403,7 +438,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
     public void InjectExplosionVolume(Vector3 worldPos, float radius, float temperature, float fuel, float radialVelocity)
     {
         float simTime = GetSimTime();
-        float clampedRadius = Math.Clamp(radius, 1.6f, 4.4f);
+        float clampedRadius = Math.Clamp(radius, 1.6f, 4.8f);
 
         // Ensure obstacles are up to date right around blast shockwave
         SyncSolidObstaclesToPyro(SandboxServices.Instance?.Structural);
@@ -411,8 +446,8 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             ToSys(worldPos),
             clampedRadius,
             Math.Clamp(temperature, 1.6f, 4.8f),
-            Math.Clamp(fuel, 0.45f, 2.2f),
-            Math.Clamp(radialVelocity, 8.0f, 28.0f)
+            Math.Clamp(fuel, 0.5f, 2.6f),
+            Math.Clamp(radialVelocity, 8.0f, 30.0f)
         );
         UploadPyroVolumeTexture();
         _volumeDirty = false;
@@ -708,15 +743,15 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             var e = emitters[i];
             if (e.IsPuddle)
             {
-                float rad = Math.Clamp(e.Radius * 0.42f, 0.85f, 1.50f);
+                float rad = Math.Clamp(e.Radius * 0.44f, 0.95f, 1.65f);
                 _pyro.InjectBurningColumn(
                     e.WorldPos + new SysVec3(0f, 0.15f, 0f),
                     baseRadius: rad,
-                    columnHeight: Math.Clamp(2.8f + e.Intensity * 0.75f, 2.8f, 3.8f),
-                    tempPeak: 2.55f,
-                    fuelRate: 1.05f * e.Intensity,
-                    smokeRate: Math.Clamp(0.62f * smokeMult, 0.38f, 0.78f),
-                    upwardVel: 7.4f,
+                    columnHeight: Math.Clamp(3.2f + e.Intensity * 0.85f, 3.2f, 4.2f),
+                    tempPeak: 2.60f,
+                    fuelRate: 1.15f * e.Intensity,
+                    smokeRate: Math.Clamp(1.75f * smokeMult, 1.35f, 1.85f),
+                    upwardVel: 8.6f,
                     wind,
                     dt,
                     jitterPhase: simTime + i * 1.37f,
@@ -728,12 +763,12 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             {
                 _pyro.InjectBurningColumn(
                     e.WorldPos,
-                    baseRadius: 0.82f + 0.16f * Math.Clamp(e.Intensity, 0f, 1.2f),
-                    columnHeight: Math.Clamp(2.8f + e.Intensity * 0.80f, 2.8f, 3.8f),
-                    tempPeak: 2.50f,
-                    fuelRate: 0.95f * e.Intensity,
-                    smokeRate: Math.Clamp(0.58f * smokeMult, 0.36f, 0.74f),
-                    upwardVel: 6.4f + e.Intensity * 2.0f,
+                    baseRadius: 0.88f + 0.18f * Math.Clamp(e.Intensity, 0f, 1.2f),
+                    columnHeight: Math.Clamp(3.1f + e.Intensity * 0.90f, 3.0f, 4.2f),
+                    tempPeak: 2.55f,
+                    fuelRate: 1.0f * e.Intensity,
+                    smokeRate: Math.Clamp(1.60f * smokeMult, 1.35f, 1.85f),
+                    upwardVel: 6.8f + e.Intensity * 2.2f,
                     wind,
                     dt,
                     jitterPhase: simTime + i * 0.79f,

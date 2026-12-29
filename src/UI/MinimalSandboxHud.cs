@@ -77,6 +77,8 @@ public partial class MinimalSandboxHud : CanvasLayer
     private Button _detonateHeaderBtn = null!;
     private HBoxContainer _anvilTierGroup = null!;
     private Button[] _anvilTierButtons = Array.Empty<Button>();
+    private HBoxContainer _waterModeGroup = null!;
+    private Button[] _waterModeButtons = Array.Empty<Button>();
 
     // 2. Top-Right Wind Dial
     private PanelContainer _windCard = null!;
@@ -931,6 +933,12 @@ public partial class MinimalSandboxHud : CanvasLayer
                 "[3] Metal Anvil",
                 "Left-click to drop a heavy forged cast-iron anvil from overhead · R or Right-click cycles weight",
                 new Color(0.54f, 0.59f, 0.65f, 1.0f)
+            ),
+            (
+                ToolKind.WaterTool,
+                "[4] Water",
+                "Left-click to spray Fire Hose or unleash Flood Dump (extinguishes fire into steam) · Right-click toggles Hose / Flood",
+                new Color(0.24f, 0.78f, 0.96f, 1.0f)
             )
         ];
 
@@ -981,6 +989,31 @@ public partial class MinimalSandboxHud : CanvasLayer
                 }
 
                 row.AddChild(_anvilTierGroup);
+            }
+
+            if (t == ToolKind.WaterTool)
+            {
+                _waterModeGroup = new HBoxContainer { Visible = false };
+                _waterModeGroup.AddThemeConstantOverride("separation", 3);
+                _waterModeGroup.AddChild(UiThemeFactory.CreateHairlineVDivider(18f));
+
+                (WaterMode Mode, string Label, string Tip)[] waterPills =
+                [
+                    (WaterMode.FireHose, "Hose", "Hold Left-click to spray high-pressure Fire Hose stream"),
+                    (WaterMode.FloodDump, "Flood", "Left-click to drop a massive SSFR Flood Dump deluge")
+                ];
+
+                _waterModeButtons = new Button[waterPills.Length];
+                for (int i = 0; i < waterPills.Length; i++)
+                {
+                    WaterMode mode = waterPills[i].Mode;
+                    var wBtn = UiThemeFactory.CreatePillButton(waterPills[i].Label, true, waterPills[i].Tip, 10, 7, 4);
+                    wBtn.Pressed += () => SelectWaterMode(mode);
+                    _waterModeButtons[i] = wBtn;
+                    _waterModeGroup.AddChild(wBtn);
+                }
+
+                row.AddChild(_waterModeGroup);
             }
         }
 
@@ -1645,6 +1678,18 @@ public partial class MinimalSandboxHud : CanvasLayer
         UpdateAnvilTierVisuals();
     }
 
+    private void SelectWaterMode(WaterMode mode)
+    {
+        var svc = Services;
+        if (svc == null) return;
+        svc.Catalog.Tools.Water.Mode = mode;
+        svc.NotifyCatalogEdited();
+        if (svc.ActiveMode != SandboxMode.Tool || svc.ActiveTool != ToolKind.WaterTool)
+            svc.SetTool(ToolKind.WaterTool);
+        svc.Audio?.PlayUiClick(mode == WaterMode.FireHose ? 1.15f : 0.90f);
+        UpdateWaterModeVisuals();
+    }
+
     private void ApplyWindPreset(float speed, float gust, string toast)
     {
         var svc = Services;
@@ -1763,6 +1808,7 @@ public partial class MinimalSandboxHud : CanvasLayer
         UpdateMaterialSelectionVisuals();
         UpdatePropSelectionVisuals();
         UpdateAnvilTierVisuals();
+        UpdateWaterModeVisuals();
         SyncWindVisuals();
         UpdateArmedC4Badges(QueryArmedC4Count());
     }
@@ -1788,7 +1834,9 @@ public partial class MinimalSandboxHud : CanvasLayer
             kv.Value.SetPressedNoSignal(kv.Key == tool);
 
         _anvilTierGroup.Visible = tool == ToolKind.MetalAnvil;
+        _waterModeGroup.Visible = tool == ToolKind.WaterTool;
         UpdateAnvilTierVisuals();
+        UpdateWaterModeVisuals();
         QueueResponsiveLayout();
     }
 
@@ -1832,6 +1880,7 @@ public partial class MinimalSandboxHud : CanvasLayer
         SyncCinemaStripVisuals();
         SyncWindVisuals();
         UpdateAnvilTierVisuals();
+        UpdateWaterModeVisuals();
         QueueResponsiveLayout();
     }
 
@@ -1911,6 +1960,16 @@ public partial class MinimalSandboxHud : CanvasLayer
 
         for (int i = 0; i < _anvilTierButtons.Length; i++)
             _anvilTierButtons[i].SetPressedNoSignal(i == activeIdx);
+    }
+
+    private void UpdateWaterModeVisuals()
+    {
+        WaterMode active = Services?.Catalog.Tools.Water.Mode ?? WaterMode.FireHose;
+        if (_waterModeButtons.Length >= 2)
+        {
+            _waterModeButtons[0].SetPressedNoSignal(active == WaterMode.FireHose);
+            _waterModeButtons[1].SetPressedNoSignal(active == WaterMode.FloodDump);
+        }
     }
 
     private void UpdateArmedC4Badges(int armedCount)

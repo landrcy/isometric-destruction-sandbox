@@ -327,7 +327,9 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         NumVec3 origin = blast.WorldOrigin;
         float radius = MathF.Max(0.40f, blast.Radius);
         float peakPressureKpa = Mathf.Clamp(blast.StructuralDamage * 1.45f, 80.0f, 560.0f);
-        float impulseStrength = Mathf.Max(6.0f, blast.Impulse);
+        // Map BlastEvent.Impulse (force-impulse units 150..450) into realistic weighty chunk velocity (5..12.5 m/s)
+        // so cohesive wall slabs & masonry chunks heave outward and settle around the breach instead of flying 25m!
+        float impulseStrength = Mathf.Clamp(4.0f + blast.Impulse * 0.020f, 5.0f, 12.5f);
 
         _clusterScratch.Clear();
         int brokenVoxels = VoxelDestructionSolver.ApplyBlast(
@@ -462,6 +464,19 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             ToNum(worldPos),
             MathF.Max(0.25f, radiusMeters),
             MathF.Max(0.20f, heatIntensity),
+            _simTime);
+    }
+
+    public int ExtinguishVoxelsAt(Vector3 worldPos, float radiusMeters, float coolingStrength)
+    {
+        if (IsRewindingNow() || Fire.ActiveVoxelCount <= 0)
+            return 0;
+
+        return Fire.ExtinguishArea(
+            World,
+            ToNum(worldPos),
+            MathF.Max(0.25f, radiusMeters),
+            MathF.Max(0.10f, coolingStrength),
             _simTime);
     }
 
@@ -640,17 +655,17 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             Vector3 dir = dist > 0.05f ? (delta / dist) : Vector3.Up;
             Vector3 pushDir = (dir + Vector3.Up * 0.42f).Normalized();
 
-            float impulseMag = impulseStrength * falloff * falloff * MathF.Min(island.Mass, 240.0f) * 0.55f;
+            float impulseMag = impulseStrength * falloff * falloff * MathF.Min(island.Mass, 180.0f) * 0.28f;
             ApplySafeCentralImpulse(island, pushDir * impulseMag);
 
-            // Trigger secondary fracture only on older first-generation chunks right inside a heavy blast core
-            if (dist < radius * 1.25f &&
-                island.AgeSec >= 0.15f &&
+            // Trigger secondary fracture only on huge first-generation slabs (>= 64 vox) right inside a heavy blast core
+            if (dist < radius * 1.10f &&
+                island.AgeSec >= 0.18f &&
                 island.CanSecondarySplit &&
                 island.SplitGeneration < 1 &&
-                island.Voxels.Length >= 12 &&
-                peakPressureKpa * falloff >= 85.0f &&
-                _splitCandidateScratch.Count < 6)
+                island.Voxels.Length >= VoxelIslandBody.HardImpactMinVoxels &&
+                peakPressureKpa * falloff >= 115.0f &&
+                _splitCandidateScratch.Count < 3)
             {
                 _splitCandidateScratch.Add(island);
             }
@@ -664,7 +679,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
 
             Vector3 normal = target.GlobalPosition - blastOrigin;
             float dist = MathF.Max(0.15f, normal.Length());
-            float equivSpeed = Mathf.Clamp(10.0f + (1.0f - dist / (radius * 1.35f)) * 18.0f, 8.5f, 28.0f);
+            float equivSpeed = Mathf.Clamp(12.0f + (1.0f - dist / (radius * 1.25f)) * 12.0f, 12.0f, 22.0f);
             OnIslandHardImpact(target, target.GlobalPosition, equivSpeed, normal / dist);
         }
     }
@@ -674,7 +689,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         Vector3 halfExtentsMeters,
         float downwardSpeedMps)
     {
-        if (downwardSpeedMps < 4.5f)
+        if (downwardSpeedMps < 5.5f)
             return;
 
         float expandX = halfExtentsMeters.X + 0.35f;
@@ -689,7 +704,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                 !island.IsActiveInWorld ||
                 island.Freeze ||
                 !island.IsInsideTree() ||
-                island.AgeSec < 0.08f)
+                island.AgeSec < 0.10f)
             {
                 continue;
             }
@@ -700,8 +715,8 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                 island.Sleeping = false;
                 if (island.CanSecondarySplit &&
                     island.SplitGeneration < 1 &&
-                    island.Voxels.Length >= 10 &&
-                    _splitCandidateScratch.Count < 4)
+                    island.Voxels.Length >= VoxelIslandBody.HardImpactMinVoxels &&
+                    _splitCandidateScratch.Count < 3)
                 {
                     _splitCandidateScratch.Add(island);
                 }
@@ -772,12 +787,12 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             _flameEmitScratch,
             _smokeEmitScratch);
 
-        // Throttled soft buoyant voxel flames & light rising smoke (NEVER spawn explosion mushroom clouds!)
+        // Full Wave-9 volumetric licking flame columns + wind-bent rising charcoal smoke + micro-embers
         if (fx != null)
         {
             var fireEngine = fx as DestructionSandbox.Elemental.ElementalFireEngine;
             int flameCount = _flameEmitScratch.Count;
-            int maxFlames = _governorThrottled ? 2 : 4;
+            int maxFlames = _governorThrottled ? 2 : 3;
             if (flameCount > 0)
             {
                 int stride = Math.Max(1, flameCount / maxFlames);
@@ -786,7 +801,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                 for (int i = start; i < flameCount && emitted < maxFlames; i += stride)
                 {
                     Vector3 pos = ToGd(_flameEmitScratch[i]);
-                    fireEngine?.InjectVoxelFlamePuff(pos, dt, _simTime + i * 0.73f, emitSmoke: (emitted == 0));
+                    fireEngine?.InjectVoxelFlamePuff(pos, dt, _simTime + i * 0.73f, emitSmoke: (emitted < 2));
                     SandboxServices.Instance?.Props?.ApplyHeatToProps(pos, radius: 1.85f, heat: 0.75f);
                     emitted++;
                 }

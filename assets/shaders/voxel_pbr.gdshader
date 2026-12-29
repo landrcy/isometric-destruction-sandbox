@@ -154,43 +154,44 @@ void fragment() {
 	AO = combined_ao;
 	AO_LIGHT_AFFECT = 0.58;
 
-	// 4. Thermal charring & warm glowing molten embers along burning/charred voxel edges
+	// 4. Realistic thermal charring & subtle organic charcoal ember veins (volumetric 3D flames provide the bright fire!)
 	float specular = mix(0.46, 0.62, metallic);
 	vec3 emission = vec3(0.0);
 
 	if (char_level > 0.01) {
 		float fissure = 1.0 - smoothstep(0.02, 0.14, abs(n_fine - 0.5));
-		// Deeply blacken charred timber into rich charcoal crust while preserving grain relief
-		float char_dark = mix(1.0, 0.13, smoothstep(0.06, 0.88, char_level));
-		albedo *= char_dark * (1.0 - char_level * fissure * 0.45);
+		// Smoothly darken scorched wood into rich matte charcoal while preserving wood grain & corner AO
+		float char_dark = mix(1.0, 0.14, smoothstep(0.05, 0.86, char_level));
+		albedo *= char_dark * (1.0 - char_level * fissure * 0.35);
 		roughness = mix(roughness, 0.96, char_level * 0.92);
 		metallic *= (1.0 - char_level * 0.90);
 		specular = mix(specular, 0.14, char_level * 0.85);
 	}
 
-	if (is_burning > 0.5 || char_level > 0.55) {
-		float ember_edge = max(
-			1.0 - smoothstep(0.0, 0.14, edge_d.x),
-			1.0 - smoothstep(0.0, 0.14, edge_d.y)
-		);
-		float crack_n = noise3(grain_p * 16.0 + vec3(0.0, -u_sim_time * 0.42, 0.0));
-		float crack_vein = smoothstep(0.58, 0.86, crack_n);
+	if (is_burning > 0.5 || char_level > 0.65) {
+		// Organic world-scale charcoal fissure veins (NEVER uniform 0.125m grid checkerboard!)
+		float vein_macro = noise3(grain_p * 4.2 + vec3(0.0, -u_sim_time * 0.22, 0.0));
+		float vein_detail = noise3(grain_p * 11.5 + vec3(2.3, -u_sim_time * 0.35, 1.7));
+		float hot_patch = smoothstep(0.56, 0.84, vein_macro) * smoothstep(0.46, 0.80, vein_detail);
 
-		float wave_a = sin(u_sim_time * 7.4 + grain_p.x * 5.1 + grain_p.y * 6.8 + grain_p.z * 4.7);
-		float wave_b = cos(u_sim_time * 13.1 + grain_p.z * 8.3 - grain_p.x * 4.2);
-		float flicker = 0.70 + 0.30 * (0.65 * wave_a + 0.35 * wave_b);
+		float wave_a = sin(u_sim_time * 6.2 + grain_p.x * 2.8 + grain_p.y * 3.4 + grain_p.z * 2.5);
+		float wave_b = cos(u_sim_time * 11.3 + grain_p.z * 4.6 - grain_p.x * 2.9);
+		float flicker = 0.72 + 0.28 * (0.65 * wave_a + 0.35 * wave_b);
 
 		if (is_burning > 0.5) {
-			// Dark charred face with intense glowing molten embers strictly in cracks & voxel edges!
-			albedo *= 0.24;
-			float hot_mask = clamp(ember_edge * 0.65 + crack_vein * 0.72, 0.0, 1.0);
-			float core_t = smoothstep(0.50, 0.94, hot_mask * flicker);
-			vec3 ember_col = mix(vec3(1.15, 0.12, 0.008), vec3(2.45, 0.68, 0.08), core_t);
-			emission += ember_col * hot_mask * flicker * (0.68 * u_ember_intensity);
+			// Scorch & blacken burning wood cleanly so crisp dark charcoal contrasts against roaring 3D volumetric flames
+			float burn_scorch = mix(0.42, 0.16, smoothstep(0.0, 0.65, char_level));
+			albedo *= burn_scorch;
+			roughness = max(roughness, 0.92);
+			// Restrained deep-crimson to warm-amber ember glow strictly inside sparse organic charcoal cracks
+			float ember_amt = hot_patch * smoothstep(0.08, 0.55, char_level + 0.22);
+			float core_t = smoothstep(0.45, 0.92, ember_amt * flicker);
+			vec3 ember_col = mix(vec3(0.75, 0.08, 0.005), vec3(1.85, 0.42, 0.03), core_t);
+			emission += ember_col * ember_amt * flicker * (0.28 * u_ember_intensity);
 		} else {
-			// Smoldering deep-red residual ember trace strictly along deeply charred voxel cracks
-			float smolder = smoothstep(0.55, 0.95, char_level) * (ember_edge * 0.55 + crack_vein * 0.45);
-			emission += vec3(0.95, 0.10, 0.006) * smolder * flicker * (0.28 * u_ember_intensity);
+			// Faint dying coal trace along deeply charred fissures
+			float smolder = smoothstep(0.65, 0.96, char_level) * hot_patch;
+			emission += vec3(0.60, 0.06, 0.004) * smolder * flicker * (0.14 * u_ember_intensity);
 		}
 	}
 
