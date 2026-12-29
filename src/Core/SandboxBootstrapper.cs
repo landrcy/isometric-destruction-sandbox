@@ -148,14 +148,17 @@ public partial class SandboxBootstrapper : Node3D
     private readonly List<ShotRecord> _shotRecords = new();
     private readonly List<QualityTierCheckRecord> _qualityTierChecks = new();
 
-    // --record-video=<dir> (240f = 10.0s @ 24fps) / --record-video-long=<dir> (600f = 25.0s @ 24fps)
+    // --record-video=<dir> (240f = 10.0s @ 24fps) / --record-video-long=<dir> (600f = 25.0s @ 24fps) / --record-video-godhand=<dir> (288f = 12.0s @ 24fps)
+    private const int VideoGodHandTotalFrames = 288;
     private string? _recordVideoDir;
     private bool _recordingVideo;
     private bool _videoLongMode;
+    private bool _videoGodHandMode;
     private bool _videoKeyframesOnly;
     private int _videoTargetFrames = VideoTotalFrames;
     private int _videoFrame;
     private int _videoSavedFrames;
+    private RigidBody3D? _godHandDemoBody;
     private string? _galleryDir;
     private int _galleryFrame;
     private string? _godHandVerifyDir;
@@ -223,27 +226,36 @@ public partial class SandboxBootstrapper : Node3D
             return;
         }
 
-        // 8. Check for CLI cinema video capture (--record-video=<dir> / --record-video-long=<dir> / --verify-voxel-shots=<dir>) or 11-shot verification
+        // 8. Check for CLI cinema video capture (--record-video-godhand=<dir> / --record-video-long=<dir> / --verify-voxel-shots=<dir> / --record-video=<dir>)
+        string? godHandVideoDir = ParseCliDirArg("--record-video-godhand");
         string? longDir = ParseCliDirArg("--record-video-long");
         string? voxelShotsDir = ParseCliDirArg("--verify-voxel-shots");
-        _recordVideoDir = !string.IsNullOrWhiteSpace(longDir)
-            ? longDir
-            : (!string.IsNullOrWhiteSpace(voxelShotsDir) ? voxelShotsDir : ParseCliDirArg("--record-video"));
+        _recordVideoDir = !string.IsNullOrWhiteSpace(godHandVideoDir)
+            ? godHandVideoDir
+            : (!string.IsNullOrWhiteSpace(longDir)
+                ? longDir
+                : (!string.IsNullOrWhiteSpace(voxelShotsDir) ? voxelShotsDir : ParseCliDirArg("--record-video")));
         if (!string.IsNullOrWhiteSpace(_recordVideoDir))
         {
             Directory.CreateDirectory(_recordVideoDir);
             _recordingVideo = true;
-            _videoKeyframesOnly = !string.IsNullOrWhiteSpace(voxelShotsDir) && string.IsNullOrWhiteSpace(longDir);
-            _videoLongMode = !string.IsNullOrWhiteSpace(longDir) || _videoKeyframesOnly;
-            _videoTargetFrames = _videoLongMode ? VideoLongTotalFrames : VideoTotalFrames;
+            _videoGodHandMode = !string.IsNullOrWhiteSpace(godHandVideoDir);
+            _videoKeyframesOnly = !_videoGodHandMode && !string.IsNullOrWhiteSpace(voxelShotsDir) && string.IsNullOrWhiteSpace(longDir);
+            _videoLongMode = !_videoGodHandMode && (!string.IsNullOrWhiteSpace(longDir) || _videoKeyframesOnly);
+            _videoTargetFrames = _videoGodHandMode
+                ? VideoGodHandTotalFrames
+                : (_videoLongMode ? VideoLongTotalFrames : VideoTotalFrames);
             _videoFrame = 0;
             _videoSavedFrames = 0;
+            _godHandDemoBody = null;
+            if (_videoGodHandMode)
+                services.SetTool(ToolKind.GodHand);
             // Clean cinema presentation without HUD clutter during video capture
             if (services.HudVisible)
                 services.ToggleHudVisible();
             services.Governor.AutoGovernorEnabled = false;
             services.ApplyQualityTier(QualityTier.High);
-            GD.Print($"[SandboxBootstrapper] Cinema video capture armed ({_videoTargetFrames} frames @ {VideoFps}fps, long={_videoLongMode}, keyframesOnly={_videoKeyframesOnly}) -> {_recordVideoDir}");
+            GD.Print($"[SandboxBootstrapper] Cinema video capture armed ({_videoTargetFrames} frames @ {VideoFps}fps, godhand={_videoGodHandMode}, long={_videoLongMode}, keyframesOnly={_videoKeyframesOnly}) -> {_recordVideoDir}");
             return;
         }
 
@@ -563,7 +575,11 @@ public partial class SandboxBootstrapper : Node3D
 
         int f = _videoFrame;
 
-        if (_videoLongMode)
+        if (_videoGodHandMode)
+        {
+            StepGodHandGlassVideoTimeline(services, f);
+        }
+        else if (_videoLongMode)
         {
             StepLongPreviewTimeline(services, f);
         }
@@ -876,6 +892,186 @@ public partial class SandboxBootstrapper : Node3D
         Image? img = CaptureRawViewportImage();
         if (img != null)
             img.SaveJpg(Path.Combine(dir, fileName), 0.94f);
+    }
+
+    /// <summary>
+    /// Focused 12.0s (288 frames @ 24fps, 1.0x real-time) dedicated showcase for God Hand &amp; Connected Glass Ripple Cascade:
+    ///   Beat 1 (0..67,   0.00-2.79s): Office Tower curtain wall — left-to-right &amp; right-to-left 6-pane glass ripples stopping strictly at concrete columns/slabs
+    ///   Beat 2 (68..159, 2.83-6.63s): Brick Warehouse — live Cyan-&gt;Amber-&gt;Red Tension Tether rip, telekinetic carry &amp; ground guide, then wall/window slam
+    ///   Beat 3 (160..227,6.67-9.46s): Zero-fire Right-Click Telekinetic Shockwave Punch crater + Office Tower 3x3 rooftop skylight 9-pane cascade
+    ///   Beat 4 (228..287,9.50-12.00s): Fast lossless Time Rewind back to intact 113,596/113,596 voxels with [5] God Hand HUD
+    /// </summary>
+    private void StepGodHandGlassVideoTimeline(SandboxServices services, int f)
+    {
+        IVoxelSandboxEngine? voxel = services.Structural as IVoxelSandboxEngine;
+        DestructionSandbox.Tools.GodHandTool? godHand = DestructionSandbox.Tools.ToolController.Instance?.GodHand;
+
+        // Beat 1 (0..67, 2.8s): Office Tower curtain wall — dual opposite 6-pane connected glass ripple cascades!
+        if (f <= 67)
+        {
+            if (f == 10)
+            {
+                Vector3 hitPos = new(-17.45f, 4.05f, -2.69f);
+                godHand?.SpawnGlassStrikeFlash(hitPos);
+                voxel?.RipVoxelClusterAt(hitPos, Vector3.Back, new Vector3(0.6f, 1.5f, 7.2f), radiusMeters: 0.42f);
+                services.Camera?.AddTrauma(0.10f);
+            }
+            else if (f == 38)
+            {
+                Vector3 hitPos = new(-11.45f, 6.80f, -2.69f);
+                godHand?.SpawnGlassStrikeFlash(hitPos);
+                voxel?.RipVoxelClusterAt(hitPos, Vector3.Back, new Vector3(-0.6f, 1.5f, 7.2f), radiusMeters: 0.42f);
+                services.Camera?.AddTrauma(0.10f);
+            }
+
+            float t = f / 67.0f;
+            float smooth = t * t * (3f - 2f * t);
+            Vector3 target = new(Mathf.Lerp(-14.6f, -14.3f, smooth), Mathf.Lerp(5.2f, 5.4f, smooth), -2.8f);
+            SetCinemaCamera(services, target, Mathf.Lerp(13.8f, 13.1f, smooth), Mathf.Lerp(14.0f, 26.0f, smooth), Mathf.Lerp(-17.0f, -19.0f, smooth));
+        }
+        // Beat 2 (68..159, 3.8s): Brick Warehouse — live Cyan->Amber->Red Tension Tether rip -> telekinetic carry -> wall slam!
+        else if (f <= 159)
+        {
+            if (f <= 76)
+            {
+                float t = (f - 68) / 8.0f;
+                float smooth = t * t * (3f - 2f * t);
+                Vector3 target = new Vector3(-14.3f, 5.4f, -2.8f).Lerp(new Vector3(14.6f, 2.5f, 5.0f), smooth);
+                SetCinemaCamera(services, target, Mathf.Lerp(13.1f, 14.2f, smooth), Mathf.Lerp(26.0f, 54.0f, smooth), Mathf.Lerp(-19.0f, -22.0f, smooth));
+            }
+            else
+            {
+                float t = (f - 76) / 83.0f;
+                float smooth = t * t * (3f - 2f * t);
+                Vector3 target = new Vector3(14.6f, 2.5f, 5.0f).Lerp(new Vector3(13.8f, 2.4f, 4.6f), smooth);
+                SetCinemaCamera(services, target, Mathf.Lerp(14.2f, 14.8f, smooth), Mathf.Lerp(54.0f, 42.0f, smooth), Mathf.Lerp(-22.0f, -24.0f, smooth));
+            }
+
+            if (f >= 74 && f <= 96)
+            {
+                // Charge live Tension Tether: Cyan -> Amber -> Red with crackling energy arc!
+                float chargeT = (f - 74) / 22.0f;
+                Vector3 anchor = new(14.44f, 2.15f, 5.95f);
+                Vector3 handle = anchor.Lerp(new Vector3(17.95f, 3.25f, 6.75f), 0.25f + chargeT * 0.75f);
+                godHand?.SetScriptedTensionTether(anchor, handle, chargeT, (f - 74) / 24.0f);
+            }
+            else if (f == 97)
+            {
+                // SNAP! Rip cohesive terracotta brick slab straight out of the wall & immediately grab to carry!
+                Vector3 ripPos = new(14.32f, 2.15f, 5.95f);
+                godHand?.SpawnRipSnapFlash(ripPos + new Vector3(0.12f, 0f, 0f));
+                _godHandDemoBody = voxel?.RipVoxelClusterAt(ripPos, Vector3.Right, new Vector3(8.5f, 2.0f, 1.0f), radiusMeters: 1.05f);
+                services.Camera?.AddTrauma(0.24f);
+                if (_godHandDemoBody != null && GodotObject.IsInstanceValid(_godHandDemoBody))
+                {
+                    godHand?.BeginScriptedCarry(_godHandDemoBody, new Vector3(16.5f, 3.1f, 6.5f));
+                }
+                else
+                {
+                    godHand?.ClearScriptedVisuals();
+                }
+            }
+            else if (f >= 98 && f <= 135)
+            {
+                // Telekinetic lift, sweep across sunlit yard, then pull back to wind up wall slam!
+                Vector3 carryPos;
+                if (f <= 122)
+                {
+                    float t = (f - 98) / 24.0f;
+                    float smooth = t * t * (3f - 2f * t);
+                    carryPos = new Vector3(16.5f, 3.1f, 6.5f).Lerp(new Vector3(18.1f, 4.3f, 4.4f), smooth);
+                }
+                else
+                {
+                    float t = (f - 122) / 13.0f;
+                    float smooth = t * t * (3f - 2f * t);
+                    carryPos = new Vector3(18.1f, 4.3f, 4.4f).Lerp(new Vector3(15.3f, 2.6f, 4.6f), smooth);
+                }
+                godHand?.UpdateScriptedCarryTarget(carryPos);
+            }
+            else if (f == 136)
+            {
+                // HURL / SLAM the 1.1-ton terracotta brick slab straight back into the East wall & middle window!
+                godHand?.ReleaseScriptedCarry(new Vector3(-22.0f, -2.4f, -0.4f));
+                services.Camera?.AddTrauma(0.16f);
+            }
+        }
+        // Beat 3 (160..227, 2.8s): Right-Click Telekinetic Shockwave Punch (zero fire!) + Office Tower 3x3 Skylight Cascade!
+        else if (f <= 227)
+        {
+            if (f == 162)
+            {
+                godHand?.DeliverTelekineticShockwavePunchAtWorld(
+                    new Vector3(14.32f, 2.05f, 3.15f),
+                    Vector3.Right,
+                    new Vector3(-1.0f, -0.08f, 0.0f));
+            }
+            else if (f == 196)
+            {
+                // Strike 1 corner pane of the 3x3 Office Tower rooftop skylight -> all 9 panes cascade diagonally!
+                Vector3 skyHit = new(-17.65f, 11.69f, -9.65f);
+                godHand?.SpawnGlassStrikeFlash(skyHit + Vector3.Up * 0.06f);
+                voxel?.RipVoxelClusterAt(skyHit, Vector3.Up, new Vector3(2.2f, 7.6f, 2.2f), radiusMeters: 0.45f);
+                services.Camera?.AddTrauma(0.12f);
+            }
+
+            if (f <= 183)
+            {
+                float t = (f - 160) / 23.0f;
+                float smooth = t * t * (3f - 2f * t);
+                Vector3 target = new Vector3(13.8f, 2.4f, 4.6f).Lerp(new Vector3(13.4f, 2.3f, 4.3f), smooth);
+                SetCinemaCamera(services, target, Mathf.Lerp(14.8f, 15.2f, smooth), Mathf.Lerp(42.0f, 38.0f, smooth), -24.0f);
+            }
+            else if (f <= 193)
+            {
+                float t = (f - 183) / 10.0f;
+                float smooth = t * t * (3f - 2f * t);
+                Vector3 target = new Vector3(13.4f, 2.3f, 4.3f).Lerp(new Vector3(-16.6f, 11.4f, -8.5f), smooth);
+                SetCinemaCamera(services, target, Mathf.Lerp(15.2f, 10.2f, smooth), 38.0f, Mathf.Lerp(-24.0f, -38.0f, smooth));
+            }
+            else
+            {
+                float t = (f - 193) / 34.0f;
+                float smooth = t * t * (3f - 2f * t);
+                SetCinemaCamera(services, new Vector3(-16.6f, 11.4f, -8.5f), Mathf.Lerp(10.2f, 11.0f, smooth), Mathf.Lerp(38.0f, 50.0f, smooth), Mathf.Lerp(-38.0f, -35.0f, smooth));
+            }
+        }
+        // Beat 4 (228..287, 2.5s): Crisp lossless Time Rewind back to intact 113,596/113,596 city with [5] God Hand HUD!
+        else
+        {
+            if (f == 230)
+            {
+                godHand?.ClearScriptedVisuals();
+                if (services.TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw)
+                    rw.RewindSpeedMultiplier = 5.2f;
+                services.TimeRewind?.SetRewindHeld(true);
+            }
+            else if (f == 234)
+            {
+                if (!services.HudVisible)
+                    services.ToggleHudVisible();
+            }
+            else if (f == 276)
+            {
+                services.TimeRewind?.SetRewindHeld(false);
+                if (services.TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw)
+                    rw.RewindSpeedMultiplier = 1.8f;
+            }
+
+            if (f <= 246)
+            {
+                float t = (f - 228) / 18.0f;
+                float smooth = t * t * (3f - 2f * t);
+                Vector3 target = new Vector3(-16.6f, 11.4f, -8.5f).Lerp(new Vector3(-0.8f, 2.8f, -1.2f), smooth);
+                SetCinemaCamera(services, target, Mathf.Lerp(11.0f, 42.5f, smooth), Mathf.Lerp(50.0f, 44.0f, smooth), Mathf.Lerp(-35.0f, -34.0f, smooth));
+            }
+            else
+            {
+                float t = (f - 246) / 41.0f;
+                float smooth = t * t * (3f - 2f * t);
+                SetCinemaCamera(services, new Vector3(-0.8f, 2.8f, -1.2f), 42.5f, Mathf.Lerp(44.0f, 38.0f, smooth), -34.0f);
+            }
+        }
     }
 
     private static void SetCinemaCamera(SandboxServices services, Vector3 target, float orthoSize, float yawDeg, float pitchDeg = DestructionSandbox.Camera.IsoCameraRig.TrueIsoPitchDeg)

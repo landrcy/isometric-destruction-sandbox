@@ -84,10 +84,10 @@ public partial class GodHandTool : Node3D, IDemolitionTool
             Name = "TensionTetherBeam",
             Mesh = new CylinderMesh
             {
-                TopRadius = 0.055f,
-                BottomRadius = 0.095f,
+                TopRadius = 0.078f,
+                BottomRadius = 0.130f,
                 Height = 1.0f,
-                RadialSegments = 10
+                RadialSegments = 12
             },
             MaterialOverride = _tetherBeamMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
@@ -124,8 +124,11 @@ public partial class GodHandTool : Node3D, IDemolitionTool
         _gizmo.Clear();
     }
 
+    public bool IsScriptedOverride => _scriptedOverride;
+
     public void ClearActiveState()
     {
+        if (_scriptedOverride) return;
         ResetInteraction(flingDynamic: false);
         _gizmo.Clear();
     }
@@ -228,12 +231,87 @@ public partial class GodHandTool : Node3D, IDemolitionTool
         return true;
     }
 
+    private bool _scriptedOverride;
+
+    public void SpawnGlassStrikeFlash(Vector3 worldPos)
+    {
+        PropPhysicsUtil.SpawnBlastFlashVfx(this, worldPos, 1.35f, new Color(0.58f, 0.94f, 1.0f));
+    }
+
+    public void SpawnRipSnapFlash(Vector3 worldPos)
+    {
+        PropPhysicsUtil.SpawnBlastFlashVfx(this, worldPos, 1.95f, RedCol);
+    }
+
+    public void SetScriptedTensionTether(Vector3 anchorPos, Vector3 handlePos, float tensionNorm, float elapsedSec)
+    {
+        _scriptedOverride = true;
+        _state = GrabState.Idle;
+        _grabbedBody = null;
+        _ripAnchorPos = anchorPos;
+        _ripHandlePos = handlePos;
+        _ripElapsed = elapsedSec;
+        float norm = Mathf.Clamp(tensionNorm, 0f, 1f);
+        DrawTensionTether(anchorPos, handlePos, EvaluateTensionColor(norm), norm);
+    }
+
+    public void BeginScriptedCarry(RigidBody3D body, Vector3 targetPos)
+    {
+        if (!GodotObject.IsInstanceValid(body))
+            return;
+        _scriptedOverride = true;
+        _state = GrabState.GrabbingDynamic;
+        _grabbedBody = body;
+        _grabbedBody.Sleeping = false;
+        _dynamicTargetPos = targetPos;
+        _liftPlaneY = targetPos.Y;
+        _smoothedVelocity = body.LinearVelocity;
+        _grabHeldSec = 0f;
+        DrawDynamicGrabVisuals();
+    }
+
+    public void UpdateScriptedCarryTarget(Vector3 targetPos)
+    {
+        if (!_scriptedOverride || _state != GrabState.GrabbingDynamic)
+            return;
+        _dynamicTargetPos = targetPos;
+        _liftPlaneY = targetPos.Y;
+        DrawDynamicGrabVisuals();
+    }
+
+    public void ReleaseScriptedCarry(Vector3 flingVelocity)
+    {
+        if (_grabbedBody != null && GodotObject.IsInstanceValid(_grabbedBody))
+        {
+            _grabbedBody.Sleeping = false;
+            _grabbedBody.LinearVelocity = flingVelocity;
+        }
+        ClearScriptedVisuals();
+    }
+
+    public void ClearScriptedVisuals()
+    {
+        _scriptedOverride = false;
+        ResetInteraction(flingDynamic: false);
+        _gizmo.Clear();
+    }
+
     public void Tick(float dt, Camera3D camera, bool pointerOverUi)
     {
         if (!_isActive) return;
 
         if (_slamImpactCooldown > 0f)
             _slamImpactCooldown = MathF.Max(0f, _slamImpactCooldown - dt);
+
+        if (_scriptedOverride)
+        {
+            if (_state == GrabState.GrabbingDynamic)
+            {
+                _grabHeldSec += dt;
+                DrawDynamicGrabVisuals();
+            }
+            return;
+        }
 
         Vector2 mousePos = GetViewport().GetMousePosition();
 
