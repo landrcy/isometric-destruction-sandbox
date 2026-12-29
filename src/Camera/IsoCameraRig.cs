@@ -318,6 +318,7 @@ public partial class IsoCameraRig : Node3D, ICameraController
         _yawAnimTargetDeg = BaseYawDeg;
         _yawAnimElapsed = YawSnapDurationSec;
         _yawPivot.RotationDegrees = new Vector3(0f, _currentYawDeg, 0f);
+        _pitchPivot.RotationDegrees = new Vector3(TrueIsoPitchDeg, 0f, 0f);
 
         _targetPosition = Vector3.Zero;
         _hasExplicitInitialTarget = true;
@@ -355,6 +356,24 @@ public partial class IsoCameraRig : Node3D, ICameraController
         _currentFramingSize = _targetFramingSize;
         ApplyLensAndFramingImmediate();
         SyncDepthFogAndShadows(force: true);
+    }
+
+    /// <summary>
+    /// Smoothly positions the telephoto isometric camera with custom yaw &amp; pitch angles
+    /// for automated showcase cinematography without altering standard player Q/E snap behavior.
+    /// </summary>
+    public void SetCinemaPose(Vector3 worldPos, float orthoSize, float yawDeg, float pitchDeg = TrueIsoPitchDeg)
+    {
+        EnsureHierarchy();
+
+        _isYawAnimating = false;
+        _currentYawDeg = yawDeg;
+        _yawAnimStartDeg = yawDeg;
+        _yawAnimTargetDeg = yawDeg;
+        _yawPivot.RotationDegrees = new Vector3(0f, yawDeg, 0f);
+        _pitchPivot.RotationDegrees = new Vector3(Mathf.Clamp(pitchDeg, -62.0f, -18.0f), 0f, 0f);
+
+        FocusOn(worldPos, orthoSize);
     }
 
     public void RotateYawStep(int deltaSteps)

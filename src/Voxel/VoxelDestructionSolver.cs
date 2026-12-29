@@ -522,7 +522,8 @@ public static class VoxelDestructionSolver
 
         float hx = MathF.Max(VoxelConstants.VoxelSize * 0.5f, halfExtentsMeters.X);
         float hz = MathF.Max(VoxelConstants.VoxelSize * 0.5f, halfExtentsMeters.Z);
-        float contactAreaM2 = MathF.Max(0.0625f, 4.0f * hx * hz);
+        // Use the anvil's concentrated iron-face bearing area (not inflated by clearance margins) for impact pressure.
+        float contactAreaM2 = Math.Clamp(4.0f * hx * hz, 0.0625f, 2.20f);
 
         float kineticEnergyJ = 0.5f * massKg * speed * speed;
         float weightN = massKg * 9.81f;
@@ -538,9 +539,10 @@ public static class VoxelDestructionSolver
         int minVz = Math.Max(VoxelConstants.MinVoxelZ, (int)MathF.Floor((footCenterWorld.Z - scanHalfZ) * VoxelConstants.InvVoxelSize));
         int maxVz = Math.Min(VoxelConstants.MaxVoxelZ, (int)MathF.Floor((footCenterWorld.Z + scanHalfZ) * VoxelConstants.InvVoxelSize));
 
-        // Straddle contact plane by +/- 1.5 voxels so thin roofs/slabs are never skipped at high speed.
-        int minVy = Math.Max(VoxelConstants.MinVoxelY, (int)MathF.Floor((footCenterWorld.Y - VoxelConstants.VoxelSize * 1.5f) * VoxelConstants.InvVoxelSize));
-        int maxVy = Math.Min(VoxelConstants.MaxVoxelY, (int)MathF.Floor((footCenterWorld.Y + VoxelConstants.VoxelSize * 1.25f) * VoxelConstants.InvVoxelSize));
+        // Straddle contact plane deeply enough on fast drops so 3-voxel reinforced concrete+rebar slabs punch cleanly through.
+        float belowBandVoxels = speed >= 6.0f ? 2.55f : 1.50f;
+        int minVy = Math.Max(VoxelConstants.MinVoxelY, (int)MathF.Floor((footCenterWorld.Y - VoxelConstants.VoxelSize * belowBandVoxels) * VoxelConstants.InvVoxelSize));
+        int maxVy = Math.Min(VoxelConstants.MaxVoxelY, (int)MathF.Floor((footCenterWorld.Y + VoxelConstants.VoxelSize * 1.35f) * VoxelConstants.InvVoxelSize));
 
         var coreCandidates = new List<(VoxelCoord Coord, VoxelCell Cell)>(128);
         var rimCandidates = new List<(VoxelCoord Coord, VoxelCell Cell)>(96);
@@ -582,6 +584,8 @@ public static class VoxelDestructionSolver
         var fracturedUnits = new HashSet<(ushort UnitId, VoxelMaterial Mat)>();
         int unbreakableCoreCount = 0;
 
+        float heavyMomentumFactor = massKg >= 5000f ? 0.62f : 1.0f;
+
         // 1. Core iron-face penetration: shatter directly under the anvil footprint!
         for (int i = 0; i < coreCandidates.Count; i++)
         {
@@ -592,9 +596,11 @@ public static class VoxelDestructionSolver
             float hpScale = Math.Clamp(cell.Hp / 255.0f, 0.20f, 1.0f);
             float requiredPressureKpa = cell.Material == VoxelMaterial.Glass
                 ? props.MortarSeamThresholdKpa
-                : (props.HasMortarUnitSeams ? props.InternalFractureKpa * 0.85f : props.InternalFractureKpa * 0.90f) * hpScale;
+                : cell.Material == VoxelMaterial.RebarSteel
+                    ? props.InternalFractureKpa * 0.58f * hpScale
+                    : (props.HasMortarUnitSeams ? props.InternalFractureKpa * 0.85f : props.InternalFractureKpa * 0.88f) * hpScale;
 
-            float workJ = props.DurabilityHp * 2.2f * hpScale;
+            float workJ = props.DurabilityHp * 1.35f * heavyMomentumFactor * hpScale;
 
             if (contactPressureKpa >= requiredPressureKpa && remainingEnergyJ >= workJ)
             {

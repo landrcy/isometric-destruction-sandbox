@@ -511,9 +511,18 @@ public partial class VoxelAnvilBody : InteractivePropBody
         if (voxelEngine != null && (hitVoxelOrStructure || hitDynamicDebris) && descendingOrFastImpact)
         {
             float impactSpeedY = MathF.Max(strongestImpactSpeedY, strongestContactSpeed);
+
+            // Project the rotated chamfered convex hull onto world XZ (+0.08m clearance) so a yawed/tilted anvil
+            // punches a tight opening wide enough for its full iron body without inflating voxel fracture count!
+            Basis b = GlobalTransform.Basis;
+            Vector3 localHalf = AnvilHalfExtents;
+            float worldHalfX = MathF.Abs(b.X.X) * localHalf.X + MathF.Abs(b.Y.X) * localHalf.Y + MathF.Abs(b.Z.X) * localHalf.Z + 0.08f;
+            float worldHalfZ = MathF.Abs(b.X.Z) * localHalf.X + MathF.Abs(b.Y.Z) * localHalf.Y + MathF.Abs(b.Z.Z) * localHalf.Z + 0.08f;
+            Vector3 worldPunchHalfExtents = new(worldHalfX, localHalf.Y, worldHalfZ);
+
             bool broke = voxelEngine.ApplyAnvilPenetration(
                 footCenterWorld,
-                AnvilHalfExtents,
+                worldPunchHalfExtents,
                 Mass,
                 impactSpeedY,
                 out float remainingSpeedY,
@@ -534,12 +543,17 @@ public partial class VoxelAnvilBody : InteractivePropBody
 
                 // Preserve real remaining downward punch-through speed smoothly so the anvil smashes floor-by-floor!
                 float clampedRemainY = MathF.Max(0f, remainingSpeedY);
+                if (broke && clampedRemainY >= 2.5f && GlobalPosition.Y > 1.2f)
+                {
+                    // Clear minor static contact overlap on newly opened floor holes so Jolt continues clean descent
+                    GlobalPosition += new Vector3(0f, -0.14f, 0f);
+                }
                 LinearVelocity = new Vector3(
                     LinearVelocity.X * 0.72f,
                     -clampedRemainY,
                     LinearVelocity.Z * 0.72f
                 );
-                AngularVelocity *= 0.55f;
+                AngularVelocity *= 0.45f;
                 PrevLinearVelocity = LinearVelocity;
                 Sleeping = false;
             }
