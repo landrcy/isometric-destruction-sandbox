@@ -6,26 +6,32 @@ using Godot;
 namespace DestructionSandbox.Props;
 
 /// <summary>
-/// WorldBox-inspired 3D Antimatter Singularity Implosion VFX:
-///   1. Super-black pitch-void event-horizon sphere ringed by a piercing electric-violet Fresnel rim
-///      and animated spiraling ultraviolet gravitational bands.
-///   2. Dual whirling black-violet logarithmic vortex discs (horizontal ground-plane + camera-billboarded swirl).
-///   3. 96 chunky pitch-black void particles + 36 bright ultraviolet motes swirling inward and rapidly
-///      shrinking from crisp full size straight down to 0.0 until they vanish completely.
-///   4. Expanding-then-snapping electric-violet boundary ring + eerie deep-violet OmniLight3D.
-/// Zero fire, zero grey blast smoke, zero lingering rubble—pure black-violet annihilation.
+/// Minimalist, true-3D Antimatter Singularity &amp; Custom Lightning/Lighting VFX:
+///   1. Compact, clean true-3D pitch-black singularity sphere (~0.58 * R) with only a subtle, broken
+///      deep-violet Fresnel edge (92%+ pure pitch black, zero flat 2D billboard discs, zero full outer rings).
+///   2. 112 crisp matte jet-black 3D void particles orbiting cleanly outside the sphere across the erased
+///      volume, pulling inward and rapidly shrinking straight down to 0 until they disappear.
+///   3. Custom Soft-Corona Branched 3D Purple-White Lightning VFX:
+///      - Radial fractal bolts with secondary forks snapping between the carved cavity edges and the 3D sphere.
+///      - Curved surface-hugging 3D electric arcs dancing across the pitch-black sphere contour.
+///      - Custom UV-falloff additive violet corona shader + razor-sharp white-violet core (zero hard quad edges).
+///   4. Custom 3D Scene Lighting VFX:
+///      - Negative OmniLight3D ("Darkness Well") physically draining daylight off surrounding carved walls.
+///      - Lightning-synchronized flickering OmniLight3D casting crisp electric-violet rim flashes onto cut edges.
+/// Zero fire, zero smoke, zero rubble—simple, crisp, 3D black-void annihilation.
 /// </summary>
 public partial class AntimatterVortexVfx : Node3D
 {
-    private const int BlackParticleCount = 132;
-    private const int VioletParticleCount = 32;
+    private const int BlackParticleCount = 112;
+    private const int RadialBoltCount = 6;
+    private const int SurfaceArcCount = 3;
 
-    private static Shader? _sharedCoreShader;
-    private static Shader? _sharedVortexDiscShader;
+    private static Shader? _sharedCoreSphereShader;
+    private static Shader? _sharedLightningGlowShader;
+    private static Shader? _sharedLightningCoreShader;
 
     private struct VoidParticle
     {
-        public Vector3 StartOffset;
         public float BaseRadius;
         public float BaseAngle;
         public float StartHeight;
@@ -37,27 +43,51 @@ public partial class AntimatterVortexVfx : Node3D
         public float SpinSpeed;
     }
 
+    private struct RadialBoltData
+    {
+        public Vector3 OuterDir;
+        public float StartNorm;
+        public float EndNorm;
+        public float OuterScale;
+        public int Seed;
+    }
+
+    private struct SurfaceArcData
+    {
+        public Vector3 AxisA;
+        public Vector3 AxisB;
+        public float ArcSpanRad;
+        public float SpinSpeed;
+        public float Phase;
+        public float StartNorm;
+        public float EndNorm;
+        public int Seed;
+    }
+
     private float _radiusMeters = AntimatterMath.DefaultRadiusMeters;
     private float _durationSec = AntimatterMath.VortexDurationSec;
     private float _elapsed;
 
     private MeshInstance3D _coreSphere = null!;
     private ShaderMaterial _coreMat = null!;
-    private MeshInstance3D _groundVortexDisc = null!;
-    private ShaderMaterial _groundDiscMat = null!;
-    private MeshInstance3D _billboardVortexDisc = null!;
-    private ShaderMaterial _billboardDiscMat = null!;
-    private MeshInstance3D _perimeterRing = null!;
-    private StandardMaterial3D _perimeterRingMat = null!;
-    private OmniLight3D _voidLight = null!;
+
+    private MeshInstance3D _lightningGlowNode = null!;
+    private ImmediateMesh _lightningGlowMesh = null!;
+    private ShaderMaterial _lightningGlowMat = null!;
+
+    private MeshInstance3D _lightningCoreNode = null!;
+    private ImmediateMesh _lightningCoreMesh = null!;
+    private ShaderMaterial _lightningCoreMat = null!;
+
+    private RadialBoltData[] _radialBolts = Array.Empty<RadialBoltData>();
+    private SurfaceArcData[] _surfaceArcs = Array.Empty<SurfaceArcData>();
+
+    private OmniLight3D _darknessWellLight = null!;
+    private OmniLight3D _lightningFlashLight = null!;
 
     private MultiMeshInstance3D _blackParticlesNode = null!;
     private MultiMesh _blackMultiMesh = null!;
     private VoidParticle[] _blackParticles = Array.Empty<VoidParticle>();
-
-    private MultiMeshInstance3D _violetParticlesNode = null!;
-    private MultiMesh _violetMultiMesh = null!;
-    private VoidParticle[] _violetParticles = Array.Empty<VoidParticle>();
 
     private readonly Random _rng = new();
 
@@ -75,16 +105,17 @@ public partial class AntimatterVortexVfx : Node3D
             Position = worldOrigin;
 
         EnsureShaders();
-        BuildVortexLayers();
-        BuildShrinkingVoidParticles();
+        BuildCoreSphere();
+        BuildCustomLightingAndLightning();
+        BuildShrinkingBlackParticles();
         UpdateVisuals(0.001f);
     }
 
     private static void EnsureShaders()
     {
-        if (_sharedCoreShader == null)
+        if (_sharedCoreSphereShader == null)
         {
-            _sharedCoreShader = new Shader
+            _sharedCoreSphereShader = new Shader
             {
                 Code = @"
 shader_type spatial;
@@ -98,19 +129,21 @@ void fragment() {
     vec3 n = normalize(NORMAL);
     vec3 v = normalize(VIEW);
     float ndotv = clamp(dot(n, v), 0.0, 1.0);
-    float fresnel = pow(1.0 - ndotv, 2.5);
-    float tight_rim = pow(1.0 - ndotv, 5.4);
 
-    // Pure abyssal pitch-black event horizon with smooth electric-violet gravitational rim
-    vec3 pitch_black = vec3(0.003, 0.000, 0.010);
-    vec3 electric_violet = vec3(0.52, 0.08, 0.96);
-    vec3 bright_violet = vec3(0.76, 0.28, 1.00);
+    // Ultra-tight 3D Fresnel edge only — keeps 93%+ of the 3D sphere pure abyssal pitch-black void!
+    float thin_rim = pow(1.0 - ndotv, 6.2);
+    float razor_glint = pow(1.0 - ndotv, 11.5);
 
-    vec3 col = mix(pitch_black, electric_violet, fresnel * 0.85 * u_rim_intensity);
-    col += bright_violet * tight_rim * (0.90 + 1.15 * u_collapse) * u_rim_intensity;
+    // Subtly break the silhouette glint around the 3D contour so it never reads like a uniform neon ring
+    float azimuth = atan(n.z, n.x);
+    float rim_break = smoothstep(0.20, 0.94, 0.50 + 0.50 * sin(azimuth * 3.0 + n.y * 4.2 - u_time * 8.5));
 
-    // Final pinch briefly glints vivid ultraviolet just before snapping to zero
-    col = mix(col, bright_violet * 1.25, smoothstep(0.82, 0.98, u_collapse) * 0.48);
+    vec3 pitch_black = vec3(0.002, 0.000, 0.004);
+    vec3 dark_violet = vec3(0.26, 0.04, 0.58);
+    vec3 crisp_violet_white = vec3(0.76, 0.52, 1.00);
+
+    vec3 col = mix(pitch_black, dark_violet, thin_rim * rim_break * 0.74 * u_rim_intensity);
+    col += crisp_violet_white * razor_glint * (0.35 + 0.65 * rim_break + 0.95 * u_collapse) * u_rim_intensity;
 
     ALBEDO = col;
     ALPHA = 1.0;
@@ -119,147 +152,199 @@ void fragment() {
             };
         }
 
-        if (_sharedVortexDiscShader == null)
+        if (_sharedLightningGlowShader == null)
         {
-            _sharedVortexDiscShader = new Shader
+            _sharedLightningGlowShader = new Shader
+            {
+                Code = @"
+shader_type spatial;
+render_mode unshaded, cull_disabled, blend_add, depth_draw_never;
+
+uniform float u_intensity = 1.0;
+
+void fragment() {
+    // Smooth Gaussian falloff across UV.y so every 3D lightning bolt has a silky violet electric corona (zero hard quad edges!)
+    float across = abs(UV.y * 2.0 - 1.0);
+    float glow = exp(-pow(across / 0.38, 2.0));
+    float tip_fade = smoothstep(0.0, 0.06, UV.x) * (1.0 - smoothstep(0.92, 1.0, UV.x));
+
+    vec3 deep_violet = vec3(0.46, 0.08, 0.98);
+    vec3 hot_violet = vec3(0.78, 0.44, 1.00);
+    vec3 col = mix(deep_violet, hot_violet, glow * 0.55) * (2.6 * u_intensity);
+
+    float a = glow * tip_fade * 0.85 * u_intensity;
+    if (a < 0.005) discard;
+    ALBEDO = col;
+    ALPHA = clamp(a, 0.0, 1.0);
+}
+"
+            };
+        }
+
+        if (_sharedLightningCoreShader == null)
+        {
+            _sharedLightningCoreShader = new Shader
             {
                 Code = @"
 shader_type spatial;
 render_mode unshaded, cull_disabled, blend_mix, depth_draw_never;
 
-uniform float u_time = 0.0;
 uniform float u_intensity = 1.0;
-uniform float u_collapse = 0.0;
 
 void fragment() {
-    vec2 p = UV * 2.0 - vec2(1.0);
-    float r = length(p);
-    if (r > 1.0) discard;
+    float across = abs(UV.y * 2.0 - 1.0);
+    float core = 1.0 - smoothstep(0.18, 0.95, across);
+    float tip_fade = smoothstep(0.0, 0.04, UV.x) * (1.0 - smoothstep(0.94, 1.0, UV.x));
 
-    float angle = atan(p.y, p.x);
+    vec3 lavender_edge = vec3(0.78, 0.52, 1.00);
+    vec3 white_hot = vec3(0.98, 0.95, 1.00);
+    vec3 col = mix(lavender_edge, white_hot, core) * (2.2 * u_intensity);
 
-    // WorldBox-inspired multi-arm logarithmic SUPER-BLACK & DEEP-VIOLET swirling vortex
-    float log_r = log(max(r, 0.025));
-    float spiral_a = sin(angle * 4.0 + log_r * 7.6 - u_time * 16.5);
-    float spiral_b = sin(angle * 7.0 + log_r * 11.2 - u_time * 22.5);
-    float arms = smoothstep(-0.10, 0.88, 0.55 * spiral_a + 0.35 * spiral_b + 0.10);
-
-    // Super-black void center + tight saturated deep-violet rim (no washed-out pastel pink halo!)
-    float inner_void = 1.0 - smoothstep(0.22, 0.78, r);
-    float outer_fade = 1.0 - smoothstep(0.82, 0.99, r);
-    float violet_ring = exp(-pow((r - 0.82) / 0.058, 2.0));
-    float inner_ring = exp(-pow((r - 0.58) / 0.095, 2.0));
-
-    vec3 pitch_black = vec3(0.004, 0.000, 0.012);
-    vec3 dark_violet = vec3(0.22, 0.02, 0.50);
-    vec3 electric_violet = vec3(0.56, 0.10, 0.98);
-    vec3 crisp_violet = vec3(0.76, 0.28, 1.00);
-
-    vec3 col = mix(pitch_black, dark_violet, arms * (1.0 - inner_void * 0.82));
-    col = mix(col, electric_violet, violet_ring * 0.92 + inner_ring * arms * 0.52);
-    col += crisp_violet * violet_ring * (0.35 + 0.55 * u_collapse);
-
-    float alpha = (inner_void * 0.96 + arms * 0.68 * (1.0 - r * 0.52) + violet_ring * 0.88) * outer_fade * u_intensity;
+    float a = core * tip_fade * u_intensity;
+    if (a < 0.01) discard;
     ALBEDO = col;
-    ALPHA = clamp(alpha, 0.0, 0.98);
+    ALPHA = clamp(a, 0.0, 1.0);
 }
 "
             };
         }
     }
 
-    private void BuildVortexLayers()
+    private void BuildCoreSphere()
     {
-        // 1. Pitch-black event horizon singularity sphere with glowing violet Fresnel rim
-        _coreMat = new ShaderMaterial { Shader = _sharedCoreShader };
+        // Clean, compact true-3D pitch-black singularity sphere (~0.58 * R, zero flat 2D billboard or outer ring)
+        _coreMat = new ShaderMaterial { Shader = _sharedCoreSphereShader };
         _coreSphere = new MeshInstance3D
         {
-            Name = "SingularityCoreSphere",
+            Name = "SingularityCoreSphere3D",
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             Mesh = new SphereMesh
             {
                 Radius = 1.0f,
                 Height = 2.0f,
-                RadialSegments = 28,
-                Rings = 16,
+                RadialSegments = 40,
+                Rings = 24,
                 Material = _coreMat
             }
         };
         AddChild(_coreSphere);
-
-        // 2a. Horizontal ground-plane swirling black-violet vortex circle (matches WorldBox top-down circle!)
-        _groundDiscMat = new ShaderMaterial { Shader = _sharedVortexDiscShader };
-        _groundVortexDisc = new MeshInstance3D
-        {
-            Name = "GroundVortexDisc",
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            Mesh = new PlaneMesh
-            {
-                Size = new Vector2(2.0f, 2.0f),
-                Material = _groundDiscMat
-            }
-        };
-        AddChild(_groundVortexDisc);
-
-        // 2b. Camera-facing swirling black-violet halo disc so the vortex spiral reads bold from isometric side angles too!
-        _billboardDiscMat = new ShaderMaterial { Shader = _sharedVortexDiscShader };
-        _billboardVortexDisc = new MeshInstance3D
-        {
-            Name = "BillboardVortexDisc",
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            Mesh = new PlaneMesh
-            {
-                Size = new Vector2(2.0f, 2.0f),
-                Material = _billboardDiscMat
-            }
-        };
-        AddChild(_billboardVortexDisc);
-
-        // 3. Razor-thin electric-violet annihilation perimeter ring
-        _perimeterRingMat = new StandardMaterial3D
-        {
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            AlbedoColor = new Color(0.58f, 0.12f, 0.98f, 0.95f),
-            EmissionEnabled = true,
-            Emission = new Color(0.52f, 0.08f, 0.96f),
-            EmissionEnergyMultiplier = 3.8f
-        };
-        _perimeterRing = new MeshInstance3D
-        {
-            Name = "PerimeterAnnihilationRing",
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            Mesh = new TorusMesh
-            {
-                InnerRadius = 0.965f,
-                OuterRadius = 1.0f,
-                Rings = 40,
-                RingSegments = 8,
-                Material = _perimeterRingMat
-            }
-        };
-        AddChild(_perimeterRing);
-
-        // 4. Deep rich violet OmniLight3D rim-lighting the newly carved void edges
-        _voidLight = new OmniLight3D
-        {
-            Name = "AntimatterVioletLight",
-            LightColor = new Color(0.56f, 0.12f, 0.98f),
-            LightEnergy = 7.5f,
-            OmniRange = _radiusMeters * 3.0f,
-            OmniAttenuation = 1.4f,
-            ShadowEnabled = false
-        };
-        AddChild(_voidLight);
     }
 
-    private void BuildShrinkingVoidParticles()
+    private void BuildCustomLightingAndLightning()
     {
-        // Pure jet-black unshaded void chunks that pop across the circular zone, spiral inward, and rapidly shrink to 0!
+        // A. Custom Darkness-Well Negative Light: physically drains warm sunlight off surrounding carved walls & floor!
+        _darknessWellLight = new OmniLight3D
+        {
+            Name = "AntimatterDarknessWellLight",
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            LightNegative = true,
+            LightColor = new Color(1.0f, 0.96f, 0.88f),
+            LightEnergy = 4.6f,
+            OmniRange = _radiusMeters * 3.5f,
+            OmniAttenuation = 1.38f,
+            ShadowEnabled = false
+        };
+        AddChild(_darknessWellLight);
+
+        // B. Lightning-Synchronized Rim Flash Light: tightly attenuated so it illuminates carved 3D edges cleanly on bolt strikes
+        _lightningFlashLight = new OmniLight3D
+        {
+            Name = "AntimatterLightningFlashLight",
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            LightColor = new Color(0.64f, 0.34f, 1.0f),
+            LightEnergy = 8.5f,
+            OmniRange = _radiusMeters * 2.4f,
+            OmniAttenuation = 1.85f,
+            ShadowEnabled = false
+        };
+        AddChild(_lightningFlashLight);
+
+        // C. Dual-Layer Soft-Corona Custom 3D Branched Lightning (additive violet corona + blazing white-violet core)
+        _lightningGlowMesh = new ImmediateMesh();
+        _lightningGlowMat = new ShaderMaterial { Shader = _sharedLightningGlowShader };
+        _lightningGlowNode = new MeshInstance3D
+        {
+            Name = "AntimatterLightningGlow3D",
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            Mesh = _lightningGlowMesh,
+            MaterialOverride = _lightningGlowMat
+        };
+        AddChild(_lightningGlowNode);
+
+        _lightningCoreMesh = new ImmediateMesh();
+        _lightningCoreMat = new ShaderMaterial { Shader = _sharedLightningCoreShader };
+        _lightningCoreNode = new MeshInstance3D
+        {
+            Name = "AntimatterLightningCore3D",
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            Mesh = _lightningCoreMesh,
+            MaterialOverride = _lightningCoreMat
+        };
+        AddChild(_lightningCoreNode);
+
+        // 6 radial 3D bolts distributed cleanly around all quadrants so bolts visibly arc from any isometric camera angle
+        _radialBolts = new RadialBoltData[RadialBoltCount];
+        for (int i = 0; i < RadialBoltCount; i++)
+        {
+            float yaw = (i / (float)RadialBoltCount) * Mathf.Tau + (float)_rng.NextDouble() * 0.42f;
+            float elev = ((i % 2 == 0) ? 0.22f : -0.06f) + ((float)_rng.NextDouble() * 0.45f - 0.12f);
+            Vector3 dir = new Vector3(
+                MathF.Cos(yaw) * MathF.Cos(elev),
+                MathF.Sin(elev),
+                MathF.Sin(yaw) * MathF.Cos(elev)).Normalized();
+
+            // Active right from impact (0.00..0.05) and rippling through contraction so lightning feels immediate and alive
+            float startN = i < 4 ? (0.00f + i * 0.015f) : (0.26f + (i - 4) * 0.14f);
+            float endN = MathF.Min(0.84f, startN + 0.44f + (float)_rng.NextDouble() * 0.14f);
+
+            _radialBolts[i] = new RadialBoltData
+            {
+                OuterDir = dir,
+                StartNorm = startN,
+                EndNorm = endN,
+                OuterScale = 1.06f + (float)_rng.NextDouble() * 0.28f,
+                Seed = _rng.Next(1000, 99999)
+            };
+        }
+
+        // 3 curved surface-hugging 3D electric arcs dancing directly across the pitch-black 3D sphere (never a closed full circle!)
+        _surfaceArcs = new SurfaceArcData[SurfaceArcCount];
+        Vector3[] normals =
+        [
+            new Vector3(0.32f, 0.88f, 0.34f).Normalized(),
+            new Vector3(-0.74f, 0.46f, 0.48f).Normalized(),
+            new Vector3(0.45f, -0.35f, 0.82f).Normalized()
+        ];
+        for (int i = 0; i < SurfaceArcCount; i++)
+        {
+            Vector3 n = normals[i];
+            Vector3 a = n.Cross(MathF.Abs(n.Y) > 0.9f ? Vector3.Right : Vector3.Up).Normalized();
+            Vector3 b = n.Cross(a).Normalized();
+
+            _surfaceArcs[i] = new SurfaceArcData
+            {
+                AxisA = a,
+                AxisB = b,
+                ArcSpanRad = Mathf.DegToRad(72f + i * 16f), // partial open jagged electric arcs (72-104 deg), never closed rings!
+                SpinSpeed = (i % 2 == 0 ? 1f : -1f) * (3.8f + i * 1.3f),
+                Phase = (float)_rng.NextDouble() * Mathf.Tau,
+                StartNorm = 0.00f + i * 0.05f,
+                EndNorm = 0.78f - i * 0.06f,
+                Seed = _rng.Next(1000, 99999)
+            };
+        }
+    }
+
+    private void BuildShrinkingBlackParticles()
+    {
+        // Crisp matte pitch-black 3D particles distributed OUTSIDE the compact 3D sphere so they read clearly & shrink to 0!
         var blackMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            AlbedoColor = new Color(0.008f, 0.002f, 0.018f, 1.0f)
+            AlbedoColor = new Color(0.005f, 0.001f, 0.012f, 1.0f)
         };
         var blackMesh = new SphereMesh
         {
@@ -289,13 +374,13 @@ void fragment() {
         for (int i = 0; i < BlackParticleCount; i++)
         {
             float angle = (float)_rng.NextDouble() * Mathf.Tau;
-            // Distribute richly around the outer perimeter & circular disk so shrinking black dots pop clearly!
-            float rFrac = 0.34f + MathF.Pow((float)_rng.NextDouble(), 0.65f) * 0.96f;
+            // Start cleanly outside the 0.58*R black sphere (0.72..1.38*R) so every particle pops sharply against daylight & brick
+            float rFrac = 0.72f + MathF.Pow((float)_rng.NextDouble(), 0.78f) * 0.66f;
             float baseR = _radiusMeters * rFrac;
-            float height = ((float)_rng.NextDouble() * 2f - 1f) * _radiusMeters * 0.72f;
-            float delay = (float)_rng.NextDouble() * 0.16f;
-            float life = 0.34f + (float)_rng.NextDouble() * 0.42f;
-            float baseSize = _radiusMeters * (0.075f + (float)_rng.NextDouble() * 0.095f);
+            float height = ((float)_rng.NextDouble() * 2f - 1f) * _radiusMeters * 0.85f;
+            float delay = (float)_rng.NextDouble() * 0.06f;
+            float life = 0.36f + (float)_rng.NextDouble() * 0.38f;
+            float baseSize = _radiusMeters * (0.064f + (float)_rng.NextDouble() * 0.082f);
 
             Vector3 axis = new Vector3(
                 (float)_rng.NextDouble() * 2f - 1f,
@@ -305,78 +390,15 @@ void fragment() {
 
             _blackParticles[i] = new VoidParticle
             {
-                StartOffset = new Vector3(MathF.Cos(angle) * baseR, height, MathF.Sin(angle) * baseR),
                 BaseRadius = baseR,
                 BaseAngle = angle,
                 StartHeight = height,
-                SwirlSpeed = 3.2f + (float)_rng.NextDouble() * 4.4f,
+                SwirlSpeed = 2.6f + (float)_rng.NextDouble() * 3.8f,
                 DelaySec = delay,
                 LifeSec = life,
-                BaseSize = Math.Clamp(baseSize, 0.24f, 0.85f),
+                BaseSize = Math.Clamp(baseSize, 0.20f, 0.72f),
                 SpinAxis = axis,
-                SpinSpeed = 4.0f + (float)_rng.NextDouble() * 7.0f
-            };
-        }
-
-        // Smaller electric-violet / lavender accent motes swirling right alongside the shrinking black particles
-        var violetMat = new StandardMaterial3D
-        {
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            AlbedoColor = new Color(0.86f, 0.46f, 1.0f, 1.0f),
-            EmissionEnabled = true,
-            Emission = new Color(0.76f, 0.28f, 1.0f),
-            EmissionEnergyMultiplier = 3.8f
-        };
-        var violetMesh = new BoxMesh
-        {
-            Size = new Vector3(0.55f, 0.55f, 0.55f),
-            Material = violetMat
-        };
-
-        _violetMultiMesh = new MultiMesh
-        {
-            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
-            InstanceCount = VioletParticleCount,
-            Mesh = violetMesh
-        };
-        _violetParticlesNode = new MultiMeshInstance3D
-        {
-            Name = "ShrinkingVioletSparkParticles",
-            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            Multimesh = _violetMultiMesh
-        };
-        AddChild(_violetParticlesNode);
-
-        _violetParticles = new VoidParticle[VioletParticleCount];
-        for (int i = 0; i < VioletParticleCount; i++)
-        {
-            float angle = (float)_rng.NextDouble() * Mathf.Tau;
-            float rFrac = 0.45f + (float)_rng.NextDouble() * 0.85f;
-            float baseR = _radiusMeters * rFrac;
-            float height = ((float)_rng.NextDouble() * 2f - 1f) * _radiusMeters * 0.65f;
-            float delay = (float)_rng.NextDouble() * 0.14f;
-            float life = 0.30f + (float)_rng.NextDouble() * 0.38f;
-            float baseSize = _radiusMeters * (0.042f + (float)_rng.NextDouble() * 0.045f);
-
-            Vector3 axis = new Vector3(
-                (float)_rng.NextDouble() * 2f - 1f,
-                (float)_rng.NextDouble() * 2f - 1f,
-                (float)_rng.NextDouble() * 2f - 1f);
-            axis = axis.LengthSquared() > 1e-4f ? axis.Normalized() : Vector3.Up;
-
-            _violetParticles[i] = new VoidParticle
-            {
-                StartOffset = new Vector3(MathF.Cos(angle) * baseR, height, MathF.Sin(angle) * baseR),
-                BaseRadius = baseR,
-                BaseAngle = angle,
-                StartHeight = height,
-                SwirlSpeed = 4.5f + (float)_rng.NextDouble() * 5.2f,
-                DelaySec = delay,
-                LifeSec = life,
-                BaseSize = Math.Clamp(baseSize, 0.14f, 0.45f),
-                SpinAxis = axis,
-                SpinSpeed = 6.0f + (float)_rng.NextDouble() * 8.0f
+                SpinSpeed = 4.0f + (float)_rng.NextDouble() * 6.5f
             };
         }
     }
@@ -406,14 +428,15 @@ void fragment() {
         float rimIntensity = AntimatterMath.EvaluateVortexRimIntensity(elapsed, _durationSec);
         float collapsePhase = Math.Clamp((u - 0.58f) / 0.42f, 0f, 1f);
 
-        // 1. Update pitch-black event-horizon sphere (compact 3D depth core behind the billboard swirl)
-        if (coreRadius > 0.015f)
+        // 1. Compact, clean true-3D pitch-black singularity sphere (~0.58 * R, minimal purple rim)
+        float sphereRadius = coreRadius * 0.58f;
+        if (sphereRadius > 0.015f)
         {
             _coreSphere.Visible = true;
-            _coreSphere.Scale = Vector3.One * (coreRadius * 0.68f);
-            _coreSphere.Rotation = new Vector3(elapsed * 1.4f, elapsed * 5.8f, elapsed * 0.9f);
+            _coreSphere.Scale = Vector3.One * sphereRadius;
+            _coreSphere.Rotation = new Vector3(elapsed * 1.1f, elapsed * 4.2f, elapsed * 0.65f);
             _coreMat.SetShaderParameter("u_time", elapsed);
-            _coreMat.SetShaderParameter("u_rim_intensity", rimIntensity);
+            _coreMat.SetShaderParameter("u_rim_intensity", rimIntensity * 0.76f);
             _coreMat.SetShaderParameter("u_collapse", collapsePhase);
         }
         else
@@ -421,89 +444,267 @@ void fragment() {
             _coreSphere.Visible = false;
         }
 
-        // 2. Update dual swirling black-violet vortex discs (horizontal + camera-facing)
-        float discScale = coreRadius * 1.08f;
-        float discIntensity = Math.Clamp(rimIntensity * (1f - collapsePhase * 0.35f), 0f, 1.30f);
-        if (discScale > 0.02f && discIntensity > 0.02f)
-        {
-            _groundVortexDisc.Visible = true;
-            // Clamp just above floor plane if center is near ground so there is zero Z-fighting
-            float groundY = MathF.Max(-GlobalPosition.Y + 0.06f, -0.05f);
-            _groundVortexDisc.Position = new Vector3(0f, groundY, 0f);
-            _groundVortexDisc.Scale = new Vector3(discScale, 1f, discScale);
-            _groundDiscMat.SetShaderParameter("u_time", elapsed);
-            _groundDiscMat.SetShaderParameter("u_intensity", discIntensity);
-            _groundDiscMat.SetShaderParameter("u_collapse", collapsePhase);
+        // 2. Custom Soft-Corona Branched 3D Lightning (radial bolts + curved sphere-hugging electric arcs)
+        float lightningActivity = RebuildBranchedLightning(u, elapsed, sphereRadius);
 
-            // Face active camera and nudge just in front of _coreSphere so the crisp logarithmic spiral never gets depth-occluded
-            Camera3D? cam = GetViewport()?.GetCamera3D();
-            if (cam != null && GodotObject.IsInstanceValid(cam))
-            {
-                _billboardVortexDisc.Visible = true;
-                Vector3 toCam = (cam.GlobalPosition - GlobalPosition);
-                if (toCam.LengthSquared() > 1e-4f)
-                {
-                    Vector3 toCamDir = toCam.Normalized();
-                    Vector3 upRef = MathF.Abs(toCamDir.Y) > 0.95f ? Vector3.Forward : Vector3.Up;
-                    Basis faceBasis = Basis.LookingAt(-toCamDir, upRef);
-                    _billboardVortexDisc.Position = toCamDir * (coreRadius * 0.72f);
-                    // PlaneMesh lies in XZ with +Y normal; rotate +90deg around X so plane normal faces camera
-                    _billboardVortexDisc.GlobalBasis = faceBasis * new Basis(Vector3.Right, Mathf.Pi * 0.5f);
-                }
-                _billboardVortexDisc.Scale = new Vector3(discScale * 0.96f, 1f, discScale * 0.96f);
-                _billboardDiscMat.SetShaderParameter("u_time", elapsed * 1.15f + 0.6f);
-                _billboardDiscMat.SetShaderParameter("u_intensity", discIntensity * 0.96f);
-                _billboardDiscMat.SetShaderParameter("u_collapse", collapsePhase);
-            }
-            else
-            {
-                _billboardVortexDisc.Visible = false;
-            }
+        // 3. Custom 3D Scene Lighting VFX:
+        //    (a) Negative Darkness-Well Light visibly drains daylight off surrounding brick/steel/concrete walls
+        float darkEnvelope = u < 0.10f
+            ? u / 0.10f
+            : (u < 0.70f ? 1.0f : MathF.Max(0f, 1.0f - (u - 0.70f) / 0.28f));
+        _darknessWellLight.LightEnergy = 4.6f * darkEnvelope;
+
+        //    (b) Synchronized Lightning-Flash Rim Light: sharp white-violet pop at impact + dynamic electric flicker with bolts
+        float microFlicker = 0.62f + 0.38f * MathF.Abs(MathF.Sin(elapsed * 73.0f) * MathF.Cos(elapsed * 41.0f));
+        if (u < 0.09f)
+        {
+            float flash = MathF.Sin((u / 0.09f) * MathF.PI);
+            _lightningFlashLight.LightColor = new Color(0.86f, 0.72f, 1.0f);
+            _lightningFlashLight.LightEnergy = 13.5f * flash;
+        }
+        else if (u < 0.84f)
+        {
+            _lightningFlashLight.LightColor = new Color(0.56f, 0.22f, 1.0f);
+            _lightningFlashLight.LightEnergy = (1.5f + 7.2f * lightningActivity) * microFlicker * (1f - u * 0.35f);
         }
         else
         {
-            _groundVortexDisc.Visible = false;
-            _billboardVortexDisc.Visible = false;
+            float snap = MathF.Sin(Math.Clamp((u - 0.84f) / 0.14f, 0f, 1f) * MathF.PI);
+            _lightningFlashLight.LightColor = new Color(0.84f, 0.66f, 1.0f);
+            _lightningFlashLight.LightEnergy = 7.2f * snap;
         }
 
-        // 3. Expanding-then-snapping electric-violet annihilation boundary ring
-        if (u < 0.68f)
-        {
-            _perimeterRing.Visible = true;
-            float ringScale = u < 0.14f
-                ? Mathf.Lerp(_radiusMeters * 0.30f, _radiusMeters * 1.06f, u / 0.14f)
-                : Mathf.Lerp(_radiusMeters * 1.06f, _radiusMeters * 0.12f, MathF.Pow((u - 0.14f) / 0.54f, 1.55f));
-            float ringAlpha = u < 0.14f
-                ? 0.92f
-                : Math.Clamp(1.0f - (u - 0.14f) / 0.54f, 0f, 1f) * 0.88f;
-            float ringGroundY = MathF.Max(-GlobalPosition.Y + 0.09f, 0f);
-            _perimeterRing.Position = new Vector3(0f, ringGroundY, 0f);
-            _perimeterRing.Scale = new Vector3(ringScale, MathF.Max(0.25f, ringScale * 0.25f), ringScale);
-            _perimeterRingMat.AlbedoColor = new Color(0.58f, 0.12f, 0.98f, ringAlpha);
-            _perimeterRingMat.EmissionEnergyMultiplier = 3.8f * ringAlpha;
-        }
-        else
-        {
-            _perimeterRing.Visible = false;
-        }
-
-        // 4. Deep violet OmniLight3D pulse
-        _voidLight.LightEnergy = MathF.Max(0f, 8.5f * rimIntensity * (1f - u * 0.45f));
-
-        // 5. Update rapidly shrinking jet-black void particles + electric-violet spark motes
-        UpdateParticleMultiMesh(_blackMultiMesh, _blackParticles, elapsed);
-        UpdateParticleMultiMesh(_violetMultiMesh, _violetParticles, elapsed);
+        // 4. Crisp matte jet-black 3D void particles pulling inward & rapidly shrinking straight to 0
+        UpdateShrinkingBlackParticles(elapsed, sphereRadius);
     }
 
-    private void UpdateParticleMultiMesh(MultiMesh mm, VoidParticle[] particles, float elapsed)
+    private float RebuildBranchedLightning(float u, float elapsed, float sphereRadius)
     {
-        for (int i = 0; i < particles.Length; i++)
+        _lightningGlowMesh.ClearSurfaces();
+        _lightningCoreMesh.ClearSurfaces();
+
+        if (sphereRadius <= 0.06f || u > 0.86f)
         {
-            ref readonly VoidParticle p = ref particles[i];
+            _lightningGlowNode.Visible = false;
+            _lightningCoreNode.Visible = false;
+            return 0f;
+        }
+
+        Camera3D? cam = GetViewport()?.GetCamera3D();
+        Vector3 viewDir = (cam != null && GodotObject.IsInstanceValid(cam))
+            ? (cam.GlobalPosition - GlobalPosition).Normalized()
+            : Vector3.Up;
+
+        int flickerTick = (int)(elapsed * 20.0f);
+        float coreBaseW = Math.Clamp(_radiusMeters * 0.0068f, 0.015f, 0.036f);
+        float glowBaseW = coreBaseW * 3.4f;
+        float minY = -GlobalPosition.Y + 0.08f;
+
+        // Hoisted stackalloc buffers outside all loops (zero GC alloc, zero CA2014 stack-overflow warnings)
+        Span<Vector3> radialPts = stackalloc Vector3[13];
+        Span<Vector3> forkPts = stackalloc Vector3[6];
+        Span<Vector3> surfacePts = stackalloc Vector3[11];
+
+        bool started = false;
+        int activeCount = 0;
+
+        // Part A: Radial branched 3D bolts arcing from the 3D sphere outward to the freshly carved cavity rim
+        for (int b = 0; b < _radialBolts.Length; b++)
+        {
+            ref readonly RadialBoltData bolt = ref _radialBolts[b];
+            if (u < bolt.StartNorm || u > bolt.EndNorm)
+                continue;
+
+            int tickHash = HashInt(bolt.Seed + flickerTick * 73);
+            if ((tickHash & 7) == 0)
+                continue;
+
+            float bt = (u - bolt.StartNorm) / MathF.Max(0.05f, bolt.EndNorm - bolt.StartNorm);
+            float outerR = _radiusMeters * bolt.OuterScale * Mathf.Lerp(1.06f, 0.78f, bt);
+            float innerR = MathF.Max(0.14f, sphereRadius * 0.96f);
+            if (outerR <= innerR + 0.22f)
+                continue;
+
+            if (!started)
+            {
+                _lightningGlowMesh.SurfaceBegin(Mesh.PrimitiveType.Triangles);
+                _lightningCoreMesh.SurfaceBegin(Mesh.PrimitiveType.Triangles);
+                started = true;
+            }
+            activeCount++;
+
+            float driftYaw = HashSigned(bolt.Seed + flickerTick * 19) * 0.18f;
+            Vector3 dir = new Basis(Vector3.Up, driftYaw) * bolt.OuterDir;
+
+            Vector3 start = dir * innerR;
+            Vector3 end = dir * outerR;
+            if (start.Y < minY) start.Y = minY;
+            if (end.Y < minY) end.Y = minY;
+
+            BuildFractalPath(start, end, bolt.Seed + flickerTick * 131, _radiusMeters * 0.12f, minY, radialPts);
+            EmitTaperedLightningPolyline(_lightningGlowMesh, radialPts, viewDir, glowBaseW, glowBaseW * 0.22f);
+            EmitTaperedLightningPolyline(_lightningCoreMesh, radialPts, viewDir, coreBaseW, coreBaseW * 0.18f);
+
+            // Razor-thin secondary electric fork branching off mid-bolt
+            int forkIdx = 3 + (Math.Abs(tickHash) % 5);
+            Vector3 forkOrigin = radialPts[forkIdx];
+            Vector3 tangentA = dir.Cross(MathF.Abs(dir.Y) > 0.9f ? Vector3.Right : Vector3.Up).Normalized();
+            Vector3 tangentB = dir.Cross(tangentA).Normalized();
+            Vector3 forkDir = (dir * 0.62f
+                + tangentA * HashSigned(bolt.Seed + flickerTick * 41 + 3) * 0.88f
+                + tangentB * HashSigned(bolt.Seed + flickerTick * 59 + 7) * 0.68f).Normalized();
+            Vector3 forkEnd = forkOrigin + forkDir * (_radiusMeters * 0.34f);
+            if (forkEnd.Y < minY) forkEnd.Y = minY;
+
+            BuildFractalPath(forkOrigin, forkEnd, bolt.Seed + flickerTick * 197 + 11, _radiusMeters * 0.062f, minY, forkPts);
+            EmitTaperedLightningPolyline(_lightningGlowMesh, forkPts, viewDir, glowBaseW * 0.56f, glowBaseW * 0.12f);
+            EmitTaperedLightningPolyline(_lightningCoreMesh, forkPts, viewDir, coreBaseW * 0.52f, coreBaseW * 0.10f);
+        }
+
+        // Part B: Curved jagged surface-hugging 3D electric arcs dancing across the pitch-black 3D sphere (never a closed circle!)
+        float surfR = sphereRadius * 1.045f;
+        for (int a = 0; a < _surfaceArcs.Length; a++)
+        {
+            ref readonly SurfaceArcData arc = ref _surfaceArcs[a];
+            if (u < arc.StartNorm || u > arc.EndNorm)
+                continue;
+
+            int tickHash = HashInt(arc.Seed + flickerTick * 61);
+            if ((tickHash & 7) == 1)
+                continue;
+
+            if (!started)
+            {
+                _lightningGlowMesh.SurfaceBegin(Mesh.PrimitiveType.Triangles);
+                _lightningCoreMesh.SurfaceBegin(Mesh.PrimitiveType.Triangles);
+                started = true;
+            }
+            activeCount++;
+
+            float baseAngle = arc.Phase + elapsed * arc.SpinSpeed + HashSigned(arc.Seed + flickerTick * 23) * 0.18f;
+            Vector3 normal = arc.AxisA.Cross(arc.AxisB).Normalized();
+            int segCount = surfacePts.Length - 1;
+
+            for (int s = 0; s <= segCount; s++)
+            {
+                float frac = s / (float)segCount;
+                float ang = baseAngle + (frac - 0.5f) * arc.ArcSpanRad;
+                Vector3 radialDir = (arc.AxisA * MathF.Cos(ang) + arc.AxisB * MathF.Sin(ang)).Normalized();
+
+                float env = MathF.Sin(frac * MathF.PI);
+                float jRad = HashSigned(arc.Seed + flickerTick * 89 + s * 37) * (sphereRadius * 0.08f) * env;
+                float jLat = HashSigned(arc.Seed + flickerTick * 107 + s * 53) * (sphereRadius * 0.14f) * env;
+
+                Vector3 pt = radialDir * (surfR + MathF.Abs(jRad)) + normal * jLat;
+                if (pt.Y < minY) pt.Y = minY;
+                surfacePts[s] = pt;
+            }
+
+            EmitTaperedLightningPolyline(_lightningGlowMesh, surfacePts, viewDir, glowBaseW * 0.80f, glowBaseW * 0.38f);
+            EmitTaperedLightningPolyline(_lightningCoreMesh, surfacePts, viewDir, coreBaseW * 0.78f, coreBaseW * 0.34f);
+        }
+
+        if (started)
+        {
+            _lightningGlowMesh.SurfaceEnd();
+            _lightningCoreMesh.SurfaceEnd();
+            _lightningGlowNode.Visible = true;
+            _lightningCoreNode.Visible = true;
+
+            float env = u < 0.64f ? 1.0f : Math.Clamp(1f - (u - 0.64f) / 0.22f, 0f, 1f);
+            _lightningGlowMat.SetShaderParameter("u_intensity", env);
+            _lightningCoreMat.SetShaderParameter("u_intensity", env);
+            return Math.Clamp(activeCount / 5.0f, 0f, 1f) * env;
+        }
+
+        _lightningGlowNode.Visible = false;
+        _lightningCoreNode.Visible = false;
+        return 0f;
+    }
+
+    private static void BuildFractalPath(Vector3 start, Vector3 end, int seed, float maxDisplacement, float minY, Span<Vector3> pts)
+    {
+        int n = pts.Length - 1;
+        Vector3 axis = end - start;
+        Vector3 axisDir = axis.LengthSquared() > 1e-6f ? axis.Normalized() : Vector3.Right;
+        Vector3 tA = axisDir.Cross(MathF.Abs(axisDir.Y) > 0.9f ? Vector3.Right : Vector3.Up).Normalized();
+        Vector3 tB = axisDir.Cross(tA).Normalized();
+
+        pts[0] = start;
+        pts[n] = end;
+
+        for (int i = 1; i < n; i++)
+        {
+            float frac = i / (float)n;
+            float env = MathF.Sin(frac * MathF.PI);
+            float coarseA = HashSigned(seed + (i / 2) * 37) * 0.65f;
+            float coarseB = HashSigned(seed + (i / 2) * 53 + 17) * 0.65f;
+            float fineA = HashSigned(seed + i * 97 + 5) * 0.55f;
+            float fineB = HashSigned(seed + i * 113 + 29) * 0.55f;
+
+            Vector3 p = start.Lerp(end, frac) + (tA * (coarseA + fineA) + tB * (coarseB + fineB)) * (maxDisplacement * env);
+            if (p.Y < minY) p.Y = minY;
+            pts[i] = p;
+        }
+    }
+
+    private static void EmitTaperedLightningPolyline(ImmediateMesh mesh, ReadOnlySpan<Vector3> pts, Vector3 viewDir, float startHalfW, float endHalfW)
+    {
+        int n = pts.Length - 1;
+        for (int i = 0; i < n; i++)
+        {
+            float f0 = i / (float)n;
+            float f1 = (i + 1) / (float)n;
+            float w0 = Mathf.Lerp(startHalfW, endHalfW, f0);
+            float w1 = Mathf.Lerp(startHalfW, endHalfW, f1);
+
+            Vector3 p0 = pts[i];
+            Vector3 p1 = pts[i + 1];
+            Vector3 seg = p1 - p0;
+            Vector3 side = seg.Cross(viewDir);
+            Vector3 sideDir = side.LengthSquared() > 1e-6f ? side.Normalized() : Vector3.Up;
+
+            Vector3 a0 = p0 - sideDir * w0;
+            Vector3 b0 = p0 + sideDir * w0;
+            Vector3 a1 = p1 - sideDir * w1;
+            Vector3 b1 = p1 + sideDir * w1;
+
+            mesh.SurfaceSetUV(new Vector2(f0, 0f)); mesh.SurfaceAddVertex(a0);
+            mesh.SurfaceSetUV(new Vector2(f0, 1f)); mesh.SurfaceAddVertex(b0);
+            mesh.SurfaceSetUV(new Vector2(f1, 1f)); mesh.SurfaceAddVertex(b1);
+
+            mesh.SurfaceSetUV(new Vector2(f0, 0f)); mesh.SurfaceAddVertex(a0);
+            mesh.SurfaceSetUV(new Vector2(f1, 1f)); mesh.SurfaceAddVertex(b1);
+            mesh.SurfaceSetUV(new Vector2(f1, 0f)); mesh.SurfaceAddVertex(a1);
+        }
+    }
+
+    private static int HashInt(int x)
+    {
+        unchecked
+        {
+            x = ((x >> 16) ^ x) * 0x45d9f3b;
+            x = ((x >> 16) ^ x) * 0x45d9f3b;
+            x = (x >> 16) ^ x;
+            return x;
+        }
+    }
+
+    private static float HashSigned(int x)
+    {
+        int h = HashInt(x) & 0x7FFF;
+        return (h / 16383.5f) - 1.0f;
+    }
+
+    private void UpdateShrinkingBlackParticles(float elapsed, float sphereRadius)
+    {
+        for (int i = 0; i < _blackParticles.Length; i++)
+        {
+            ref readonly VoidParticle p = ref _blackParticles[i];
             float localT = elapsed - p.DelaySec;
             if (localT < 0f || localT >= p.LifeSec)
             {
-                mm.SetInstanceTransform(i, new Transform3D(Basis.Identity.Scaled(Vector3.Zero), Vector3.Zero));
+                _blackMultiMesh.SetInstanceTransform(i, new Transform3D(Basis.Identity.Scaled(Vector3.Zero), Vector3.Zero));
                 continue;
             }
 
@@ -511,24 +712,23 @@ void fragment() {
             float scaleNorm = AntimatterMath.EvaluateShrinkingParticleScale(age);
             if (scaleNorm <= 0.01f)
             {
-                mm.SetInstanceTransform(i, new Transform3D(Basis.Identity.Scaled(Vector3.Zero), Vector3.Zero));
+                _blackMultiMesh.SetInstanceTransform(i, new Transform3D(Basis.Identity.Scaled(Vector3.Zero), Vector3.Zero));
                 continue;
             }
 
-            // Spiral rapidly inward toward the singularity center while shrinking to nothing!
-            float pull = MathF.Pow(age, 1.35f);
-            float r = p.BaseRadius * MathF.Max(0.02f, 1.0f - pull * 0.88f);
+            float pull = MathF.Pow(age, 1.45f);
+            float minVisR = MathF.Max(0.18f, sphereRadius * 1.06f);
+            float r = Mathf.Lerp(p.BaseRadius, MathF.Min(p.BaseRadius * 0.45f, minVisR), pull);
             float theta = p.BaseAngle + p.SwirlSpeed * localT;
-            float y = p.StartHeight * (1.0f - pull * 0.82f);
+            float y = p.StartHeight * (1.0f - pull * 0.58f);
 
-            // Prevent particles from clipping below arena floor Y = 0
             float minLocalY = -GlobalPosition.Y + 0.08f;
             if (y < minLocalY) y = minLocalY;
 
             Vector3 pos = new(MathF.Cos(theta) * r, y, MathF.Sin(theta) * r);
             float worldSize = p.BaseSize * scaleNorm;
             Basis basis = new Basis(p.SpinAxis, p.SpinSpeed * localT).Scaled(Vector3.One * worldSize);
-            mm.SetInstanceTransform(i, new Transform3D(basis, pos));
+            _blackMultiMesh.SetInstanceTransform(i, new Transform3D(basis, pos));
         }
     }
 }

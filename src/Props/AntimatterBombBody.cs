@@ -64,10 +64,10 @@ public partial class AntimatterBombBody : Node3D
         var violetGlowMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            AlbedoColor = new Color(0.84f, 0.44f, 1.0f),
+            AlbedoColor = new Color(0.62f, 0.28f, 0.96f),
             EmissionEnabled = true,
-            Emission = new Color(0.74f, 0.22f, 1.0f),
-            EmissionEnergyMultiplier = 5.2f
+            Emission = new Color(0.46f, 0.12f, 0.88f),
+            EmissionEnergyMultiplier = 2.8f
         };
         var pitchVoidMat = new StandardMaterial3D
         {
@@ -249,11 +249,11 @@ public partial class AntimatterBombBody : Node3D
         };
         AddChild(_glowLight);
 
-        // Crisp black-violet trailing motes streaming upward behind the falling warhead
+        // Crisp pitch-black trailing motes with a subtle dark-violet hint behind the falling warhead
         var trailGrad = new Gradient();
-        trailGrad.AddPoint(0.0f, new Color(0.04f, 0.01f, 0.08f, 1.0f));
-        trailGrad.AddPoint(0.45f, new Color(0.45f, 0.10f, 0.85f, 0.90f));
-        trailGrad.AddPoint(1.0f, new Color(0.02f, 0.00f, 0.05f, 0.0f));
+        trailGrad.AddPoint(0.0f, new Color(0.02f, 0.005f, 0.04f, 1.0f));
+        trailGrad.AddPoint(0.45f, new Color(0.24f, 0.05f, 0.50f, 0.80f));
+        trailGrad.AddPoint(1.0f, new Color(0.01f, 0.00f, 0.03f, 0.0f));
 
         var trailMat = new StandardMaterial3D
         {
