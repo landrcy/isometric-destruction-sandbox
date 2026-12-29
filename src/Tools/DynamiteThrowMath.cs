@@ -13,8 +13,8 @@ public static class DynamiteThrowMath
 {
     public const float DefaultFuseDurationSec = 2.0f;
     public const float BlastRadiusMeters = 2.15f;
-    public const float BlastImpulse = 155.0f;
-    public const float StructuralDamage = 175.0f;
+    public const float BlastImpulse = 310.0f;
+    public const float StructuralDamage = 350.0f;
     public const float FireSplashRadius = 0.65f;
     public const float StickMassKg = 2.8f;
     public const float GlassBreakSpeedMps = 7.2f;

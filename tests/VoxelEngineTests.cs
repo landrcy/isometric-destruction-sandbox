@@ -1133,7 +1133,11 @@ public static class VoxelEngineTests
             Assert.Near(0.5f, DestructionSandbox.Tools.DynamiteThrowMath.EvaluateFuseFraction(1.0f), 1e-4f, "Mid-fuse == 0.5");
             Assert.Near(0.0f, DestructionSandbox.Tools.DynamiteThrowMath.EvaluateFuseFraction(0.0f), 1e-4f, "Detonation fuse == 0.0");
 
-            // 3. Compact dynamite explosion (2.15m) breaches terracotta brick wall cleanly & is strictly smaller than an Explosive Barrel (3.95m)!
+            // 3. Compact 2x-punch dynamite explosion (exact 2.15m radius, 350 dmg / 310 impulse) punches deep through brick & concrete while staying strictly smaller than an Explosive Barrel (3.95m)!
+            Assert.Near(2.15f, DestructionSandbox.Tools.DynamiteThrowMath.BlastRadiusMeters, 1e-4f, "Dynamite radius must remain compact at 2.15m");
+            Assert.Near(350.0f, DestructionSandbox.Tools.DynamiteThrowMath.StructuralDamage, 1e-3f, "Dynamite structural damage should be 2x stronger (350)");
+            Assert.Near(310.0f, DestructionSandbox.Tools.DynamiteThrowMath.BlastImpulse, 1e-3f, "Dynamite blast impulse should be 2x stronger (310)");
+
             var dynWorld = new VoxelWorldCore();
             VoxelShowcaseLayout layout = VoxelArchitectureBuilder.StampShowcaseCity(dynWorld);
             int initialCount = dynWorld.SolidVoxelCount;
@@ -1145,13 +1149,13 @@ public static class VoxelEngineTests
                 dynWorld,
                 blastPt,
                 DestructionSandbox.Tools.DynamiteThrowMath.BlastRadiusMeters,
-                DestructionSandbox.Tools.DynamiteThrowMath.StructuralDamage * 1.45f,
+                Math.Clamp(DestructionSandbox.Tools.DynamiteThrowMath.StructuralDamage * 1.45f, 80f, 560f),
                 Math.Clamp(4.0f + DestructionSandbox.Tools.DynamiteThrowMath.BlastImpulse * 0.020f, 5f, 12.5f),
                 simTime: 2.0f,
                 dynClusters,
                 outBrokenGlassCoords: dynGlass);
 
-            Assert.Greater(dynBroken, 60, $"Dynamite must breach a crisp brick wall hole (got {dynBroken} vox)");
+            Assert.Greater(dynBroken, 600, $"2x-stronger Dynamite must carve a deep compact brick breach (got {dynBroken} vox)");
             Assert.Greater(dynGlass.Count, 0, "Dynamite near East window must trigger connected glass cascade seeds");
 
             // Compare against full Explosive Barrel blast at the exact same spot
@@ -1160,13 +1164,13 @@ public static class VoxelEngineTests
             var barrelClusters = new List<DetachedVoxelCluster>(18);
             int barrelBroken = VoxelDestructionSolver.ApplyBlast(
                 barrelWorld, blastPt, 3.95f, 265f * 1.45f, 9.5f, simTime: 2.0f, barrelClusters);
-            Assert.Less(dynBroken, barrelBroken, $"Dynamite breach ({dynBroken}) must be strictly smaller than Explosive Barrel ({barrelBroken})");
+            Assert.Less(dynBroken, barrelBroken, $"Dynamite breach ({dynBroken}) must remain strictly smaller than Explosive Barrel ({barrelBroken})");
 
             // 4. Lossless Time Rewind restores 100% of dynamite blast voxels
             dynWorld.CommitAtTime(0.5f);
             Assert.Equal(initialCount, dynWorld.SolidVoxelCount, "Rewind must restore 100% of Dynamite blast voxels");
 
-            return $"arc err<0.01m, fuse=2.0s, small breach={dynBroken} vox (< barrel {barrelBroken} vox), glass seeds={dynGlass.Count}, 100% rewind";
+            return $"arc err<0.01m, fuse=2.0s, r=2.15m (2x punch), compact breach={dynBroken} vox (< barrel {barrelBroken} vox), glass seeds={dynGlass.Count}, 100% rewind";
         });
     }
 }
