@@ -28,6 +28,7 @@ public partial class ToolController : Node3D
     private BarrelTool _barrelTool = null!;
     private FireTool _fireTool = null!;
     private AnvilTool _anvilTool = null!;
+    private DynamiteTool _dynamiteTool = null!;
 
     private IDemolitionTool? _activeHandler;
     private PropManager? _boundPropManager;
@@ -37,6 +38,7 @@ public partial class ToolController : Node3D
     public FireTool Fire => _fireTool;
     public AnvilTool Anvil => _anvilTool;
     public GodHandTool GodHand => _godHandTool;
+    public DynamiteTool Dynamite => _dynamiteTool;
     public int ArmedC4Count => (_c4Tool?.ArmedCount ?? 0) + (_barrelTool?.PlacedBarrelCount ?? 0);
     public event Action<int>? ArmedC4CountChanged;
 
@@ -56,6 +58,7 @@ public partial class ToolController : Node3D
         _barrelTool = new BarrelTool();
         _fireTool = new FireTool();
         _anvilTool = new AnvilTool();
+        _dynamiteTool = new DynamiteTool();
 
         RegisterTool(_cannonTool);
         RegisterTool(_c4Tool);
@@ -66,6 +69,7 @@ public partial class ToolController : Node3D
         RegisterTool(_barrelTool);
         RegisterTool(_fireTool);
         RegisterTool(_anvilTool);
+        RegisterTool(_dynamiteTool);
 
         _c4Tool.ArmedCountChanged += OnC4CountChanged;
         _barrelTool.PlacedBarrelCountChanged += OnC4CountChanged;
@@ -169,6 +173,7 @@ public partial class ToolController : Node3D
     {
         foreach (var tool in _tools.Values)
             tool.ClearActiveState();
+        _dynamiteTool?.ClearAllSticks();
     }
 
     /// <summary>
@@ -275,7 +280,7 @@ public partial class ToolController : Node3D
         if (services.ActiveMode != SandboxMode.Tool)
             return;
 
-        // Quick-select focused voxel tools 1..5 (Barrel, Fire, Metal Anvil, Water, God Hand)
+        // Quick-select focused voxel tools 1..6 (Barrel, Fire, Metal Anvil, Water, God Hand, Dynamite)
         if (@event is InputEventKey key && key.Pressed && !key.Echo && !key.CtrlPressed && !key.AltPressed && !key.MetaPressed)
         {
             ToolKind? hotkeyTool = key.Keycode switch
@@ -285,6 +290,7 @@ public partial class ToolController : Node3D
                 Key.Key3 => ToolKind.MetalAnvil,
                 Key.Key4 => ToolKind.WaterTool,
                 Key.Key5 => ToolKind.GodHand,
+                Key.Key6 => ToolKind.Dynamite,
                 _ => null
             };
             if (hotkeyTool.HasValue)

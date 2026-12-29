@@ -39,7 +39,8 @@ public enum ToolKind
     DropWeight = 5,
     ExplosiveBarrel = 6,
     SpawnFire = 7,
-    MetalAnvil = 8
+    MetalAnvil = 8,
+    Dynamite = 9
 }
 
 public enum WaterMode

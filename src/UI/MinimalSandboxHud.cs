@@ -945,6 +945,12 @@ public partial class MinimalSandboxHud : CanvasLayer
                 "[5] God Hand",
                 "Left-drag chunks/props to lift & slam (R/F height) · Hold-drag buildings to rip & carry · Right-click empty-handed for Telekinetic Shockwave Punch",
                 new Color(0.14f, 0.85f, 0.96f, 1.0f)
+            ),
+            (
+                ToolKind.Dynamite,
+                "[6] Dynamite",
+                "Left-click to throw a bouncing dynamite stick (2s sparking fuse, small explosion) · Right-click for gentle close lob",
+                new Color(0.86f, 0.20f, 0.14f, 1.0f)
             )
         ];
 

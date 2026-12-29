@@ -1110,5 +1110,63 @@ public static class VoxelEngineTests
 
             return $"wall rip={rippedCount} vox ({rippedClusters[0].DominantMaterial}, {rippedClusters[0].TotalMassKg:F0} kg), glass rip={rippedGlass} -> cascade={cascadeAfterRip} vox, 100% rewind";
         });
+
+        runner.Run(Suite, "Throwable Dynamite: exact ballistic throw arc, 2.0s fuse burn, compact wall breach (< barrel) & lossless rewind", () =>
+        {
+            // 1. Exact closed-form parabolic arc hits aimed target for both standard throw and right-click close lob
+            Vector3 camPos = new(24f, 18f, 24f);
+            Vector3 wallTarget = new(14.3f, 2.1f, 5.2f);
+
+            foreach (bool shortLob in new[] { false, true })
+            {
+                Vector3 origin = DestructionSandbox.Tools.DynamiteThrowMath.ComputeThrowOrigin(wallTarget, camPos, shortLob);
+                Vector3 vel = DestructionSandbox.Tools.DynamiteThrowMath.SolveBallisticThrow(origin, wallTarget, shortLob, out float flightT);
+                Assert.InRange(flightT, 0.35f, 0.85f, $"Dynamite flight time must leave >1.15s of 2.0s fuse for bounce/roll (got {flightT:F2}s)");
+
+                Vector3 landed = DestructionSandbox.Tools.DynamiteThrowMath.SampleArcPoint(origin, vel, flightT);
+                float err = Vector3.Distance(landed, wallTarget);
+                Assert.Less(err, 0.01f, $"Ballistic throw (shortLob={shortLob}) must reach aimed target cleanly (err={err:F4}m)");
+            }
+
+            // 2. Fuse burn fraction monotonically shrinks from 1.0 -> 0.5 -> 0.0 over 2.0s
+            Assert.Near(1.0f, DestructionSandbox.Tools.DynamiteThrowMath.EvaluateFuseFraction(2.0f), 1e-4f, "Fresh fuse == 1.0");
+            Assert.Near(0.5f, DestructionSandbox.Tools.DynamiteThrowMath.EvaluateFuseFraction(1.0f), 1e-4f, "Mid-fuse == 0.5");
+            Assert.Near(0.0f, DestructionSandbox.Tools.DynamiteThrowMath.EvaluateFuseFraction(0.0f), 1e-4f, "Detonation fuse == 0.0");
+
+            // 3. Compact dynamite explosion (2.15m) breaches terracotta brick wall cleanly & is strictly smaller than an Explosive Barrel (3.95m)!
+            var dynWorld = new VoxelWorldCore();
+            VoxelShowcaseLayout layout = VoxelArchitectureBuilder.StampShowcaseCity(dynWorld);
+            int initialCount = dynWorld.SolidVoxelCount;
+            Vector3 blastPt = new(14.32f, 2.05f, 5.95f);
+
+            var dynClusters = new List<DetachedVoxelCluster>(18);
+            var dynGlass = new List<VoxelCoord>(64);
+            int dynBroken = VoxelDestructionSolver.ApplyBlast(
+                dynWorld,
+                blastPt,
+                DestructionSandbox.Tools.DynamiteThrowMath.BlastRadiusMeters,
+                DestructionSandbox.Tools.DynamiteThrowMath.StructuralDamage * 1.45f,
+                Math.Clamp(4.0f + DestructionSandbox.Tools.DynamiteThrowMath.BlastImpulse * 0.020f, 5f, 12.5f),
+                simTime: 2.0f,
+                dynClusters,
+                outBrokenGlassCoords: dynGlass);
+
+            Assert.Greater(dynBroken, 60, $"Dynamite must breach a crisp brick wall hole (got {dynBroken} vox)");
+            Assert.Greater(dynGlass.Count, 0, "Dynamite near East window must trigger connected glass cascade seeds");
+
+            // Compare against full Explosive Barrel blast at the exact same spot
+            var barrelWorld = new VoxelWorldCore();
+            VoxelArchitectureBuilder.StampShowcaseCity(barrelWorld);
+            var barrelClusters = new List<DetachedVoxelCluster>(18);
+            int barrelBroken = VoxelDestructionSolver.ApplyBlast(
+                barrelWorld, blastPt, 3.95f, 265f * 1.45f, 9.5f, simTime: 2.0f, barrelClusters);
+            Assert.Less(dynBroken, barrelBroken, $"Dynamite breach ({dynBroken}) must be strictly smaller than Explosive Barrel ({barrelBroken})");
+
+            // 4. Lossless Time Rewind restores 100% of dynamite blast voxels
+            dynWorld.CommitAtTime(0.5f);
+            Assert.Equal(initialCount, dynWorld.SolidVoxelCount, "Rewind must restore 100% of Dynamite blast voxels");
+
+            return $"arc err<0.01m, fuse=2.0s, small breach={dynBroken} vox (< barrel {barrelBroken} vox), glass seeds={dynGlass.Count}, 100% rewind";
+        });
     }
 }

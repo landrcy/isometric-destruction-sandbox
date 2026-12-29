@@ -395,6 +395,8 @@ public partial class SandboxServices : Node
         }
     }
 
+    public event Action<BlastEvent>? BlastTriggered;
+
     /// <summary>
     /// Unified cross-engine blast dispatch: damages structures, injects real 3D volumetric
     /// fireball + smoke shockwave + dust + ground scorch, splashes fire, chain-detonates
@@ -405,14 +407,16 @@ public partial class SandboxServices : Node
         var gOrigin = new Vector3(blast.WorldOrigin.X, blast.WorldOrigin.Y, blast.WorldOrigin.Z);
         Structural?.ApplyBlast(blast);
         Props?.ApplyBlastToProps(blast);
+        BlastTriggered?.Invoke(blast);
         FluidWater?.ApplyBlastImpulse(blast);
 
-        // Inject crisp punchy fireball + shockwave + light translucent dust (never blanks out voxel rubble!)
-        float fireballRadius = Mathf.Clamp(blast.Radius * 0.54f, 1.8f, 4.2f);
-        ElementalFire?.InjectExplosionVolume(gOrigin, fireballRadius, 4.2f, 1.65f, Mathf.Clamp(blast.Impulse * 0.045f, 12f, 26f));
-        ElementalFire?.SpawnExplosionBoom(gOrigin, blast.Radius * 0.85f, blast.Impulse);
-        ElementalFire?.SpawnDustPlume(gOrigin, blast.Radius * 0.85f, 0.72f, new Color(0.68f, 0.64f, 0.59f));
-        ElementalFire?.SpawnGroundScorch(new Vector3(gOrigin.X, 0.02f, gOrigin.Z), blast.Radius * 0.80f);
+        // Inject crisp punchy fireball + shockwave + light translucent dust (compact for small dynamite blasts!)
+        float fireballRadius = Mathf.Clamp(blast.Radius * 0.54f, 1.15f, 4.2f);
+        float boomScale = blast.Radius <= 2.4f ? 0.72f : 0.85f;
+        ElementalFire?.InjectExplosionVolume(gOrigin, fireballRadius, 4.0f, 1.55f, Mathf.Clamp(blast.Impulse * 0.045f, 10f, 26f));
+        ElementalFire?.SpawnExplosionBoom(gOrigin, blast.Radius * boomScale, blast.Impulse);
+        ElementalFire?.SpawnDustPlume(gOrigin, blast.Radius * 0.82f, blast.Radius <= 2.4f ? 0.52f : 0.72f, new Color(0.68f, 0.64f, 0.59f));
+        ElementalFire?.SpawnGroundScorch(new Vector3(gOrigin.X, 0.02f, gOrigin.Z), blast.Radius * 0.78f);
 
         if (blast.FireSplashRadius > 0.25f)
         {
@@ -421,7 +425,7 @@ public partial class SandboxServices : Node
                 voxel.IgniteVoxelsAt(gOrigin, blast.FireSplashRadius * 0.85f, 2.0f);
         }
 
-        float trauma = Mathf.Clamp(blast.Radius / 10.5f, 0.28f, 1.0f);
+        float trauma = Mathf.Clamp(blast.Radius / 10.5f, 0.16f, 1.0f);
         Camera?.AddTrauma(trauma);
         if (blast.Radius >= 5.0f)
             TriggerMicroHitstop(0.055f);

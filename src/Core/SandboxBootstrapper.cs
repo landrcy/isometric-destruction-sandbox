@@ -164,6 +164,9 @@ public partial class SandboxBootstrapper : Node3D
     private string? _godHandVerifyDir;
     private int _godHandVerifyFrame;
     private int _godHandInitialVoxels;
+    private string? _dynamiteVerifyDir;
+    private int _dynamiteVerifyFrame;
+    private int _dynamiteInitialVoxels;
 
     public override void _Ready()
     {
@@ -194,6 +197,22 @@ public partial class SandboxBootstrapper : Node3D
         services.Camera?.SetLensMode(CameraLensMode.TelephotoIsometric);
         services.Camera?.FocusOn(new Vector3(0f, 2.0f, 0f), 46.0f);
         services.QuickSaveSnapshot();
+
+        // 5b. Check for fast 4-shot Throwable Dynamite visual QA (--verify-dynamite=<dir>)
+        _dynamiteVerifyDir = ParseCliDirArg("--verify-dynamite");
+        if (!string.IsNullOrWhiteSpace(_dynamiteVerifyDir))
+        {
+            Directory.CreateDirectory(_dynamiteVerifyDir);
+            _dynamiteVerifyFrame = 0;
+            _dynamiteInitialVoxels = (services.Structural as IVoxelSandboxEngine)?.TotalSolidVoxels ?? 0;
+            services.Governor.AutoGovernorEnabled = false;
+            services.ApplyQualityTier(QualityTier.High);
+            services.SetTool(ToolKind.Dynamite);
+            if (!services.HudVisible)
+                services.ToggleHudVisible();
+            GD.Print($"[SandboxBootstrapper] Dynamite verify armed (initial_voxels={_dynamiteInitialVoxels}) -> {_dynamiteVerifyDir}");
+            return;
+        }
 
         // 6. Check for fast 5-shot God Hand + Connected Glass Cascade verification (--verify-godhand-glass=<dir>)
         _godHandVerifyDir = ParseCliDirArg("--verify-godhand-glass");
@@ -271,6 +290,12 @@ public partial class SandboxBootstrapper : Node3D
 
     public override void _Process(double delta)
     {
+        if (!string.IsNullOrWhiteSpace(_dynamiteVerifyDir))
+        {
+            StepDynamiteVerify();
+            return;
+        }
+
         if (!string.IsNullOrWhiteSpace(_godHandVerifyDir))
         {
             StepGodHandGlassVerify();
@@ -782,6 +807,91 @@ public partial class SandboxBootstrapper : Node3D
         Image? img = CaptureRawViewportImage();
         if (img != null)
             img.SaveJpg(Path.Combine(_galleryDir, fileName), 0.94f);
+    }
+
+    private void StepDynamiteVerify()
+    {
+        var services = SandboxServices.Instance;
+        if (services == null || string.IsNullOrWhiteSpace(_dynamiteVerifyDir))
+        {
+            _dynamiteVerifyDir = null;
+            return;
+        }
+
+        IVoxelSandboxEngine? voxel = services.Structural as IVoxelSandboxEngine;
+        DestructionSandbox.Tools.DynamiteTool? dynamite = DestructionSandbox.Tools.ToolController.Instance?.Dynamite;
+        int f = _dynamiteVerifyFrame;
+
+        if (f == 0)
+        {
+            SetCinemaCamera(services, new Vector3(-0.8f, 2.8f, -1.2f), 43.0f, 44.0f, -34.0f);
+            services.ApplyLightingPreset(LightingPresetKind.DaylightPhotoStudio);
+            services.SetTool(ToolKind.Dynamite);
+            if (!services.HudVisible)
+                services.ToggleHudVisible();
+        }
+        else if (f == 4)
+        {
+            // Shot 1: Overview HUD with [6] Dynamite active
+            SaveVerifyShot(_dynamiteVerifyDir, "01_hud_dynamite_active.jpg");
+            if (services.HudVisible)
+                services.ToggleHudVisible();
+            SetCinemaCamera(services, new Vector3(14.9f, 1.9f, 5.4f), 8.2f, 48.0f, -22.0f);
+        }
+        else if (f == 6)
+        {
+            // Throw #1: close lob right to the East brick wall base -> bounces & sizzles with 2.0s fuse!
+            dynamite?.ThrowDynamite(
+                origin: new Vector3(17.8f, 3.0f, 7.6f),
+                target: new Vector3(14.75f, 0.45f, 5.95f),
+                shortLob: true);
+        }
+        else if (f == 12)
+        {
+            // Throw #2: dynamic mid-air throw arcing toward East brick wall & window!
+            dynamite?.ThrowDynamite(
+                origin: new Vector3(19.2f, 3.9f, 7.2f),
+                target: new Vector3(14.55f, 1.95f, 4.85f),
+                shortLob: false);
+        }
+        else if (f == 18)
+        {
+            // Shot 2: Close-up showing tumbling red 3-stick dynamite bundles with burning sparking fuses & smoke wisps
+            SaveVerifyShot(_dynamiteVerifyDir, "02_dynamite_arc_and_fuse.jpg");
+            GD.Print($"[DYNAMITE_VERIFY] mid_fuse active_sticks={dynamite?.ActiveDynamiteCount ?? 0}, voxels={voxel?.TotalSolidVoxels ?? 0}");
+        }
+        else if (f == 58)
+        {
+            // Shot 3: ~2.17s post-throw — right after 2.0s fuse detonates in a crisp compact breach + glass cascade!
+            SaveVerifyShot(_dynamiteVerifyDir, "03_dynamite_boom_breach.jpg");
+            GD.Print($"[DYNAMITE_VERIFY] post_boom voxels={voxel?.TotalSolidVoxels ?? 0}, delta={_dynamiteInitialVoxels - (voxel?.TotalSolidVoxels ?? 0)}, glass_cascade={voxel?.GlassCascadeShattersCount ?? 0}, islands={voxel?.ActiveVoxelIslandCount ?? 0}, active_sticks={dynamite?.ActiveDynamiteCount ?? 0}");
+
+            // Engage continuous Time Rewind back to t=0
+            if (services.TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw)
+                rw.RewindSpeedMultiplier = 3.8f;
+            services.TimeRewind?.SetRewindHeld(true);
+            SetCinemaCamera(services, new Vector3(-0.8f, 2.8f, -1.2f), 43.0f, 44.0f, -34.0f);
+            if (!services.HudVisible)
+                services.ToggleHudVisible();
+        }
+        else if (f == 82)
+        {
+            services.TimeRewind?.SetRewindHeld(false);
+            if (services.TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw)
+                rw.RewindSpeedMultiplier = 1.8f;
+        }
+        else if (f == 85)
+        {
+            // Shot 4: Lossless Time Rewind fully restored (exact voxel match, 0 active sticks, 0 islands)
+            SaveVerifyShot(_dynamiteVerifyDir, "04_dynamite_rewind_restored.jpg");
+            int finalVoxels = voxel?.TotalSolidVoxels ?? 0;
+            GD.Print($"[DYNAMITE_VERIFY_DONE] initial_voxels={_dynamiteInitialVoxels}, final_voxels={finalVoxels}, delta={finalVoxels - _dynamiteInitialVoxels}, active_sticks={dynamite?.ActiveDynamiteCount ?? 0}, islands={voxel?.ActiveVoxelIslandCount ?? 0}");
+            _dynamiteVerifyDir = null;
+            GetTree().Quit(0);
+            return;
+        }
+
+        _dynamiteVerifyFrame++;
     }
 
     private void StepGodHandGlassVerify()
