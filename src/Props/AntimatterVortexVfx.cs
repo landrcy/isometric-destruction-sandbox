@@ -240,22 +240,22 @@ void fragment() {
             PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
             LightNegative = true,
             LightColor = new Color(1.0f, 0.96f, 0.88f),
-            LightEnergy = 4.6f,
-            OmniRange = _radiusMeters * 3.5f,
-            OmniAttenuation = 1.38f,
+            LightEnergy = 5.2f,
+            OmniRange = _radiusMeters * 3.8f,
+            OmniAttenuation = 1.35f,
             ShadowEnabled = false
         };
         AddChild(_darknessWellLight);
 
-        // B. Lightning-Synchronized Rim Flash Light: tightly attenuated so it illuminates carved 3D edges cleanly on bolt strikes
+        // B. Lightning-Synchronized Rim Flash Light: reaches cleanly past the full-radius black sphere to highlight cut 3D edges
         _lightningFlashLight = new OmniLight3D
         {
             Name = "AntimatterLightningFlashLight",
             PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
             LightColor = new Color(0.64f, 0.34f, 1.0f),
-            LightEnergy = 8.5f,
-            OmniRange = _radiusMeters * 2.4f,
-            OmniAttenuation = 1.85f,
+            LightEnergy = 9.0f,
+            OmniRange = _radiusMeters * 3.0f,
+            OmniAttenuation = 1.75f,
             ShadowEnabled = false
         };
         AddChild(_lightningFlashLight);
@@ -374,12 +374,12 @@ void fragment() {
         for (int i = 0; i < BlackParticleCount; i++)
         {
             float angle = (float)_rng.NextDouble() * Mathf.Tau;
-            // Start cleanly outside the 0.58*R black sphere (0.72..1.38*R) so every particle pops sharply against daylight & brick
-            float rFrac = 0.72f + MathF.Pow((float)_rng.NextDouble(), 0.78f) * 0.66f;
+            // Start cleanly outside the full-coverage 1.03..1.09*R black sphere so every particle pops sharply around the rim
+            float rFrac = 1.08f + MathF.Pow((float)_rng.NextDouble(), 0.72f) * 0.48f;
             float baseR = _radiusMeters * rFrac;
-            float height = ((float)_rng.NextDouble() * 2f - 1f) * _radiusMeters * 0.85f;
+            float height = ((float)_rng.NextDouble() * 2f - 1f) * _radiusMeters * 1.05f;
             float delay = (float)_rng.NextDouble() * 0.06f;
-            float life = 0.36f + (float)_rng.NextDouble() * 0.38f;
+            float life = 0.38f + (float)_rng.NextDouble() * 0.40f;
             float baseSize = _radiusMeters * (0.064f + (float)_rng.NextDouble() * 0.082f);
 
             Vector3 axis = new Vector3(
@@ -428,8 +428,8 @@ void fragment() {
         float rimIntensity = AntimatterMath.EvaluateVortexRimIntensity(elapsed, _durationSec);
         float collapsePhase = Math.Clamp((u - 0.58f) / 0.42f, 0f, 1f);
 
-        // 1. Compact, clean true-3D pitch-black singularity sphere (~0.58 * R, minimal purple rim)
-        float sphereRadius = coreRadius * 0.58f;
+        // 1. Full-coverage true-3D pitch-black singularity sphere (1.03..1.09 * R at start & deletion, then collapses to 0!)
+        float sphereRadius = coreRadius * 1.03f;
         if (sphereRadius > 0.015f)
         {
             _coreSphere.Visible = true;
@@ -449,10 +449,10 @@ void fragment() {
 
         // 3. Custom 3D Scene Lighting VFX:
         //    (a) Negative Darkness-Well Light visibly drains daylight off surrounding brick/steel/concrete walls
-        float darkEnvelope = u < 0.10f
-            ? u / 0.10f
+        float darkEnvelope = u < 0.06f
+            ? 0.55f + 0.45f * (u / 0.06f)
             : (u < 0.70f ? 1.0f : MathF.Max(0f, 1.0f - (u - 0.70f) / 0.28f));
-        _darknessWellLight.LightEnergy = 4.6f * darkEnvelope;
+        _darknessWellLight.LightEnergy = 5.2f * darkEnvelope;
 
         //    (b) Synchronized Lightning-Flash Rim Light: sharp white-violet pop at impact + dynamic electric flicker with bolts
         float microFlicker = 0.62f + 0.38f * MathF.Abs(MathF.Sin(elapsed * 73.0f) * MathF.Cos(elapsed * 41.0f));
@@ -520,8 +520,8 @@ void fragment() {
                 continue;
 
             float bt = (u - bolt.StartNorm) / MathF.Max(0.05f, bolt.EndNorm - bolt.StartNorm);
-            float outerR = _radiusMeters * bolt.OuterScale * Mathf.Lerp(1.06f, 0.78f, bt);
-            float innerR = MathF.Max(0.14f, sphereRadius * 0.96f);
+            float innerR = MathF.Max(0.14f, sphereRadius * 0.99f);
+            float outerR = MathF.Max(innerR + _radiusMeters * 0.34f, sphereRadius * bolt.OuterScale * Mathf.Lerp(1.32f, 1.15f, bt));
             if (outerR <= innerR + 0.22f)
                 continue;
 
@@ -562,7 +562,7 @@ void fragment() {
         }
 
         // Part B: Curved jagged surface-hugging 3D electric arcs dancing across the pitch-black 3D sphere (never a closed circle!)
-        float surfR = sphereRadius * 1.045f;
+        float surfR = sphereRadius * 1.028f;
         for (int a = 0; a < _surfaceArcs.Length; a++)
         {
             ref readonly SurfaceArcData arc = ref _surfaceArcs[a];
@@ -717,10 +717,10 @@ void fragment() {
             }
 
             float pull = MathF.Pow(age, 1.45f);
-            float minVisR = MathF.Max(0.18f, sphereRadius * 1.06f);
-            float r = Mathf.Lerp(p.BaseRadius, MathF.Min(p.BaseRadius * 0.45f, minVisR), pull);
+            float targetR = MathF.Max(0.22f, sphereRadius * 1.05f);
+            float r = Mathf.Lerp(p.BaseRadius, MathF.Min(p.BaseRadius * 0.90f, targetR), pull);
             float theta = p.BaseAngle + p.SwirlSpeed * localT;
-            float y = p.StartHeight * (1.0f - pull * 0.58f);
+            float y = p.StartHeight * (1.0f - pull * 0.52f);
 
             float minLocalY = -GlobalPosition.Y + 0.08f;
             if (y < minLocalY) y = minLocalY;

@@ -45,10 +45,10 @@ public static class AntimatterMath
     }
 
     /// <summary>
-    /// Evaluates the WorldBox-inspired super-black violet vortex core radius over time:
-    ///   - 0.00..0.15 normalized: explosive snap open (0.08 -&gt; 1.04 * R)
-    ///   - 0.15..0.62 normalized: swirling black-violet event horizon holding with eerie pull pulse (1.04 -&gt; 0.86 * R)
-    ///   - 0.62..1.00 normalized: rapid vacuum implosion collapse straight down to 0.0
+    /// Evaluates the true-3D pitch-black Antimatter sphere radius over time:
+    ///   - 0.00..0.16 normalized: starts ALREADY covering 100% of the deletion radius (1.00 -&gt; 1.06 * R) at impact/erasure
+    ///   - 0.16..0.58 normalized: holds full-coverage gravity well over the erased area before starting to contract (1.06 -&gt; 0.78 * R)
+    ///   - 0.58..1.00 normalized: rapid vacuum implosion collapse straight down to 0.0, unveiling the razor-clean carved void
     /// </summary>
     public static float EvaluateVortexCoreScale(float elapsedSec, float radiusMeters, float durationSec = VortexDurationSec)
     {
@@ -56,27 +56,27 @@ public static class AntimatterMath
             return 0f;
 
         float u = elapsedSec / durationSec;
-        if (u <= 0f) return radiusMeters * 0.08f;
+        if (u <= 0f) return radiusMeters * 1.00f;
         if (u >= 1f) return 0f;
 
-        if (u < 0.15f)
+        if (u < 0.16f)
         {
-            float t = u / 0.15f;
-            float easeOut = 1f - MathF.Pow(1f - t, 3f);
-            return radiusMeters * (0.08f + 0.96f * easeOut);
+            float t = u / 0.16f;
+            float easeOut = 1f - MathF.Pow(1f - t, 2.6f);
+            return radiusMeters * (1.00f + 0.06f * easeOut);
         }
 
-        if (u < 0.62f)
+        if (u < 0.58f)
         {
-            float t = (u - 0.15f) / 0.47f;
-            float pulse = MathF.Sin(t * MathF.PI * 5.0f) * 0.032f;
-            float hold = 1.04f - 0.18f * t;
+            float t = (u - 0.16f) / 0.42f;
+            float pulse = MathF.Sin(t * MathF.PI * 4.0f) * 0.018f;
+            float hold = 1.06f - 0.28f * (t * t);
             return radiusMeters * MathF.Max(0.1f, hold + pulse);
         }
 
-        float collapseT = (u - 0.62f) / 0.38f;
-        float snap = 1f - MathF.Pow(collapseT, 2.35f);
-        return radiusMeters * 0.86f * MathF.Max(0f, snap);
+        float collapseT = (u - 0.58f) / 0.42f;
+        float snap = 1f - MathF.Pow(collapseT, 2.15f);
+        return radiusMeters * 0.78f * MathF.Max(0f, snap);
     }
 
     /// <summary>
