@@ -201,14 +201,20 @@ public partial class SandboxBootstrapper : Node3D
         services.NotifyCatalogEdited();
         services.BroadcastQualityBudget();
 
-        // 4. Stamp either the dedicated All-Weapons Test Range + Brick Warehouse OR the default 4-building Architectural Showcase
+        // 4. Stamp the All-Weapons Range, Standardized Single-Weapon Arena (--record-video-molotov), OR default 4-building Showcase
         string? weaponsVideoDir = ParseCliDirArg("--record-video-weapons");
         string? weaponsVerifyDir = ParseCliDirArg("--verify-weapons-shots");
+        string? molotovVideoDir = ParseCliDirArg("--record-video-molotov");
         bool isWeaponsShowcaseLaunch = !string.IsNullOrWhiteSpace(weaponsVideoDir) || !string.IsNullOrWhiteSpace(weaponsVerifyDir);
+        bool isMolotovShowcaseLaunch = !isWeaponsShowcaseLaunch && !string.IsNullOrWhiteSpace(molotovVideoDir);
         if (isWeaponsShowcaseLaunch)
         {
             _videoWeaponsChapter = ParseCliIntArg("--weapons-chapter", 0);
             InitializeWeaponsShowcaseArena(services);
+        }
+        else if (isMolotovShowcaseLaunch)
+        {
+            InitializeSingleWeaponShowcaseArena(services, ToolKind.Molotov);
         }
         else
             StampArchitecturalShowcase(services);
@@ -234,6 +240,23 @@ public partial class SandboxBootstrapper : Node3D
             services.ApplyQualityTier(QualityTier.High);
             ApplySoftwareCaptureRenderBoost();
             GD.Print($"[SandboxBootstrapper] All-Weapons Showcase capture armed (chapter={_videoWeaponsChapter}, {_videoTargetFrames} frames @ {VideoFps}fps, keyframesOnly={_videoWeaponsKeyframesOnly}) -> {_recordVideoDir}");
+            return;
+        }
+
+        if (isMolotovShowcaseLaunch)
+        {
+            _recordVideoDir = molotovVideoDir;
+            Directory.CreateDirectory(_recordVideoDir!);
+            _recordingVideo = true;
+            _videoMolotovMode = true;
+            _videoTargetFrames = VideoMolotovTotalFrames;
+            _videoFrame = 0;
+            _videoSavedFrames = 0;
+            services.SuppressToolHoverPreviews = true;
+            services.Governor.AutoGovernorEnabled = false;
+            services.ApplyQualityTier(QualityTier.High);
+            ApplySoftwareCaptureRenderBoost();
+            GD.Print($"[SandboxBootstrapper] Molotov Single-Weapon Showcase capture armed ({_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
             return;
         }
 
@@ -720,6 +743,10 @@ public partial class SandboxBootstrapper : Node3D
         if (_videoWeaponsMode)
         {
             StepWeaponsShowcaseTimeline(services, f);
+        }
+        else if (_videoMolotovMode)
+        {
+            StepMolotovVideoTimeline(services, f);
         }
         else if (_videoC4Mode)
         {

@@ -331,6 +331,15 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         return layout;
     }
 
+    public SingleWeaponShowcaseLayout StampVoxelSingleWeaponShowcaseArena()
+    {
+        ClearAll(clearRubble: true);
+        SingleWeaponShowcaseLayout layout = WeaponShowcaseArenaBuilder.StampSingleWeaponShowcaseArena(World);
+        RebuildDirtyChunks(maxBudget: int.MaxValue);
+        OccupancyDirty = true;
+        return layout;
+    }
+
     private float FindRestingSurfaceY(float worldX, float hintY, float worldZ)
     {
         int vx = (int)MathF.Floor(worldX * VoxelConstants.InvVoxelSize);

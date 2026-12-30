@@ -648,7 +648,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             adapterName.Contains("lavapipe", StringComparison.OrdinalIgnoreCase) ||
             adapterName.Contains("swiftshader", StringComparison.OrdinalIgnoreCase))
         {
-            raySteps = Math.Min(raySteps, 46);
+            raySteps = Math.Min(raySteps, 56);
         }
 
         _raymarchMaterial?.SetShaderParameter("u_step_count", raySteps);

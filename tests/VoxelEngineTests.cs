@@ -1379,5 +1379,90 @@ public static class VoxelEngineTests
 
             return $"2x TNT (P={c4P:F0} vs {dynP:F0}kPa), Concrete={c4ConcreteBroken} vs {dynConcreteBroken} vox, Steel={c4SteelOnly} vs {dynSteelOnly} vox, cap=15, force+chain+rewind verified";
         });
+
+        runner.Run(Suite, "Molotov & Single-Weapon Showcase Arena: 5 walls + 5 single-material mini-structures + Hero building (0 floating, 0 overloaded), arc, wall-drip splash, fire burnout & rewind", () =>
+        {
+            // 1. Standardized Single-Weapon Showcase Arena stability invariant
+            var world = new VoxelWorldCore();
+            SingleWeaponShowcaseLayout layout = WeaponShowcaseArenaBuilder.StampSingleWeaponShowcaseArena(world);
+            Assert.Greater(layout.WallVoxels, 8000, $"Arena must stamp all 5 architectural walls (got {layout.WallVoxels})");
+            Assert.Greater(layout.MiniStructureVoxels, 8000, $"Arena must stamp all 5 single-material mini structures (got {layout.MiniStructureVoxels})");
+            Assert.Greater(layout.HeroBuildingVoxels, 25000, $"Arena must stamp full 2-story multi-material Hero building (got {layout.HeroBuildingVoxels})");
+
+            var detached = new List<DetachedVoxelCluster>();
+            int floating = VoxelStructuralSolver.SolveConnectivity(world, world.Chunks.Keys, simTime: 0f, detached);
+            string floatInfo = floating == 0 ? "" : string.Join("; ", detached.ConvertAll(d => $"{d.DominantMaterial}({d.Voxels.Length}v)@{d.WorldOrigin:F1}"));
+            Assert.Equal(0, floating, $"Single-weapon showcase arena must have 0 floating voxels at startup (found {floating}: {floatInfo})");
+
+            var weightClusters = new List<DetachedVoxelCluster>();
+            VoxelStructuralSolver.SolveWeightAndPressure(
+                world, Array.Empty<ExternalWeightLoad>(), simTime: 0f, weightClusters, out int overloaded);
+            Assert.Equal(0, overloaded, $"Single-weapon showcase arena must have 0 overloaded macro-cells at startup (found {overloaded})");
+
+            // 2. Molotov ballistic throw arc accuracy
+            Vector3 throwOrigin = new(0f, 3.0f, 20.0f);
+            Vector3 woodTarget = layout.WoodWallCenter;
+            Vector3 vel = DestructionSandbox.Tools.MolotovMath.SolveBallisticThrow(throwOrigin, woodTarget, shortLob: false, out float tFlight);
+            Vector3 landed = DestructionSandbox.Tools.MolotovMath.SampleArcPoint(throwOrigin, vel, tFlight);
+            Assert.True(Vector3.Distance(landed, woodTarget) < 0.02f, $"Molotov ballistic arc must land on target (err={Vector3.Distance(landed, woodTarget):F4}m)");
+
+            // 3. Shatter threshold & vertical wall-drip splash pattern
+            Assert.False(DestructionSandbox.Tools.MolotovMath.ShouldShatterOnImpact(10f, 0.01f), "Spawn-tick grace window must prevent instant self-shatter");
+            Assert.True(DestructionSandbox.Tools.MolotovMath.ShouldShatterOnImpact(4.5f, 0.20f), "Bottle hitting wall above MinShatterSpeedMps must shatter");
+            Assert.False(DestructionSandbox.Tools.MolotovMath.ShouldShatterOnImpact(1.2f, 0.12f), "Very slow brush early in flight must not prematurely shatter");
+
+            DestructionSandbox.Tools.MolotovMath.ComputeSplashPattern(
+                new Vector3(0f, 1.8f, 15.0f), new Vector3(0f, 0f, 1f),
+                out Vector3 primaryWall, out Vector3 dripFloor, out bool hasWallDrip);
+            Assert.True(hasWallDrip, "High impact against vertical wall must create a dripping floor puddle");
+            Assert.True(dripFloor.Y < 0.2f && primaryWall.Y > 1.5f, "Wall splash must separate wall flame center and floor drip center");
+
+            DestructionSandbox.Tools.MolotovMath.ComputeSplashPattern(
+                new Vector3(0f, 0.1f, 15.0f), Vector3.UnitY,
+                out _, out _, out bool hasFlatDrip);
+            Assert.False(hasFlatDrip, "Flat ground shatter must not duplicate a separate wall-drip puddle");
+
+            // 4. Molotov fire ignition & burnout on Mini Cedar Wood Cabin vs. non-flammable Mini Concrete Pavilion + lossless rewind
+            int initSolid = world.SolidVoxelCount;
+            var fireWood = new VoxelFireSolver();
+            int ignitedWood = fireWood.IgniteArea(
+                world, layout.MiniWoodCenter,
+                DestructionSandbox.Tools.MolotovMath.VoxelIgniteRadiusMeters,
+                DestructionSandbox.Tools.MolotovMath.VoxelHeatIntensity,
+                simTime: 1.0f);
+            Assert.Greater(ignitedWood, 25, $"Molotov splash on Mini Wood Cabin must ignite cedar voxels (got {ignitedWood})");
+
+            var fireConcrete = new VoxelFireSolver();
+            fireConcrete.IgniteArea(
+                world, layout.MiniConcreteCenter,
+                DestructionSandbox.Tools.MolotovMath.VoxelIgniteRadiusMeters,
+                DestructionSandbox.Tools.MolotovMath.VoxelHeatIntensity,
+                simTime: 1.0f);
+
+            // Advance fire until wood voxels burn away while fireproof concrete loses 0 voxels
+            var burnedList = new List<VoxelCoord>();
+            var flameEmit = new List<Vector3>();
+            var smokeEmit = new List<Vector3>();
+            int burnedWood = 0;
+            int burnedConcrete = 0;
+            for (int step = 0; step < 60; step++)
+            {
+                float t = 1.25f + step * 0.25f;
+                burnedList.Clear(); flameEmit.Clear(); smokeEmit.Clear();
+                fireWood.Step(world, dt: 0.25f, simTime: t, Vector3.UnitX, 1.5f, burnedList, flameEmit, smokeEmit);
+                burnedWood += burnedList.Count;
+
+                burnedList.Clear(); flameEmit.Clear(); smokeEmit.Clear();
+                fireConcrete.Step(world, dt: 0.25f, simTime: t, Vector3.UnitX, 1.5f, burnedList, flameEmit, smokeEmit);
+                burnedConcrete += burnedList.Count;
+            }
+            Assert.Greater(burnedWood, 5, $"Sustained Molotov fire must char & burn through Cedar Wood mini-cabin (burned={burnedWood})");
+            Assert.Equal(0, burnedConcrete, $"Non-flammable Pure Concrete mini pavilion must burn 0 voxels (burned={burnedConcrete})");
+
+            world.CommitAtTime(0.25f);
+            Assert.Equal(initSolid, world.SolidVoxelCount, "Rewind must restore 100% of Molotov-burned voxels");
+
+            return $"{layout.TotalVoxelsStamped:N0} vox (walls={layout.WallVoxels:N0}, minis={layout.MiniStructureVoxels:N0}, hero={layout.HeroBuildingVoxels:N0}): 0 floating, 0 overloaded; woodBurned={burnedWood}, concreteBurned=0, 100% rewind";
+        });
     }
 }

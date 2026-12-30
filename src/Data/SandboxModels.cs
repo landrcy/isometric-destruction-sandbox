@@ -41,7 +41,8 @@ public enum ToolKind
     SpawnFire = 7,
     MetalAnvil = 8,
     Dynamite = 9,
-    AntimatterBomb = 10
+    AntimatterBomb = 10,
+    Molotov = 11
 }
 
 public enum WaterMode

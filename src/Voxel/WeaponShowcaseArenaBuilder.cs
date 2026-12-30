@@ -46,6 +46,38 @@ public sealed record WeaponShowcaseLayout
 }
 
 /// <summary>
+/// Standardized Single-Weapon Showcase Test Range layout used for Molotov and all future weapon showcases:
+///   - Row 1 (Front, Z = +15.0m): All 5 architectural walls (Glass, Cedar Wood, Red Brick, Concrete+Rebar, Structural Steel)
+///   - Row 2 (Mid,   Z = +3.5m):  All 5 pure single-material mini-structures (Glass, Wood, Brick, Concrete, Steel)
+///   - Row 3 (North, Z = -10.5m): Full intact 2-story multi-material Hero Building (Brick/Concrete/Steel ground + Cedar Timber upper + Glass + Shingle roof)
+/// </summary>
+public sealed record SingleWeaponShowcaseLayout
+{
+    public int TotalVoxelsStamped { get; init; }
+    public int WallVoxels { get; init; }
+    public int MiniStructureVoxels { get; init; }
+    public int HeroBuildingVoxels { get; init; }
+
+    // Row 1: All 5 Wall Types (Z = +15.0m)
+    public Vector3 GlassWallCenter { get; init; }
+    public Vector3 WoodWallCenter { get; init; }
+    public Vector3 BrickWallCenter { get; init; }
+    public Vector3 ConcreteWallCenter { get; init; }
+    public Vector3 SteelWallCenter { get; init; }
+
+    // Row 2: All 5 Single-Material Mini Structures (Z = +3.5m)
+    public Vector3 MiniGlassCenter { get; init; }
+    public Vector3 MiniWoodCenter { get; init; }
+    public Vector3 MiniBrickCenter { get; init; }
+    public Vector3 MiniConcreteCenter { get; init; }
+    public Vector3 MiniSteelCenter { get; init; }
+
+    // Row 3: Full Multi-Material Hero Building (Z = -10.5m)
+    public Vector3 HeroBuildingCenter { get; init; }
+    public Vector3[] HeroBarrelPositions { get; init; } = Array.Empty<Vector3>();
+}
+
+/// <summary>
 /// Stamps a museum-clean studio Weapon Test Range (all 5 architectural wall materials + 3 anvil test frames
 /// + mixed composite wall) alongside the full intact Brick Industrial Warehouse for unhurried weapon showcase videos.
 /// </summary>
@@ -454,6 +486,283 @@ public static class WeaponShowcaseArenaBuilder
         FillBox(grid, dMid, 8, centerVz, dMid, 17, centerVz, VoxelMaterial.SheetMetal, buildingId, 212);
         FillBox(grid, d0 + 4, 8, centerVz, dMid - 1, 17, centerVz, VoxelMaterial.Glass, buildingId, 96, grid.AllocateUnitId());
         FillBox(grid, dMid + 1, 8, centerVz, d1 - 4, 17, centerVz, VoxelMaterial.Glass, buildingId, 96, grid.AllocateUnitId());
+    }
+
+    // =========================================================================
+    // Standardized Single-Weapon Showcase Test Range (All Future Showcases!)
+    //   Row 1 (Z = +15.0m): 5 Architectural Walls (Glass, Wood, Brick, Concrete+Rebar, Steel)
+    //   Row 2 (Z =  +3.5m): 5 Pure Single-Material Mini Structures
+    //   Row 3 (Z = -10.5m): Full 2-Story Multi-Material Hero Building
+    // =========================================================================
+
+    public static SingleWeaponShowcaseLayout StampSingleWeaponShowcaseArena(IVoxelGridAccess grid)
+    {
+        ArgumentNullException.ThrowIfNull(grid);
+        int startVox = grid.SolidVoxelCount;
+
+        // Row 1: All 5 Architectural Walls at Z = +15.0m (vz = 120)
+        int beforeWalls = grid.SolidVoxelCount;
+        StampGlassCurtainTestWall(grid, centerVx: -112, centerVz: 120, buildingId: 40);
+        StampWoodCabinTestWall(grid, centerVx: -56, centerVz: 120, buildingId: 41, salt: 501);
+        StampBrickTestWall(grid, centerVx: 0, centerVz: 120, buildingId: 42, salt: 502);
+        StampConcreteRebarTestWall(grid, centerVx: 56, centerVz: 120, buildingId: 43);
+        StampStructuralSteelTestWall(grid, centerVx: 112, centerVz: 120, buildingId: 44);
+        int wallVox = grid.SolidVoxelCount - beforeWalls;
+
+        // Row 2: All 5 Single-Material Mini Structures at Z = +3.5m (vz = 28)
+        int beforeMini = grid.SolidVoxelCount;
+        StampMiniGlassPavilion(grid, cx: -112, cz: 28, buildingId: 45);
+        StampMiniWoodCabin(grid, cx: -56, cz: 28, buildingId: 46, salt: 601);
+        StampMiniBrickBunker(grid, cx: 0, cz: 28, buildingId: 47, salt: 602);
+        StampMiniConcretePavilion(grid, cx: 56, cz: 28, buildingId: 48);
+        StampMiniSteelShelter(grid, cx: 112, cz: 28, buildingId: 49);
+        int miniVox = grid.SolidVoxelCount - beforeMini;
+
+        // Row 3: Full Intact 2-Story Multi-Material Hero Building at (0, 0, -10.5m) (vz = -84)
+        int beforeHero = grid.SolidVoxelCount;
+        StampHeroMultiMaterialBuilding(grid, cx: 0, cz: -84, buildingId: 50);
+        int heroVox = grid.SolidVoxelCount - beforeHero;
+
+        return new SingleWeaponShowcaseLayout
+        {
+            TotalVoxelsStamped = grid.SolidVoxelCount - startVox,
+            WallVoxels = wallVox,
+            MiniStructureVoxels = miniVox,
+            HeroBuildingVoxels = heroVox,
+
+            GlassWallCenter = new Vector3(-14.0f, 1.5f, 15.0f),
+            WoodWallCenter = new Vector3(-7.0f, 1.5f, 15.0f),
+            BrickWallCenter = new Vector3(0.0f, 1.5f, 15.0f),
+            ConcreteWallCenter = new Vector3(7.0f, 1.5f, 15.0f),
+            SteelWallCenter = new Vector3(14.0f, 1.5f, 15.0f),
+
+            MiniGlassCenter = new Vector3(-14.0f, 1.1f, 3.5f),
+            MiniWoodCenter = new Vector3(-7.0f, 1.4f, 3.5f),
+            MiniBrickCenter = new Vector3(0.0f, 1.4f, 3.5f),
+            MiniConcreteCenter = new Vector3(7.0f, 1.4f, 3.5f),
+            MiniSteelCenter = new Vector3(14.0f, 1.4f, 3.5f),
+
+            HeroBuildingCenter = new Vector3(0.0f, 3.0f, -10.5f),
+            HeroBarrelPositions =
+            [
+                new Vector3(3.15f, 0.0f, -6.10f),
+                new Vector3(-3.15f, 0.0f, -6.10f)
+            ]
+        };
+    }
+
+    // Mini Structure 1: 100% Pure Glass Cube Pavilion (1.75m x 1.875m x 1.75m — compact span so 0 overloaded glass cells!)
+    private static void StampMiniGlassPavilion(IVoxelGridAccess grid, int cx, int cz, byte buildingId)
+    {
+        int x0 = cx - 7, x1 = cx + 7; // 15 voxels = 1.875m
+        int z0 = cz - 7, z1 = cz + 7;
+        const int roofY = 14;
+
+        // 4 sturdy 2x2 Glass corner columns (vy = 0..14)
+        foreach (int px in new[] { x0, x1 - 1 })
+            foreach (int pz in new[] { z0, z1 - 1 })
+                FillBox(grid, px, 0, pz, px + 1, roofY, pz + 1, VoxelMaterial.Glass, buildingId, 86, grid.AllocateUnitId());
+
+        // Back wall, Left wall, Right wall (1-voxel thick Glass panels with distinct UnitIds for ripple!)
+        FillBox(grid, x0 + 2, 0, z0, x1 - 2, roofY - 1, z0, VoxelMaterial.Glass, buildingId, 96, grid.AllocateUnitId());
+        FillBox(grid, x0, 0, z0 + 2, x0, roofY - 1, z1 - 2, VoxelMaterial.Glass, buildingId, 96, grid.AllocateUnitId());
+        FillBox(grid, x1, 0, z0 + 2, x1, roofY - 1, z1 - 2, VoxelMaterial.Glass, buildingId, 96, grid.AllocateUnitId());
+
+        // Front glass header lintel + flanking side panels (leaving a crisp open front entrance)
+        FillBox(grid, x0 + 2, 0, z1, x0 + 3, roofY - 1, z1, VoxelMaterial.Glass, buildingId, 96, grid.AllocateUnitId());
+        FillBox(grid, x1 - 3, 0, z1, x1 - 2, roofY - 1, z1, VoxelMaterial.Glass, buildingId, 96, grid.AllocateUnitId());
+        FillBox(grid, x0 + 2, roofY - 3, z1, x1 - 2, roofY - 1, z1, VoxelMaterial.Glass, buildingId, 92, grid.AllocateUnitId());
+
+        // 100% Pure Glass flat roof skylight slab (max internal cantilever <= 0.625m < 0.75m limit!)
+        FillBox(grid, x0, roofY, z0, x1, roofY, z1, VoxelMaterial.Glass, buildingId, 102, grid.AllocateUnitId());
+    }
+
+    // Mini Structure 2: 100% Pure Cedar Wood Mini Cabin (2.75m x 2.75m x 2.75m — completely flammable!)
+    private static void StampMiniWoodCabin(IVoxelGridAccess grid, int cx, int cz, byte buildingId, int salt)
+    {
+        int x0 = cx - 10, x1 = cx + 10; // 21 voxels = 2.625m
+        int z0 = cz - 10, z1 = cz + 10;
+
+        bool FrontDoor(int x, int y) => x >= cx - 3 && x <= cx + 3 && y >= 0 && y <= 12;
+        bool SideWin(int z, int y) => z >= cz - 3 && z <= cz + 3 && y >= 6 && y <= 13;
+
+        // 4 pure Cedar Timber walls (vy = 0..17)
+        VoxelArchitectureBuilder.FillWoodPlankWall(grid, true, x0, x1, z0, z0 + 1, 0, 17, buildingId, salt + 1);
+        VoxelArchitectureBuilder.FillWoodPlankWall(grid, true, x0, x1, z1 - 1, z1, 0, 17, buildingId, salt + 2, FrontDoor);
+        VoxelArchitectureBuilder.FillWoodPlankWall(grid, false, z0 + 2, z1 - 2, x0, x0 + 1, 0, 17, buildingId, salt + 3, SideWin);
+        VoxelArchitectureBuilder.FillWoodPlankWall(grid, false, z0 + 2, z1 - 2, x1 - 1, x1, 0, 17, buildingId, salt + 4, SideWin);
+
+        // 4 sturdy WoodBeam corner posts (vy = 0..18)
+        foreach (int px in new[] { x0, x1 - 1 })
+            foreach (int pz in new[] { z0, z1 - 1 })
+                FillBox(grid, px, 0, pz, px + 1, 18, pz + 1, VoxelMaterial.WoodBeam, buildingId, 86);
+
+        // Stepped pure Cedar Wood pitched roof (vy = 18..22)
+        FillBox(grid, x0 - 1, 18, z0 - 1, x1 + 1, 18, z1 + 1, VoxelMaterial.WoodPlank, buildingId, 76);
+        FillBox(grid, x0 + 2, 19, z0 + 1, x1 - 2, 19, z1 - 1, VoxelMaterial.WoodPlank, buildingId, 84);
+        FillBox(grid, x0 + 4, 20, z0 + 2, x1 - 4, 20, z1 - 2, VoxelMaterial.WoodPlank, buildingId, 90);
+        FillBox(grid, x0 + 6, 21, z0 + 3, x1 - 6, 21, z1 - 3, VoxelMaterial.WoodBeam, buildingId, 80);
+    }
+
+    // Mini Structure 3: 100% Pure Red Brick Mini Bunker (2.625m x 2.5m x 2.625m)
+    private static void StampMiniBrickBunker(IVoxelGridAccess grid, int cx, int cz, byte buildingId, int salt)
+    {
+        int x0 = cx - 10, x1 = cx + 10;
+        int z0 = cz - 10, z1 = cz + 10;
+
+        bool FrontDoor(int x, int y) => x >= cx - 3 && x <= cx + 3 && y >= 0 && y <= 12;
+        bool SideSlit(int z, int y) => z >= cz - 3 && z <= cz + 3 && y >= 8 && y <= 12;
+
+        // 4 running-bond pure Red Brick walls (vy = 0..17)
+        VoxelArchitectureBuilder.FillRunningBondBrickWall(grid, true, x0, x1, z0, z0 + 1, 0, 17, buildingId, salt + 1, VoxelMaterial.Brick, brickLength: 4, courseHeight: 2);
+        VoxelArchitectureBuilder.FillRunningBondBrickWall(grid, true, x0, x1, z1 - 1, z1, 0, 17, buildingId, salt + 2, VoxelMaterial.Brick, FrontDoor, brickLength: 4, courseHeight: 2);
+        VoxelArchitectureBuilder.FillRunningBondBrickWall(grid, false, z0 + 2, z1 - 2, x0, x0 + 1, 0, 17, buildingId, salt + 3, VoxelMaterial.Brick, SideSlit, brickLength: 4, courseHeight: 2);
+        VoxelArchitectureBuilder.FillRunningBondBrickWall(grid, false, z0 + 2, z1 - 2, x1 - 1, x1, 0, 17, buildingId, salt + 4, VoxelMaterial.Brick, SideSlit, brickLength: 4, courseHeight: 2);
+
+        // 2-voxel pure Brick bunker roof + crenellated parapet rim (vy = 18..20)
+        FillBox(grid, x0, 18, z0, x1, 19, z1, VoxelMaterial.Brick, buildingId, 92);
+        for (int x = x0; x <= x1; x += 4)
+        {
+            FillBox(grid, x, 20, z0, Math.Min(x + 1, x1), 20, z0 + 1, VoxelMaterial.Brick, buildingId, 82);
+            FillBox(grid, x, 20, z1 - 1, Math.Min(x + 1, x1), 20, z1, VoxelMaterial.Brick, buildingId, 82);
+        }
+    }
+
+    // Mini Structure 4: 100% Pure Concrete Monolith Pavilion (2.625m x 2.5m x 2.625m)
+    private static void StampMiniConcretePavilion(IVoxelGridAccess grid, int cx, int cz, byte buildingId)
+    {
+        int x0 = cx - 10, x1 = cx + 10;
+        int z0 = cz - 10, z1 = cz + 10;
+
+        // 2-voxel monolithic poured Concrete back, left, right walls + front portal piers & header
+        FillBox(grid, x0, 0, z0, x1, 17, z0 + 1, VoxelMaterial.Concrete, buildingId, 68);
+        FillBox(grid, x0, 0, z0 + 2, x0 + 1, 17, z1 - 2, VoxelMaterial.Concrete, buildingId, 66);
+        FillBox(grid, x1 - 1, 0, z0 + 2, x1, 17, z1 - 2, VoxelMaterial.Concrete, buildingId, 66);
+
+        // Front Concrete portal piers + deep lintel beam
+        FillBox(grid, x0, 0, z1 - 1, x0 + 4, 17, z1, VoxelMaterial.Concrete, buildingId, 72);
+        FillBox(grid, x1 - 4, 0, z1 - 1, x1, 17, z1, VoxelMaterial.Concrete, buildingId, 72);
+        FillBox(grid, x0 + 5, 13, z1 - 1, x1 - 5, 17, z1, VoxelMaterial.Concrete, buildingId, 70);
+
+        // 2-voxel monolithic Concrete roof slab (vy = 18..19)
+        FillBox(grid, x0, 18, z0, x1, 19, z1, VoxelMaterial.Concrete, buildingId, 74);
+    }
+
+    // Mini Structure 5: 100% Pure Structural Steel Mini Industrial Shelter (2.625m x 2.5m x 2.625m)
+    private static void StampMiniSteelShelter(IVoxelGridAccess grid, int cx, int cz, byte buildingId)
+    {
+        int x0 = cx - 10, x1 = cx + 10;
+        int z0 = cz - 10, z1 = cz + 10;
+
+        // 4 heavy 3x3 StructuralSteel corner columns (vy = 0..17)
+        foreach (int px in new[] { x0, x1 - 2 })
+            foreach (int pz in new[] { z0, z1 - 2 })
+                FillBox(grid, px, 0, pz, px + 2, 17, pz + 2, VoxelMaterial.StructuralSteel, buildingId, 72);
+
+        // Back & side riveted steel plate walls (vy = 0..17)
+        FillBox(grid, x0 + 3, 0, z0, x1 - 3, 17, z0 + 1, VoxelMaterial.StructuralSteel, buildingId, 64);
+        FillBox(grid, x0, 0, z0 + 3, x0 + 1, 17, z1 - 3, VoxelMaterial.StructuralSteel, buildingId, 64);
+        FillBox(grid, x1 - 1, 0, z0 + 3, x1, 17, z1 - 3, VoxelMaterial.StructuralSteel, buildingId, 64);
+
+        // Front top steel I-beam header + 2-voxel steel deck roof (vy = 18..19)
+        FillBox(grid, x0 + 3, 14, z1 - 1, x1 - 3, 17, z1, VoxelMaterial.StructuralSteel, buildingId, 76);
+        FillBox(grid, x0, 18, z0, x1, 19, z1, VoxelMaterial.StructuralSteel, buildingId, 70);
+    }
+
+    // Row 3 Hero Building: Full 2-Story Multi-Material Showcase Building (Brick/Concrete/Steel ground + Cedar Timber 2nd story + Glass + Shingle Roof)
+    private static void StampHeroMultiMaterialBuilding(IVoxelGridAccess grid, int cx, int cz, byte buildingId)
+    {
+        int x0 = cx - 36, x1 = cx + 36; // 73 voxels = 9.125m wide
+        int z0 = cz - 26, z1 = cz + 26; // 53 voxels = 6.625m deep
+
+        // 1. Ground concrete/stone foundation plinth (vy = 0..1)
+        FillBox(grid, x0 - 1, 0, z0 - 1, x1 + 1, 1, z1 + 1, VoxelMaterial.Concrete, buildingId, 58);
+
+        // 2. Ground Story (vy = 2..21): Running-bond Red Brick walls + Glass windows + Front loading bay + Steel columns
+        bool FrontGroundHole(int x, int y) =>
+            (x >= cx - 10 && x <= cx + 10 && y >= 2 && y <= 16) || // Wide central loading bay
+            (x >= x0 + 6 && x <= x0 + 17 && y >= 7 && y <= 16) ||  // West front window
+            (x >= x1 - 17 && x <= x1 - 6 && y >= 7 && y <= 16);    // East front window
+
+        bool SideGroundHole(int z, int y) =>
+            (z >= cz - 14 && z <= cz - 4 && y >= 7 && y <= 16) ||
+            (z >= cz + 4 && z <= cz + 14 && y >= 7 && y <= 16);
+
+        VoxelArchitectureBuilder.FillRunningBondBrickWall(grid, true, x0, x1, z0, z0 + 1, 2, 21, buildingId, 801, VoxelMaterial.Brick, brickLength: 4, courseHeight: 2);
+        VoxelArchitectureBuilder.FillRunningBondBrickWall(grid, true, x0, x1, z1 - 1, z1, 2, 21, buildingId, 802, VoxelMaterial.Brick, FrontGroundHole, brickLength: 4, courseHeight: 2);
+        VoxelArchitectureBuilder.FillRunningBondBrickWall(grid, false, z0 + 2, z1 - 2, x0, x0 + 1, 2, 21, buildingId, 803, VoxelMaterial.Brick, SideGroundHole, brickLength: 4, courseHeight: 2);
+        VoxelArchitectureBuilder.FillRunningBondBrickWall(grid, false, z0 + 2, z1 - 2, x1 - 1, x1, 2, 21, buildingId, 804, VoxelMaterial.Brick, SideGroundHole, brickLength: 4, courseHeight: 2);
+
+        // Ground structural Steel corner + central interior columns (guaranteeing 0 overloaded macro-cells on 2nd slab!)
+        foreach (int sx in new[] { x0, cx - 12, cx + 10, x1 - 2 })
+            foreach (int sz in new[] { z0, cz - 1, z1 - 2 })
+            {
+                if ((sx == cx - 12 || sx == cx + 10) && sz == z1 - 2)
+                    FillBox(grid, sx, 2, sz, sx + 2, 21, sz + 2, VoxelMaterial.StructuralSteel, buildingId, 74);
+                else if (sx == x0 || sx == x1 - 2 || sz == cz - 1)
+                    FillBox(grid, sx, 2, sz, sx + 2, 21, sz + 2, VoxelMaterial.StructuralSteel, buildingId, 72);
+            }
+
+        // Glazed ground-floor windows
+        FillBox(grid, x0 + 6, 7, z1, x0 + 17, 16, z1, VoxelMaterial.Glass, buildingId, 96, grid.AllocateUnitId());
+        FillBox(grid, x1 - 17, 7, z1, x1 - 6, 16, z1, VoxelMaterial.Glass, buildingId, 96, grid.AllocateUnitId());
+        FillBox(grid, x0, 7, cz - 14, x0, 16, cz - 4, VoxelMaterial.Glass, buildingId, 96, grid.AllocateUnitId());
+        FillBox(grid, x0, 7, cz + 4, x0, 16, cz + 14, VoxelMaterial.Glass, buildingId, 96, grid.AllocateUnitId());
+        FillBox(grid, x1, 7, cz - 14, x1, 16, cz - 4, VoxelMaterial.Glass, buildingId, 96, grid.AllocateUnitId());
+        FillBox(grid, x1, 7, cz + 4, x1, 16, cz + 14, VoxelMaterial.Glass, buildingId, 96, grid.AllocateUnitId());
+
+        // Front Cedar Timber entrance canopy & deck overhang (vy = 0..1 deck + timber posts + roof canopy)
+        FillBox(grid, cx - 14, 0, z1 + 1, cx + 14, 1, z1 + 10, VoxelMaterial.WoodPlank, buildingId, 82);
+        FillBox(grid, cx - 13, 2, z1 + 8, cx - 12, 17, z1 + 9, VoxelMaterial.WoodBeam, buildingId, 84);
+        FillBox(grid, cx + 12, 2, z1 + 8, cx + 13, 17, z1 + 9, VoxelMaterial.WoodBeam, buildingId, 84);
+        FillBox(grid, cx - 14, 18, z1 + 1, cx + 14, 19, z1 + 10, VoxelMaterial.RoofShingle, buildingId, 76);
+
+        // 3. Reinforced Concrete 2nd-floor structural slab (vy = 22..23)
+        FillBox(grid, x0 - 1, 22, z0 - 1, x1 + 1, 23, z1 + 1, VoxelMaterial.Concrete, buildingId, 70);
+
+        // 4. Second Story (vy = 24..41): Warm Cedar Timber plank walls + WoodBeam corner posts + Wide Glass curtain windows
+        bool UpperFrontHole(int x, int y) =>
+            (x >= x0 + 8 && x <= x0 + 26 && y >= 27 && y <= 37) ||
+            (x >= cx - 8 && x <= cx + 8 && y >= 27 && y <= 37) ||
+            (x >= x1 - 26 && x <= x1 - 8 && y >= 27 && y <= 37);
+
+        bool UpperSideHole(int z, int y) =>
+            z >= cz - 14 && z <= cz + 14 && y >= 27 && y <= 37;
+
+        VoxelArchitectureBuilder.FillWoodPlankWall(grid, true, x0, x1, z0, z0 + 1, 24, 41, buildingId, 811);
+        VoxelArchitectureBuilder.FillWoodPlankWall(grid, true, x0, x1, z1 - 1, z1, 24, 41, buildingId, 812, UpperFrontHole);
+        VoxelArchitectureBuilder.FillWoodPlankWall(grid, false, z0 + 2, z1 - 2, x0, x0 + 1, 24, 41, buildingId, 813, UpperSideHole);
+        VoxelArchitectureBuilder.FillWoodPlankWall(grid, false, z0 + 2, z1 - 2, x1 - 1, x1, 24, 41, buildingId, 814, UpperSideHole);
+
+        // Heavy WoodBeam corner & mid posts on 2nd story
+        foreach (int px in new[] { x0, cx - 10, cx + 9, x1 - 1 })
+            foreach (int pz in new[] { z0, z1 - 1 })
+                FillBox(grid, px, 24, pz, px + 1, 41, pz + 1, VoxelMaterial.WoodBeam, buildingId, 84);
+
+        // Upper Glass curtain panes
+        FillBox(grid, x0 + 8, 27, z1, x0 + 26, 37, z1, VoxelMaterial.Glass, buildingId, 96, grid.AllocateUnitId());
+        FillBox(grid, cx - 8, 27, z1, cx + 8, 37, z1, VoxelMaterial.Glass, buildingId, 96, grid.AllocateUnitId());
+        FillBox(grid, x1 - 26, 27, z1, x1 - 8, 37, z1, VoxelMaterial.Glass, buildingId, 96, grid.AllocateUnitId());
+        FillBox(grid, x0, 27, cz - 14, x0, 37, cz + 14, VoxelMaterial.Glass, buildingId, 96, grid.AllocateUnitId());
+        FillBox(grid, x1, 27, cz - 14, x1, 37, cz + 14, VoxelMaterial.Glass, buildingId, 96, grid.AllocateUnitId());
+
+        // 5. Timber Ceiling Joists + Pitched Roof Shingle Gable Roof (vy = 42..48) + Glass Skylight Strip
+        FillBox(grid, x0 - 1, 42, z0 - 1, x1 + 1, 42, z1 + 1, VoxelMaterial.WoodBeam, buildingId, 82);
+        for (int step = 0; step < 6; step++)
+        {
+            int insetZ = step * 3;
+            int ry = 43 + step;
+            FillBox(grid, x0 - 1, ry, z0 - 1 + insetZ, x1 + 1, ry, z0 + 2 + insetZ, VoxelMaterial.RoofShingle, buildingId, 76);
+            FillBox(grid, x0 - 1, ry, z1 - 2 - insetZ, x1 + 1, ry, z1 + 1 - insetZ, VoxelMaterial.RoofShingle, buildingId, 76);
+            // Solid cedar gable end walls filling the triangular roof ends
+            FillBox(grid, x0, ry, z0 + insetZ, x0 + 1, ry, z1 - insetZ, VoxelMaterial.WoodPlank, buildingId, 84);
+            FillBox(grid, x1 - 1, ry, z0 + insetZ, x1, ry, z1 - insetZ, VoxelMaterial.WoodPlank, buildingId, 84);
+        }
+
+        // Translucent rooftop Glass skylight capping the central ridge (vy = 48)
+        FillBox(grid, x0 + 12, 48, cz - 8, x1 - 12, 48, cz + 8, VoxelMaterial.Glass, buildingId, 102, grid.AllocateUnitId());
+        FillBox(grid, x0 - 1, 48, cz - 8, x0 + 11, 48, cz + 8, VoxelMaterial.RoofShingle, buildingId, 74);
+        FillBox(grid, x1 - 11, 48, cz - 8, x1 + 1, 48, cz + 8, VoxelMaterial.RoofShingle, buildingId, 74);
     }
 
     private static void FillBox(

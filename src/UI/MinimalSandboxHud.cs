@@ -923,19 +923,19 @@ public partial class MinimalSandboxHud : CanvasLayer
         [
             (
                 ToolKind.ExplosiveBarrel,
-                "[1] Explosive Barrel",
+                "[1] Barrel",
                 "Left-click to place physical explosive barrels · Right-click or G to detonate chain reactions",
                 UiThemeFactory.AccentVermilion
             ),
             (
                 ToolKind.SpawnFire,
-                "[2] Spawn Fire",
+                "[2] Fire",
                 "Click or hold-drag to ignite voxels, spawn burning fuel puddles, and cook off barrels",
                 UiThemeFactory.AccentAmber
             ),
             (
                 ToolKind.MetalAnvil,
-                "[3] Metal Anvil",
+                "[3] Anvil",
                 "Left-click to drop a heavy forged cast-iron anvil from overhead · R or Right-click cycles weight",
                 new Color(0.54f, 0.59f, 0.65f, 1.0f)
             ),
@@ -968,13 +968,19 @@ public partial class MinimalSandboxHud : CanvasLayer
                 "[8] C4",
                 "Left-click to attach C4 to any wall, floor, or object (2x stronger than TNT, up to 15 active) · Right-click or G to detonate · Also explodes on force or nearby blasts",
                 new Color(0.62f, 0.72f, 0.30f, 1.0f)
+            ),
+            (
+                ToolKind.Molotov,
+                "[9] Molotov",
+                "Left-click to throw a flaming Molotov Cocktail (shatters on impact, splashes persistent burning fuel & drips down walls) · Right-click for close lob",
+                new Color(1.00f, 0.44f, 0.08f, 1.0f)
             )
         ];
 
         foreach (var (tool, label, tip, swatch) in tools)
         {
             var t = tool;
-            var btn = UiThemeFactory.CreatePillButton(label, true, tip, 11, 10, 5);
+            var btn = UiThemeFactory.CreatePillButton(label, true, tip, 11, 8, 5);
             btn.Icon = UiThemeFactory.BuildSwatchTexture(swatch, 9);
             btn.Pressed += () => Services?.SetTool(t);
             _toolButtons[t] = btn;
@@ -1239,6 +1245,7 @@ public partial class MinimalSandboxHud : CanvasLayer
             ("[6] Dynamite", "Throw Dynamite (2s fuse) · RMB Lob"),
             ("[7] Antimatter", "Drop Antimatter Bomb · R Radius"),
             ("[8] C4", "LMB Attach (max 15) · RMB / G Detonate"),
+            ("[9] Molotov", "Throw Molotov (Shatter + Fire) · RMB Lob"),
             ("G", "Detonate All C4 & Barrels"),
             ("Hold Ctrl+Z", "Time Rewind (15s)"),
             ("Space", "Slow-Mo (0.25x / 1.0x)"),

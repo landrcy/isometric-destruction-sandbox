@@ -31,5 +31,6 @@
     <Compile Include="../src/Tools/DynamiteThrowMath.cs" LinkBase="Engine/Tools" />
     <Compile Include="../src/Tools/AntimatterMath.cs" LinkBase="Engine/Tools" />
     <Compile Include="../src/Tools/C4DemolitionMath.cs" LinkBase="Engine/Tools" />
+    <Compile Include="../src/Tools/MolotovMath.cs" LinkBase="Engine/Tools" />
   </ItemGroup>
 </Project>

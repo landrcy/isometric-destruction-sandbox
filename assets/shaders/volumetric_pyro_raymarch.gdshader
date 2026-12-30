@@ -156,7 +156,8 @@ void fragment() {
 
     int max_steps = clamp(u_step_count, 32, 112);
     float ray_len = t_exit - t_enter;
-    float step_size = clamp(ray_len / float(max_steps), 0.14, 0.72);
+    // Never clamp step_size below ray_len / max_steps, or deep-arena rays stop mid-air above low-altitude flames!
+    float step_size = max(0.14, ray_len / float(max_steps));
     float t = t_enter + ign * step_size;
 
     vec3 wind_scroll = u_wind_vec * (u_sim_time * 0.16);

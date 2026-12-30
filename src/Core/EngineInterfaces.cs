@@ -72,6 +72,9 @@ public interface IVoxelSandboxEngine : IStructuralEngine
     /// <summary>Stamps the dedicated studio Weapon Test Range (all 5 wall materials, anvil bays, composite wall) + intact Brick Warehouse.</summary>
     DestructionSandbox.Voxel.WeaponShowcaseLayout StampVoxelWeaponShowcaseArena();
 
+    /// <summary>Stamps the standardized Single-Weapon Test Range: all 5 walls, all 5 single-material mini-structures, and a full 2-story multi-material Hero Building.</summary>
+    DestructionSandbox.Voxel.SingleWeaponShowcaseLayout StampVoxelSingleWeaponShowcaseArena();
+
     /// <summary>Samples the static voxel at a raycast surface point for God Hand hover/tension-rip.</summary>
     bool TrySampleStaticVoxelAt(Vector3 worldPos, Vector3 surfaceNormal, out string materialId, out Vector3 voxelWorldCenter, out float ripThreshold);
 
