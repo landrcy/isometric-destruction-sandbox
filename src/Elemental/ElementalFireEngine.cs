@@ -89,7 +89,9 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
     private bool _governorThrottled;
     private bool _clustersDirty;
     private float _steamActivityDecay;
+    private float _puddleVoxelIgniteTimer;
     private uint _rngState = 0x9E3779B9u;
+    private FractureDustSystem _fractureDust = null!;
 
     private struct ExplosionFlash
     {
@@ -143,6 +145,13 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         };
         AddChild(_boomSystem);
 
+        _fractureDust = new FractureDustSystem
+        {
+            Name = "FractureDustSystem",
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
+        };
+        AddChild(_fractureDust);
+
         ApplyQualityPreset(_effectiveQuality, services?.Governor.IsThrottling ?? false);
         ApplyElementalConfig(_atmosphere);
         SyncLightingMoodUniforms(_atmosphere.LightingPreset);
@@ -189,6 +198,24 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             {
                 ApplyStepOutput(_stepOutput, simTime);
                 _clustersDirty = true;
+            }
+
+            // 1b. Ignite flammable voxels reached by expanding burning oil puddles (oil spreads -> catches wood on fire!)
+            if (_core.Puddles.Count > 0 && services?.Structural is IVoxelSandboxEngine voxelEngine)
+            {
+                _puddleVoxelIgniteTimer += dt;
+                if (_puddleVoxelIgniteTimer >= 0.42f)
+                {
+                    _puddleVoxelIgniteTimer = 0f;
+                    var puddles = _core.Puddles;
+                    for (int i = 0; i < puddles.Count; i++)
+                    {
+                        var p = puddles[i];
+                        if (p.HeatIntensity <= 0.10f) continue;
+                        Vector3 pWorld = ToGd(p.WorldPos) + new Vector3(0f, 0.45f, 0f);
+                        voxelEngine.IgniteVoxelsAt(pWorld, p.Radius + 0.55f, 2.2f * p.HeatIntensity);
+                    }
+                }
             }
 
             // 2. Feed active thermal fires, puddles & burning debris as tall 3-6m volumetric flame columns
@@ -243,6 +270,8 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             _blastFlashes.Clear();
             _boomSystem.ClearAll();
         }
+
+        _fractureDust?.Tick(dt, simTime, CurrentWind, isRewinding);
 
         _volumeMesh.Visible = !_pyro.IsIdle;
         _emberPool.UpdateIdleVisibility(simTime, isRewinding);
@@ -348,6 +377,42 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         int embers = Math.Clamp((int)(radius * 6.0f), 10, 32);
         for (int i = 0; i < embers; i++)
             SpawnMicroEmber(worldPos + RandomOnDisc(radius * 0.85f) + new Vector3(0f, 0.25f, 0f), simTime, 1.5f);
+
+        UpdateFuelPuddleVisuals();
+        _clustersDirty = true;
+    }
+
+    public void SpawnSpreadingFuelPuddle(
+        Vector3 worldPos,
+        float initialRadius,
+        float targetRadius,
+        float spreadDurationSec,
+        float durationSec)
+    {
+        float simTime = GetSimTime();
+        _core.SpawnSpreadingFuelPuddle(ToSys(worldPos), initialRadius, targetRadius, spreadDurationSec, durationSec, simTime);
+
+        // Start SMALL right at bottle impact so the fire visibly grows as the burning oil spreads outward!
+        float colRad = Math.Clamp(initialRadius * 0.65f, 0.38f, 0.85f);
+        _pyro.InjectBurningColumn(
+            ToSys(worldPos) + new SysVec3(0f, 0.12f, 0f),
+            baseRadius: colRad,
+            columnHeight: Math.Clamp(1.15f + initialRadius * 0.85f, 1.15f, 1.85f),
+            tempPeak: 2.38f,
+            fuelRate: 0.72f,
+            smokeRate: 0.95f,
+            upwardVel: 4.8f,
+            _core.CurrentWind,
+            dt: 0.06f,
+            jitterPhase: simTime
+        );
+        UploadPyroVolumeTexture();
+        _volumeDirty = false;
+        _volumeMesh.Visible = true;
+
+        int embers = Math.Clamp((int)(initialRadius * 10.0f), 6, 14);
+        for (int i = 0; i < embers; i++)
+            SpawnMicroEmber(worldPos + RandomOnDisc(initialRadius * 0.75f) + new Vector3(0f, 0.18f, 0f), simTime, 1.05f);
 
         UpdateFuelPuddleVisuals();
         _clustersDirty = true;
@@ -495,9 +560,23 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             ToSys(worldPos) + new SysVec3(0f, 0.35f, 0f),
             clampedRad,
             clampedInt,
-            outwardVel: 3.8f + clampedInt * 2.2f
+            outwardVel: 3.8f + clampedInt * 2.2f,
+            dustTintRgb: new SysVec3(dustTint.R, dustTint.G, dustTint.B)
         );
         _volumeDirty = true;
+    }
+
+    public void SpawnFractureDustParticles(
+        Vector3 worldPos,
+        Vector3 normal,
+        Color dustTint,
+        int count,
+        float spreadRadius = 0.24f,
+        float speedScale = 1.0f)
+    {
+        if (SandboxServices.Instance?.TimeRewind is { IsRewinding: true })
+            return;
+        _fractureDust?.SpawnBreakDust(worldPos, normal, dustTint, count, GetSimTime(), spreadRadius, speedScale);
     }
 
     /// <summary>
@@ -600,6 +679,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
 
         _emberPool.Clear();
         _boomSystem?.ClearAll();
+        _fractureDust?.ClearAll();
         _lightClusters.Clear();
         _blastFlashes.Clear();
         _steamActivityDecay = 0f;
@@ -771,15 +851,16 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             var e = emitters[i];
             if (e.IsPuddle)
             {
-                float rad = Math.Clamp(e.Radius * 0.44f, 0.95f, 1.65f);
+                float rad = Math.Clamp(e.Radius * 0.48f, 0.40f, 1.65f);
+                float colH = Math.Clamp(1.15f + e.Radius * 0.92f + e.Intensity * 0.35f, 1.15f, 4.05f);
                 _pyro.InjectBurningColumn(
-                    e.WorldPos + new SysVec3(0f, 0.15f, 0f),
+                    e.WorldPos + new SysVec3(0f, 0.14f, 0f),
                     baseRadius: rad,
-                    columnHeight: Math.Clamp(3.2f + e.Intensity * 0.85f, 3.2f, 4.2f),
-                    tempPeak: 2.60f,
-                    fuelRate: 1.15f * e.Intensity,
-                    smokeRate: Math.Clamp(1.75f * smokeMult, 1.35f, 1.85f),
-                    upwardVel: 8.6f,
+                    columnHeight: colH,
+                    tempPeak: 2.55f,
+                    fuelRate: 1.10f * e.Intensity,
+                    smokeRate: Math.Clamp((0.85f + 0.85f * Math.Clamp(e.Radius / 2.2f, 0f, 1f)) * smokeMult, 0.75f, 1.80f),
+                    upwardVel: 5.0f + 3.4f * Math.Clamp(e.Radius / 2.2f, 0f, 1f),
                     wind,
                     dt,
                     jitterPhase: simTime + i * 1.37f,
@@ -813,15 +894,16 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             var e = emitters[i];
             if (e.IsPuddle)
             {
-                float rad = Math.Clamp(e.Radius * 0.44f, 0.95f, 1.65f);
+                float rad = Math.Clamp(e.Radius * 0.48f, 0.40f, 1.65f);
+                float colH = Math.Clamp(1.15f + e.Radius * 0.92f + e.Intensity * 0.35f, 1.15f, 4.05f);
                 _pyro.InjectBurningColumn(
-                    e.WorldPos + new SysVec3(0f, 0.15f, 0f),
+                    e.WorldPos + new SysVec3(0f, 0.14f, 0f),
                     baseRadius: rad,
-                    columnHeight: Math.Clamp(3.2f + e.Intensity * 0.85f, 3.2f, 4.2f),
-                    tempPeak: Math.Clamp(2.35f + e.Intensity * 0.30f, 2.35f, 2.75f),
-                    fuelRate: 1.15f * e.Intensity,
+                    columnHeight: colH,
+                    tempPeak: Math.Clamp(2.35f + e.Intensity * 0.32f, 2.35f, 2.75f),
+                    fuelRate: 1.10f * e.Intensity,
                     smokeRate: 0f,
-                    upwardVel: 8.6f,
+                    upwardVel: 5.0f + 3.4f * Math.Clamp(e.Radius / 2.2f, 0f, 1f),
                     wind,
                     dt,
                     jitterPhase: simTime + i * 1.37f,

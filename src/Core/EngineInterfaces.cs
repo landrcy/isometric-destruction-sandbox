@@ -135,11 +135,13 @@ public interface IElementalFireEngine
     void IgniteAt(Vector3 worldPos, float radius, float heatAmount);
     void IgniteNode(int nodeId, float heatAmount = 1.0f);
     void SpawnBurningFuelPuddle(Vector3 worldPos, float radius, float durationSec);
+    void SpawnSpreadingFuelPuddle(Vector3 worldPos, float initialRadius, float targetRadius, float spreadDurationSec, float durationSec);
     void ApplyWaterCooling(Vector3 worldPos, float radius, float coolingStrength);
     void SpawnSteamBurst(Vector3 worldPos, float intensity);
     void InjectExplosionVolume(Vector3 worldPos, float radius, float temperature, float fuel, float radialVelocity);
     void SpawnExplosionBoom(Vector3 worldPos, float radius, float impulse);
     void SpawnDustPlume(Vector3 worldPos, float radius, float intensity, Color dustTint);
+    void SpawnFractureDustParticles(Vector3 worldPos, Vector3 normal, Color dustTint, int count, float spreadRadius = 0.24f, float speedScale = 1.0f);
     void InjectPulverizeDust(Vector3 worldPos, float radius, string materialId, float intensity = 1.0f);
     void SpawnGroundScorch(Vector3 worldPos, float radius);
     void ClearSphere(Vector3 worldPos, float radius);

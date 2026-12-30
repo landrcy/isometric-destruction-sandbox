@@ -431,20 +431,23 @@ public partial class MolotovBody : RigidBody3D
         Vector3 n = hitNormal.LengthSquared() > 1e-4f ? hitNormal.Normalized() : Vector3.Up;
         RetireAfterShatter();
 
-        // 1. Fragile glass pane crash-through & connected glass ripple cascade!
+        // 1. Fragile glass pane crash-through & connected glass ripple cascade + subtle material fracture dust!
         if (services?.Structural is IVoxelSandboxEngine voxel)
         {
-            if (impactSpeed >= MolotovMath.GlassPaneCrashSpeedMps)
+            Vector3 probeDir = impactVel.LengthSquared() > 0.25f ? impactVel.Normalized() : -n;
+            string hitMatId = string.Empty;
+            bool sampled =
+                voxel.TrySampleStaticVoxelAt(hitPos, n, out hitMatId, out _, out _) ||
+                voxel.TrySampleStaticVoxelAt(hitPos + probeDir * 0.20f, -probeDir, out hitMatId, out _, out _) ||
+                voxel.TrySampleStaticVoxelAt(hitPos - n * 0.20f, n, out hitMatId, out _, out _);
+
+            if (sampled && string.Equals(hitMatId, "glass", StringComparison.OrdinalIgnoreCase) && impactSpeed >= 3.2f)
             {
-                Vector3 probeDir = impactVel.LengthSquared() > 0.25f ? impactVel.Normalized() : -n;
-                bool hitGlass =
-                    (voxel.TrySampleStaticVoxelAt(hitPos, n, out string matId, out _, out _) && string.Equals(matId, "glass", StringComparison.OrdinalIgnoreCase)) ||
-                    (voxel.TrySampleStaticVoxelAt(hitPos + probeDir * 0.18f, -probeDir, out string matId2, out _, out _) && string.Equals(matId2, "glass", StringComparison.OrdinalIgnoreCase)) ||
-                    (voxel.TrySampleStaticVoxelAt(hitPos - n * 0.18f, n, out string matId3, out _, out _) && string.Equals(matId3, "glass", StringComparison.OrdinalIgnoreCase));
-                if (hitGlass)
-                {
-                    voxel.ApplyThrownBodyImpact(hitPos + probeDir * 0.10f, -probeDir, MathF.Max(MolotovMath.BottleMassKg * 4.5f, 8.0f), MathF.Max(impactSpeed, 9.5f));
-                }
+                voxel.ApplyThrownBodyImpact(
+                    hitPos + probeDir * 0.12f,
+                    -probeDir,
+                    MathF.Max(MolotovMath.BottleMassKg * 5.2f, 9.5f),
+                    MathF.Max(impactSpeed, 10.5f));
             }
         }
 
@@ -459,51 +462,53 @@ public partial class MolotovBody : RigidBody3D
         Vector3 primaryPos = PropPhysicsUtil.ToGodot(primarySys);
         Vector3 dripPos = PropPhysicsUtil.ToGodot(dripSys);
 
-        // 3. Bottle shatter glass-shard + fiery gasoline splash VFX & crisp glass-break audio
+        // 3. Bottle shatter glass-shard + fiery oil splash VFX, slight glass dust & crisp shatter audio
         if (GetParent() is Node3D parent)
         {
             SpawnMolotovShatterBurstVfx(parent, primaryPos, n);
-            PropPhysicsUtil.SpawnBlastFlashVfx(parent, primaryPos, 1.55f, new Color(1.0f, 0.56f, 0.12f));
+            PropPhysicsUtil.SpawnBlastFlashVfx(parent, primaryPos, 0.85f, new Color(1.0f, 0.56f, 0.12f));
         }
 
+        services?.ElementalFire?.SpawnFractureDustParticles(
+            primaryPos, n, new Color(0.76f, 0.86f, 0.90f, 1f), count: 8, spreadRadius: 0.22f, speedScale: 0.95f);
         services?.Audio?.PlayImpact(new ImpactAudioEvent("glass", PropPhysicsUtil.ToSys(hitPos), 95f, true));
-        services?.Camera?.AddTrauma(0.11f);
+        services?.Camera?.AddTrauma(0.09f);
 
-        // 4. Intense voxel-by-voxel fire ignition + volumetric pyro splash + grounded burning fuel puddle!
+        // 4. Fire starts SMALL right at impact, then burning oil SPREADS OUTWARD as flames grow taller & hotter!
         if (services?.Structural is IVoxelSandboxEngine voxelEngine)
         {
-            voxelEngine.IgniteVoxelsAt(primaryPos, MolotovMath.VoxelIgniteRadiusMeters, MolotovMath.VoxelHeatIntensity);
+            voxelEngine.IgniteVoxelsAt(primaryPos, MolotovMath.InitialVoxelIgniteRadiusMeters, MolotovMath.VoxelHeatIntensity * 0.85f);
             if (hasDrip)
             {
-                // Ignite a vertical dripping trail down the wall face into the base puddle
                 Vector3 midWall = primaryPos.Lerp(dripPos, 0.5f);
-                voxelEngine.IgniteVoxelsAt(midWall, MolotovMath.VoxelIgniteRadiusMeters * 0.85f, MolotovMath.VoxelHeatIntensity * 0.90f);
-                voxelEngine.IgniteVoxelsAt(dripPos, MolotovMath.VoxelIgniteRadiusMeters * 0.95f, MolotovMath.VoxelHeatIntensity);
+                voxelEngine.IgniteVoxelsAt(midWall, MolotovMath.InitialVoxelIgniteRadiusMeters * 0.85f, MolotovMath.VoxelHeatIntensity * 0.78f);
             }
         }
 
-        services?.ElementalFire?.InjectExplosionVolume(primaryPos, 1.55f, 3.2f, 1.65f, 5.2f);
-        services?.ElementalFire?.IgniteAt(primaryPos, MolotovMath.FuelSplashRadiusMeters, 1.95f);
+        // Compact initial splash puff (starts small rather than an instant wall-sized fireball!)
+        services?.ElementalFire?.InjectExplosionVolume(primaryPos, 0.65f, 2.35f, 0.75f, 2.2f);
+        services?.ElementalFire?.IgniteAt(primaryPos, MolotovMath.FuelSplashRadiusMeters, 1.10f);
 
-        // Liquid burning fuel puddles ALWAYS pool on the ground plane (never floating mid-air on walls/burnt roofs!)
+        // Grounded burning oil puddle starts small (0.48m) and spreads outward to 2.65m over 3.2s as the fire grows!
         Vector3 puddleGroundPos = hasDrip
             ? new Vector3(dripPos.X, 0.03f, dripPos.Z)
             : new Vector3(primaryPos.X, 0.03f, primaryPos.Z);
-        float puddleRadius = primaryPos.Y > 1.2f && !hasDrip
-            ? MolotovMath.FuelPuddleRadiusMeters * 0.82f
-            : MolotovMath.FuelPuddleRadiusMeters;
+        float targetOilRadius = primaryPos.Y > 1.2f && !hasDrip
+            ? MolotovMath.TargetOilRadiusMeters * 0.84f
+            : MolotovMath.TargetOilRadiusMeters;
 
-        if (hasDrip)
-        {
-            services?.ElementalFire?.IgniteAt(puddleGroundPos, MolotovMath.FuelSplashRadiusMeters * 0.92f, 1.65f);
-        }
-        services?.ElementalFire?.SpawnBurningFuelPuddle(puddleGroundPos, puddleRadius, MolotovMath.FuelPuddleDurationSec);
-        services?.ElementalFire?.SpawnGroundScorch(new Vector3(puddleGroundPos.X, 0.02f, puddleGroundPos.Z), puddleRadius * 0.82f);
+        services?.ElementalFire?.SpawnSpreadingFuelPuddle(
+            puddleGroundPos,
+            MolotovMath.InitialOilRadiusMeters,
+            targetOilRadius,
+            MolotovMath.OilSpreadDurationSec,
+            MolotovMath.FuelPuddleDurationSec);
+        services?.ElementalFire?.SpawnGroundScorch(new Vector3(puddleGroundPos.X, 0.02f, puddleGroundPos.Z), targetOilRadius * 0.78f);
 
-        // 5. Heat nearby interactive props (cooks off Explosive Barrels & Fuel Tanks!)
-        services?.Props?.ApplyHeatToProps(primaryPos, MolotovMath.PropHeatRadiusMeters, MolotovMath.PropHeatAmount);
+        // 5. Heat nearby interactive props (cooks off Explosive Barrels & Fuel Tanks as the fire builds!)
+        services?.Props?.ApplyHeatToProps(primaryPos, MolotovMath.PropHeatRadiusMeters, MolotovMath.PropHeatAmount * 0.65f);
         if (hasDrip)
-            services?.Props?.ApplyHeatToProps(puddleGroundPos, MolotovMath.PropHeatRadiusMeters * 0.90f, MolotovMath.PropHeatAmount * 0.85f);
+            services?.Props?.ApplyHeatToProps(puddleGroundPos, MolotovMath.PropHeatRadiusMeters * 0.90f, MolotovMath.PropHeatAmount * 0.60f);
     }
 
     private static void SpawnMolotovShatterBurstVfx(Node3D parent, Vector3 worldPos, Vector3 normal)

@@ -1222,7 +1222,9 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
 
         EnsureContainersInitialized();
         ITimeRewindEngine? rewind = SandboxServices.Instance?.TimeRewind;
+        IElementalFireEngine? fx = SandboxServices.Instance?.ElementalFire;
         VoxelIslandBody? firstSpawned = null;
+        int dustBudgetRemaining = 40;
 
         for (int i = 0; i < clusters.Count; i++)
         {
@@ -1244,6 +1246,33 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             firstSpawned ??= island;
 
             rewind?.RegisterTrackedBody(bodyId, island, "voxel_island");
+
+            // Slight, exact material-colored dust particles right along where the voxel / chunk broke off!
+            if (fx != null && dustBudgetRemaining > 0 && !IsRewindingNow())
+            {
+                NumVec3 tint = VoxelMaterialTable.GetDustTint(c.DominantMaterial);
+                var dustColor = new Color(tint.X, tint.Y, tint.Z, 1.0f);
+                Vector3 breakNormal = c.InitialLinearVelocity.LengthSquared() > 0.04f
+                    ? ToGd(NumVec3.Normalize(c.InitialLinearVelocity))
+                    : Vector3.Up;
+
+                int motesForChunk = c.Voxels.Length <= 4 ? 2 : (c.Voxels.Length <= 24 ? 4 : 6);
+                motesForChunk = Math.Min(motesForChunk, dustBudgetRemaining);
+                dustBudgetRemaining -= motesForChunk;
+
+                // Sample 1..2 perimeter voxel coordinates on the chunk so dust hugs the actual fracture edge
+                int sampleStep = Math.Max(1, c.Voxels.Length / 2);
+                int perSample = Math.Max(1, motesForChunk / 2);
+                for (int s = 0; s < c.Voxels.Length && motesForChunk > 0; s += sampleStep)
+                {
+                    int emitNow = Math.Min(perSample, motesForChunk);
+                    VoxelCoord lc = c.Voxels[s].LocalCoord;
+                    Vector3 edgeWorld = ToGd(c.WorldOrigin + new NumVec3(lc.X, lc.Y, lc.Z) * VoxelConstants.VoxelSize);
+                    float spread = c.Voxels.Length <= 6 ? 0.14f : 0.28f;
+                    fx.SpawnFractureDustParticles(edgeWorld, breakNormal, dustColor, emitNow, spreadRadius: spread, speedScale: 0.90f);
+                    motesForChunk -= emitNow;
+                }
+            }
         }
 
         EnforceIslandSafetyCap();

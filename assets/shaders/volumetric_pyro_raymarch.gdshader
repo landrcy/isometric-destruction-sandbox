@@ -160,8 +160,10 @@ void fragment() {
     float step_size = max(0.14, ray_len / float(max_steps));
     float t = t_enter + ign * step_size;
 
-    vec3 wind_scroll = u_wind_vec * (u_sim_time * 0.16);
-    vec3 buoy_scroll = vec3(0.0, u_sim_time * 0.82, 0.0);
+    // Only live flames lick upward rapidly; smoke/steam/dust move strictly with the 3D fluid solver
+    // (scrolling a fast noise texture through stationary smoke/dust creates the sliding "texture swimming" artifact!).
+    vec3 flame_wind_scroll = u_wind_vec * (u_sim_time * 0.22);
+    vec3 flame_buoy_scroll = vec3(0.0, u_sim_time * 3.10, 0.0);
     float turb = clamp(u_turbulence, 0.35, 3.0);
 
     vec3 accum_rgb = vec3(0.0);
@@ -185,59 +187,61 @@ void fragment() {
         }
 
         vec3 uvw_raw = (pos - u_vol_min) * inv_vol_size;
-        vec4 vox_quick = texture(u_volume_tex, uvw_raw);
+        vec4 vox_raw = texture(u_volume_tex, uvw_raw);
 
         // Fast empty-space skip: bypasses all 3D noise & shadow marching in empty air!
-        if (vox_quick.r + vox_quick.g + vox_quick.b + vox_quick.a < 0.010) {
+        if (vox_raw.r + vox_raw.g + vox_raw.b + vox_raw.a < 0.010) {
             continue;
         }
 
-        // Domain-warped 3D curl displacement shreds voxel blobs into organic curling tendrils!
-        vec3 base_noise_p = pos * 0.68 - wind_scroll - buoy_scroll * 0.78;
-        float warp_x = noise3d_fast(base_noise_p * 0.90 + vec3(3.1, 7.4, 1.9)) - 0.5;
-        float warp_y = noise3d_fast(base_noise_p * 0.90 + vec3(19.2, 2.8, 11.5)) - 0.5;
-        float warp_z = noise3d_fast(base_noise_p * 0.90 + vec3(8.7, 14.3, 27.1)) - 0.5;
-        vec3 warp_vec = vec3(warp_x, warp_y, warp_z) * (1.15 * turb);
-
-        vec3 uvw = clamp((pos + warp_vec * 0.90 - u_vol_min) * inv_vol_size, vec3(0.0), vec3(1.0));
-        vec4 vox = texture(u_volume_tex, uvw);
-
-        // Multi-scale turbulent billow + high-frequency torn wisps
-        float billow = fbm_billow(base_noise_p * 1.12 + warp_vec * 0.95);
-        float fine_wisp = noise3d_fast(base_noise_p * 2.40 + warp_vec * 1.25);
-        float cloud_shape = billow * 0.76 + fine_wisp * 0.24;
-
-        // High-frequency vertical flame-tongue carving: shreds continuous fire into separate licking tongues!
-        vec3 flame_p = vec3(pos.x * 1.85, pos.y * 0.62, pos.z * 1.85) - wind_scroll * 1.65 - buoy_scroll * 4.20 + warp_vec * 1.15;
-        float flame_lick = fbm_billow(flame_p) * 0.65 + noise3d_fast(flame_p * 2.45) * 0.35;
-
         float slice_mask = 1.0 - smoothstep(u_slice_y + 0.25, u_slice_y + 1.15, pos.y);
 
+        // World-locked static micro-detail for smoke/steam/dust (ZERO time-scroll -> ZERO texture swimming!).
+        // Actual cloud motion, rise, curling and wind drift come 100% from the physical 3D Navier-Stokes volume!
+        vec3 matter_p = pos * 0.62;
+        float billow = fbm_billow(matter_p * 1.08);
+        float fine_wisp = noise3d_fast(matter_p * 2.25);
+        float cloud_shape = billow * 0.78 + fine_wisp * 0.22;
+
+        // Slight static edge softening on volume lookup (no time animation so silhouettes never wobble in place)
+        vec3 static_edge_off = (vec3(
+            noise3d_fast(matter_p * 0.85 + vec3(3.1, 7.4, 1.9)),
+            noise3d_fast(matter_p * 0.85 + vec3(19.2, 2.8, 11.5)),
+            noise3d_fast(matter_p * 0.85 + vec3(8.7, 14.3, 27.1))) - 0.5) * (0.28 * min(turb, 1.4));
+        vec3 uvw = clamp((pos + static_edge_off - u_vol_min) * inv_vol_size, vec3(0.0), vec3(1.0));
+        vec4 vox = texture(u_volume_tex, uvw);
+
+        // Active fire tongues DO lick upward dynamically (strictly scoped to fire temperature channel!)
+        vec3 flame_p = vec3(pos.x * 1.85, pos.y * 0.62, pos.z * 1.85) - flame_wind_scroll - flame_buoy_scroll;
+        float flame_lick = fbm_billow(flame_p) * 0.65 + noise3d_fast(flame_p * 2.45) * 0.35;
+        vec3 flame_uvw = clamp((pos + vec3(flame_lick - 0.5, 0.0, 0.5 - flame_lick) * 0.36 - u_vol_min) * inv_vol_size, vec3(0.0), vec3(1.0));
+        float fire_temp_sample = max(vox_raw.r, texture(u_volume_tex, flame_uvw).r);
+
         // Carve crisp, separate dancing flame tongues (rich saturated fiery orange-amber, ZERO white snowball!)
-        float local_temp = max(0.0, vox.r * (0.68 + 1.02 * flame_lick) - (1.0 - flame_lick) * (0.44 * turb)) * slice_mask;
+        float local_temp = max(0.0, fire_temp_sample * (0.68 + 1.02 * flame_lick) - (1.0 - flame_lick) * (0.44 * turb)) * slice_mask;
         float fire_active = smoothstep(0.74, 1.15, local_temp);
 
-        // DARK CHARCOAL SOOT SMOKE: dense sculpted cores that spread, thin into feathery wisps, and fade gently upward
+        // DARK CHARCOAL SOOT SMOKE: physical 3D fluid motion with gentle world-locked organic edge breakup
         float macro_s = clamp(vox.g * u_smoke_density, 0.0, 2.1);
-        float smoke_erode = (1.0 - cloud_shape) * (0.48 * turb) * smoothstep(0.0, 0.45, macro_s);
+        float smoke_erode = (1.0 - cloud_shape) * 0.24 * smoothstep(0.0, 0.45, macro_s);
         float smoke_raw = macro_s - smoke_erode;
         float smoke_alt_fade = 1.0 - smoothstep(19.0, 31.5, pos.y);
-        float smoke_val = smoothstep(0.012, 0.44, smoke_raw) * (0.34 + 1.02 * clamp(smoke_raw, 0.0, 1.40)) * smoke_alt_fade * slice_mask;
+        float smoke_val = smoothstep(0.012, 0.44, smoke_raw) * (0.36 + 0.98 * clamp(smoke_raw, 0.0, 1.40)) * smoke_alt_fade * slice_mask;
         // Thin out camera-facing black soot veil around active hot flame tongues so roof/window flames shine vividly!
-        smoke_val *= (1.0 - 0.92 * smoothstep(0.50, 1.45, max(vox.r, local_temp)));
+        smoke_val *= (1.0 - 0.92 * smoothstep(0.50, 1.45, max(vox_raw.r, local_temp)));
 
-        // WISPY TRANSLUCENT VAPOR MIST (3D multi-octave fBM wispy breakup + soft extinction — ZERO hard white cotton balls!)
-        float steam_fbm = fbm_billow(vec3(pos.x * 1.12, pos.y * 0.60, pos.z * 1.12) - wind_scroll * 0.75 - buoy_scroll * 0.65 + warp_vec * 0.85) * 0.70 + fine_wisp * 0.30;
-        float steam_wisp_breakup = smoothstep(0.18, 0.72, steam_fbm);
+        // WISPY TRANSLUCENT VAPOR MIST (coherently advected by 3D fluid — zero sliding noise pattern!)
+        float steam_fbm = fbm_billow(vec3(pos.x * 0.92, pos.y * 0.55, pos.z * 0.92)) * 0.72 + fine_wisp * 0.28;
+        float steam_wisp_breakup = smoothstep(0.16, 0.70, steam_fbm);
         float steam_alt_fade = 1.0 - smoothstep(11.0, 17.5, pos.y);
         float macro_st = clamp(vox.b * u_steam_density, 0.0, 1.90);
-        float steam_raw = macro_st * steam_wisp_breakup - (1.0 - steam_fbm) * (0.40 * turb);
-        float steam_val = smoothstep(0.08, 0.56, steam_raw) * (0.28 + 0.65 * clamp(steam_raw, 0.0, 1.25)) * steam_alt_fade * slice_mask;
+        float steam_raw = macro_st * (0.55 + 0.45 * steam_wisp_breakup) - (1.0 - steam_fbm) * 0.20;
+        float steam_val = smoothstep(0.06, 0.54, steam_raw) * (0.28 + 0.65 * clamp(steam_raw, 0.0, 1.25)) * steam_alt_fade * slice_mask;
 
-        // MINERAL DEMOLITION DUST
+        // MINERAL DEMOLITION DUST (calm world-locked soft cloud — zero conveyor-belt drift!)
         float macro_d = clamp(vox.a * 0.96, 0.0, 1.45);
-        float dust_raw = macro_d - (1.0 - cloud_shape) * (0.64 * turb);
-        float dust_val = smoothstep(0.04, 0.36, dust_raw) * (0.28 + 0.72 * clamp(dust_raw, 0.0, 1.20)) * slice_mask;
+        float dust_raw = macro_d - (1.0 - cloud_shape) * 0.26;
+        float dust_val = smoothstep(0.03, 0.34, dust_raw) * (0.28 + 0.70 * clamp(dust_raw, 0.0, 1.20)) * slice_mask;
 
         float matter_density = smoke_val + steam_val + dust_val;
         if (matter_density + fire_active < 0.008) {
@@ -258,8 +262,8 @@ void fragment() {
                 tau_sun += (lv.g * u_smoke_density * 2.35 + lv.b * u_steam_density * 0.85 + lv.a * 1.35) * light_weights[ls] * 0.40;
             }
 
-            float billow_sun = fbm_billow(base_noise_p * 1.12 + warp_vec * 0.95 + sun_dir * 0.40);
-            float micro_lit = clamp(0.54 + (billow_sun - billow) * 2.55, 0.14, 1.42);
+            float billow_sun = fbm_billow(matter_p * 1.08 + sun_dir * 0.42);
+            float micro_lit = clamp(0.62 + (billow_sun - billow) * 1.65, 0.28, 1.32);
 
             float direct_trans = exp(-tau_sun) * micro_lit;
             float multi_trans = max(direct_trans, 0.30 * exp(-tau_sun * 0.30) * (0.70 + 0.30 * micro_lit));

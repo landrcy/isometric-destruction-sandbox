@@ -95,10 +95,10 @@ void fragment() {
     float noise_warp = (fbm2d(p * 2.6 + seed_off) - 0.5) * 0.44 + (noise2d(p * 5.8 - seed_off) - 0.5) * 0.16;
     float r = length(p) + lobe_warp + noise_warp;
 
-    // Rapid initial splash spread (life 1.0 -> 0.92) -> steady slick -> shrinking burnout contraction
+    // Crisp initial splash spot that expands smoothly with physical puddle Radius -> steady slick -> burnout shrink
     float burnout_shrink = mix(0.20, 0.78, smoothstep(0.0, 0.38, life));
-    float spawn_t = 1.0 - smoothstep(0.92, 1.0, life);
-    float slick_radius = mix(0.32, burnout_shrink, spawn_t);
+    float spawn_t = 1.0 - smoothstep(0.95, 1.0, life);
+    float slick_radius = mix(0.58, burnout_shrink, spawn_t);
 
     float oil_mask = 1.0 - smoothstep(slick_radius - 0.08, slick_radius + 0.04, r);
     // Tight dark soot rim hugging the actual warped puddle contour (no pale outer halo!)

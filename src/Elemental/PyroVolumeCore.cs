@@ -515,17 +515,17 @@ public sealed class PyroVolumeCore
         bool injectFlames = true,
         bool injectSmoke = true)
     {
-        float flameR = Math.Clamp(baseRadius, 0.85f, 1.90f);
-        float flameH = Math.Clamp(columnHeight, 3.2f, 4.6f);
-        float smokeStartY = flameH * 1.15f;
-        float smokeTopH = Math.Clamp(smokeStartY + 5.2f, 8.2f, 11.5f);
+        float flameR = Math.Clamp(baseRadius, 0.38f, 1.90f);
+        float flameH = Math.Clamp(columnHeight, 1.05f, 4.6f);
+        float smokeStartY = flameH * 1.12f;
+        float smokeTopH = Math.Clamp(smokeStartY + MathF.Min(5.0f, flameH * 1.45f), 2.8f, 11.2f);
         float windLen = MathF.Sqrt(windVec.X * windVec.X + windVec.Z * windVec.Z);
         float windLeanX = windVec.X * 0.88f;
         float windLeanZ = windVec.Z * 0.88f;
 
-        float smokeMaxR = Math.Clamp(flameR * 1.05f + 0.55f, 1.25f, 2.15f);
-        float maxH = injectSmoke ? smokeTopH : (flameH + 0.6f);
-        float maxR = injectSmoke ? smokeMaxR : (flameR * 1.40f + 0.6f);
+        float smokeMaxR = Math.Clamp(flameR * 1.05f + 0.45f, 0.72f, 2.15f);
+        float maxH = injectSmoke ? smokeTopH : (flameH + 0.55f);
+        float maxR = injectSmoke ? smokeMaxR : (flameR * 1.38f + 0.5f);
         float minWx = worldPos.X + MathF.Min(0f, windLeanX) - maxR - 0.6f;
         float maxWx = worldPos.X + MathF.Max(0f, windLeanX) + maxR + 0.6f;
         float minWz = worldPos.Z + MathF.Min(0f, windLeanZ) - maxR - 0.6f;
@@ -541,12 +541,12 @@ public sealed class PyroVolumeCore
 
         float dtScale = Math.Clamp(dt, 0.008f, 0.10f);
         // Sweet spot for AgX two-regime blackbody: vibrant saturated fiery orange-amber (NEVER white snowball!)
-        float clampedTemp = Math.Clamp(tempPeak, 2.40f, 2.78f);
+        float clampedTemp = Math.Clamp(tempPeak, 2.35f, 2.78f);
         bool touched = false;
 
-        // Slight deterministic tongue offset per burning piece so adjacent pieces form distinct lively tongues
-        float offX = MathF.Sin(jitterPhase * 1.9f) * 0.32f;
-        float offZ = MathF.Cos(jitterPhase * 2.3f) * 0.32f;
+        // Gentle slow plume sway so smoke moves smoothly with fluid velocity instead of vibrating
+        float offX = MathF.Sin(jitterPhase * 0.55f) * 0.16f;
+        float offZ = MathF.Cos(jitterPhase * 0.65f) * 0.16f;
 
         for (int z = minZ; z <= maxZ; z++)
         {
@@ -559,20 +559,20 @@ public sealed class PyroVolumeCore
                 float hSmoke = Math.Clamp(relY / smokeTopH, 0f, 1f);
                 float hFlame = relY / flameH;
 
-                // Plume rises vertically over flames, then sweeps gracefully downwind along the 32 deg breeze!
+                // Plume rises vertically over flames, then sweeps gracefully downwind along the breeze
                 float bend = hSmoke * MathF.Sqrt(hSmoke);
-                float swayX = MathF.Sin(hSmoke * 4.2f - jitterPhase * 2.2f) * 0.34f * hSmoke + windLeanX * bend + offX;
-                float swayZ = MathF.Cos(hSmoke * 3.8f - jitterPhase * 1.9f) * 0.34f * hSmoke + windLeanZ * bend + offZ;
+                float swayX = MathF.Sin(hSmoke * 2.6f - jitterPhase * 0.55f) * 0.20f * hSmoke + windLeanX * bend + offX;
+                float swayZ = MathF.Cos(hSmoke * 2.4f - jitterPhase * 0.48f) * 0.20f * hSmoke + windLeanZ * bend + offZ;
                 float cx = worldPos.X + swayX;
                 float cz = worldPos.Z + swayZ;
 
-                // Crisp licking flame tongues in lower 0..flameH; thick black smoke starts strictly ABOVE smokeStartY!
+                // Crisp licking flame tongues in lower 0..flameH; dark smoke starts strictly ABOVE smokeStartY
                 float localFlameR = (injectFlames && hFlame >= 0f && hFlame <= 1.0f)
                     ? flameR * (1.0f - 0.42f * hFlame)
                     : 0f;
-                if (injectFlames && relY >= 0f && relY < 2.0f)
-                    localFlameR = MathF.Max(localFlameR, MathF.Min(1.85f, flameR + 0.55f));
-                float clearSmokeR = localFlameR * 1.38f;
+                if (injectFlames && relY >= 0f && relY < MathF.Min(1.8f, flameH * 0.65f))
+                    localFlameR = MathF.Max(localFlameR, MathF.Min(1.85f, flameR * 1.28f));
+                float clearSmokeR = localFlameR * 1.35f;
 
                 float smokeSpan = MathF.Max(1.0f, smokeTopH - smokeStartY);
                 float smokeNorm = (relY - smokeStartY) / smokeSpan;
@@ -583,7 +583,6 @@ public sealed class PyroVolumeCore
                 float invFlameR = localFlameR > 0.05f ? 1.0f / localFlameR : 0f;
                 float invSmokeR = localSmokeR > 0.05f ? 1.0f / localSmokeR : 0f;
 
-                // Strong fiery orange body right up through roofline; dark smoke strictly above smokeStartY!
                 float fireEnv = (injectFlames && hFlame >= 0f && hFlame < 1.0f)
                     ? (hFlame < 0.72f ? (1.0f - 0.14f * (hFlame / 0.72f)) : MathF.Max(0f, 0.86f * (1.0f - (hFlame - 0.72f) / 0.28f)))
                     : 0f;
@@ -605,13 +604,13 @@ public sealed class PyroVolumeCore
                     float hDist = MathF.Sqrt(dx * dx + dz * dz);
                     if (hDist >= localSmokeR && hDist >= clearSmokeR) continue;
 
-                    // 1. Towering billowing DARK CHARCOAL-BLACK SMOKE plume crowning the flames & bending downwind!
+                    // 1. Calm billowing dark charcoal smoke plume rising and spreading smoothly via 3D advection
                     if (smokeEnv > 0.02f && hDist < localSmokeR && _temp[idx] < 0.75f)
                     {
                         float sr = 1.0f - hDist * invSmokeR;
-                        float puff = 0.74f + 0.32f * MathF.Cos(x * 1.9f + y * 1.5f - z * 2.1f - jitterPhase * 5.2f);
-                        float targetSmoke = MathF.Min(1.80f, smokeRate * smokeEnv * MathF.Sqrt(sr) * puff);
-                        _smoke[idx] = MathF.Min(1.80f, MathF.Max(_smoke[idx], targetSmoke * 0.88f) + targetSmoke * dtScale * 1.8f);
+                        float puff = 0.86f + 0.14f * MathF.Cos(x * 0.9f + y * 0.7f - z * 0.9f - jitterPhase * 0.85f);
+                        float targetSmoke = MathF.Min(1.75f, smokeRate * smokeEnv * MathF.Sqrt(sr) * puff);
+                        _smoke[idx] = MathF.Min(1.75f, MathF.Max(_smoke[idx], targetSmoke * 0.88f) + targetSmoke * dtScale * 1.6f);
                         _vy[idx] = MathF.Min(22.0f, MathF.Max(_vy[idx], (upwardVel * 0.68f) * (0.45f + 0.55f * sr)));
                         if (windLen > 0.1f)
                         {

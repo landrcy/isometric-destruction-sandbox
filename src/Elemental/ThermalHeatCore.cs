@@ -133,6 +133,10 @@ public struct FuelPuddleState
     public int PuddleId;
     public Vector3 WorldPos;
     public float Radius;
+    public float InitialRadius;
+    public float TargetRadius;
+    public float SpreadDurationSec;
+    public float ElapsedSec;
     public float TotalDurationSec;
     public float RemainingSec;
     public float WetSuppression;
@@ -142,6 +146,24 @@ public struct FuelPuddleState
     public float NormalizedLife =>
         TotalDurationSec > 0.001f ? Math.Clamp(RemainingSec / TotalDurationSec, 0f, 1f) : 0f;
 
+    public float SpreadProgress =>
+        SpreadDurationSec > 0.01f ? Math.Clamp(ElapsedSec / SpreadDurationSec, 0f, 1f) : 1f;
+
+    /// <summary>
+    /// Smoothly grows flame intensity from a tight initial ignition (0.38x) to full blazing oil slick (1.0x)
+    /// as the spilled fuel spreads outward across the ground.
+    /// </summary>
+    public float FireGrowthScale
+    {
+        get
+        {
+            if (SpreadDurationSec <= 0.01f) return 1.0f;
+            float sp = SpreadProgress;
+            float ease = 1f - (1f - sp) * (1f - sp);
+            return 0.38f + 0.62f * ease;
+        }
+    }
+
     public float HeatIntensity
     {
         get
@@ -149,7 +171,9 @@ public struct FuelPuddleState
             float life = NormalizedLife;
             if (life <= 0f) return 0f;
             float burnout = life < 0.25f ? life / 0.25f : 1.0f;
-            float rampIn = life > 0.94f ? Math.Clamp((1f - life) / 0.06f, 0.35f, 1f) : 1.0f;
+            float rampIn = SpreadDurationSec > 0.01f
+                ? FireGrowthScale
+                : (life > 0.94f ? Math.Clamp((1f - life) / 0.06f, 0.35f, 1f) : 1.0f);
             return burnout * rampIn * (1f - WetSuppression * 0.45f);
         }
     }
@@ -532,6 +556,20 @@ public sealed class ThermalHeatCore
     public int SpawnBurningFuelPuddle(Vector3 worldPos, float radius, float durationSec, float spawnSimTime = 0f)
     {
         float clampedRadius = Math.Clamp(radius, 0.75f, 14.0f);
+        return SpawnSpreadingFuelPuddle(worldPos, clampedRadius, clampedRadius, 0f, durationSec, spawnSimTime);
+    }
+
+    public int SpawnSpreadingFuelPuddle(
+        Vector3 worldPos,
+        float initialRadius,
+        float targetRadius,
+        float spreadDurationSec,
+        float durationSec,
+        float spawnSimTime = 0f)
+    {
+        float clampedTarget = Math.Clamp(targetRadius, 0.65f, 14.0f);
+        float clampedInitial = Math.Clamp(initialRadius, 0.30f, clampedTarget);
+        float clampedSpread = Math.Clamp(spreadDurationSec, 0f, 15.0f);
         float clampedDuration = Math.Clamp(durationSec, 1.0f, 120.0f);
 
         // Merge with an overlapping existing puddle if very close to keep the pool tidy.
@@ -542,9 +580,11 @@ public sealed class ThermalHeatCore
                 new Vector2(existing.WorldPos.X, existing.WorldPos.Z),
                 new Vector2(worldPos.X, worldPos.Z)
             );
-            if (horizDist < existing.Radius * 0.45f && MathF.Abs(existing.WorldPos.Y - worldPos.Y) < 1.0f)
+            float mergeThreshold = MathF.Max(existing.TargetRadius, existing.Radius) * 0.42f;
+            if (horizDist < mergeThreshold && MathF.Abs(existing.WorldPos.Y - worldPos.Y) < 1.0f)
             {
-                existing.Radius = MathF.Max(existing.Radius, clampedRadius);
+                existing.TargetRadius = MathF.Max(existing.TargetRadius, clampedTarget);
+                existing.Radius = MathF.Max(existing.Radius, clampedInitial);
                 existing.TotalDurationSec = MathF.Max(existing.TotalDurationSec, clampedDuration);
                 existing.RemainingSec = MathF.Max(existing.RemainingSec, clampedDuration);
                 existing.WetSuppression = 0f;
@@ -557,18 +597,23 @@ public sealed class ThermalHeatCore
 
         int id = _nextPuddleId++;
         float seed = ((id * 73856093) & 0xFFFF) / 65535.0f;
-        _puddles.Add(new FuelPuddleState
+        var created = new FuelPuddleState
         {
             PuddleId = id,
             WorldPos = worldPos,
-            Radius = clampedRadius,
+            Radius = clampedInitial,
+            InitialRadius = clampedInitial,
+            TargetRadius = clampedTarget,
+            SpreadDurationSec = clampedSpread,
+            ElapsedSec = 0f,
             TotalDurationSec = clampedDuration,
             RemainingSec = clampedDuration,
             WetSuppression = 0f,
             Seed = seed,
             SpawnSimTime = spawnSimTime
-        });
-        _cachedEmitters.Add(new FireEmitterSample(worldPos, 1.45f, clampedRadius, IsPuddle: true, IsDebris: false));
+        };
+        _puddles.Add(created);
+        _cachedEmitters.Add(new FireEmitterSample(worldPos, created.HeatIntensity * 1.45f, clampedInitial, IsPuddle: true, IsDebris: false));
 
         return id;
     }
@@ -985,11 +1030,12 @@ public sealed class ThermalHeatCore
             _nodeStates[nodeId] = state;
         }
 
-        // Phase 2: Active burning fuel puddles (intense upward & downwind heat)
+        // Phase 2: Active burning fuel puddles (oil physically spreads outward as flames grow taller & hotter!)
         for (int i = _puddles.Count - 1; i >= 0; i--)
         {
             var p = _puddles[i];
             p.RemainingSec -= fixedDt;
+            p.ElapsedSec += fixedDt;
             p.WetSuppression = MathF.Max(0f, p.WetSuppression - fixedDt * 0.32f);
 
             if (p.RemainingSec <= 0f)
@@ -998,11 +1044,18 @@ public sealed class ThermalHeatCore
                 continue;
             }
 
+            if (p.SpreadDurationSec > 0.01f && p.TargetRadius > p.InitialRadius)
+            {
+                float sp = p.SpreadProgress;
+                float ease = 1f - (1f - sp) * (1f - sp);
+                p.Radius = p.InitialRadius + (p.TargetRadius - p.InitialRadius) * ease;
+            }
+
             _puddles[i] = p;
             float intensity = p.HeatIntensity;
             if (intensity <= 0.01f) continue;
 
-            float puddleHeatRadius = p.Radius + Config.HeatSpreadRadius * 0.72f;
+            float puddleHeatRadius = p.Radius + Config.HeatSpreadRadius * (0.35f + 0.37f * p.SpreadProgress);
             RadiateFromSource(
                 p.WorldPos + new Vector3(0f, 0.35f, 0f),
                 sourceNodeId: int.MinValue,

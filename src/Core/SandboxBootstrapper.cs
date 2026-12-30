@@ -214,6 +214,7 @@ public partial class SandboxBootstrapper : Node3D
         }
         else if (isMolotovShowcaseLaunch)
         {
+            _videoMolotovChapter = ParseCliIntArg("--molotov-chapter", 0);
             InitializeSingleWeaponShowcaseArena(services, ToolKind.Molotov);
         }
         else
@@ -249,14 +250,14 @@ public partial class SandboxBootstrapper : Node3D
             Directory.CreateDirectory(_recordVideoDir!);
             _recordingVideo = true;
             _videoMolotovMode = true;
-            _videoTargetFrames = VideoMolotovTotalFrames;
+            _videoTargetFrames = GetMolotovChapterFrameCount(_videoMolotovChapter);
             _videoFrame = 0;
             _videoSavedFrames = 0;
             services.SuppressToolHoverPreviews = true;
             services.Governor.AutoGovernorEnabled = false;
             services.ApplyQualityTier(QualityTier.High);
             ApplySoftwareCaptureRenderBoost();
-            GD.Print($"[SandboxBootstrapper] Molotov Single-Weapon Showcase capture armed ({_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
+            GD.Print($"[SandboxBootstrapper] Molotov Single-Weapon Showcase capture armed (chapter={_videoMolotovChapter}, {_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
             return;
         }
 

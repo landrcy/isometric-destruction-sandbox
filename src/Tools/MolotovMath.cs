@@ -15,11 +15,15 @@ public static class MolotovMath
     public const float GlassPaneCrashSpeedMps = 5.5f;
     public const float MaxFlightSafetySec = 5.0f;
 
-    public const float FuelSplashRadiusMeters = 2.45f;
+    public const float FuelSplashRadiusMeters = 1.15f;
+    public const float InitialVoxelIgniteRadiusMeters = 1.10f;
     public const float VoxelIgniteRadiusMeters = 2.75f;
     public const float VoxelHeatIntensity = 3.2f;
-    public const float FuelPuddleRadiusMeters = 2.35f;
-    public const float FuelPuddleDurationSec = 14.0f;
+    public const float InitialOilRadiusMeters = 0.48f;
+    public const float TargetOilRadiusMeters = 2.65f;
+    public const float OilSpreadDurationSec = 3.20f;
+    public const float FuelPuddleRadiusMeters = TargetOilRadiusMeters;
+    public const float FuelPuddleDurationSec = 16.0f;
     public const float PropHeatRadiusMeters = 3.20f;
     public const float PropHeatAmount = 3.2f;
     public const float DripPuddleHeightThresholdMeters = 0.65f;

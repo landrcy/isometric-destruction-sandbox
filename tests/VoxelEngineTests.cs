@@ -1459,10 +1459,29 @@ public static class VoxelEngineTests
             Assert.Greater(burnedWood, 5, $"Sustained Molotov fire must char & burn through Cedar Wood mini-cabin (burned={burnedWood})");
             Assert.Equal(0, burnedConcrete, $"Non-flammable Pure Concrete mini pavilion must burn 0 voxels (burned={burnedConcrete})");
 
+            // 5. Spreading burning oil puddle starts small (0.48m, 0.38x flame) and expands outward as it grows (2.65m, 1.0x flame)
+            var thermal = new DestructionSandbox.Elemental.ThermalHeatCore(DestructionSandbox.Data.SandboxDataCatalog.CreateDefaults());
+            thermal.SpawnSpreadingFuelPuddle(
+                Vector3.Zero,
+                DestructionSandbox.Tools.MolotovMath.InitialOilRadiusMeters,
+                DestructionSandbox.Tools.MolotovMath.TargetOilRadiusMeters,
+                DestructionSandbox.Tools.MolotovMath.OilSpreadDurationSec,
+                DestructionSandbox.Tools.MolotovMath.FuelPuddleDurationSec);
+            Assert.True(thermal.Puddles.Count == 1, "Spreading oil puddle must be tracked");
+            float r0 = thermal.Puddles[0].Radius;
+            float g0 = thermal.Puddles[0].FireGrowthScale;
+            Assert.True(r0 < 0.60f && g0 < 0.45f, $"Oil fire must start small (r0={r0:F2}m, growth={g0:F2})");
+            var stepOut = new DestructionSandbox.Elemental.ThermalStepOutput();
+            for (int i = 0; i < 24; i++)
+                thermal.StepFixed(0.16f, stepOut);
+            float rFull = thermal.Puddles[0].Radius;
+            float gFull = thermal.Puddles[0].FireGrowthScale;
+            Assert.True(rFull > 2.55f && gFull > 0.98f, $"Burning oil must spread & grow to full size (rFull={rFull:F2}m, growth={gFull:F2})");
+
             world.CommitAtTime(0.25f);
             Assert.Equal(initSolid, world.SolidVoxelCount, "Rewind must restore 100% of Molotov-burned voxels");
 
-            return $"{layout.TotalVoxelsStamped:N0} vox (walls={layout.WallVoxels:N0}, minis={layout.MiniStructureVoxels:N0}, hero={layout.HeroBuildingVoxels:N0}): 0 floating, 0 overloaded; woodBurned={burnedWood}, concreteBurned=0, 100% rewind";
+            return $"{layout.TotalVoxelsStamped:N0} vox (walls={layout.WallVoxels:N0}, minis={layout.MiniStructureVoxels:N0}, hero={layout.HeroBuildingVoxels:N0}): 0 floating, 0 overloaded; oil={r0:F2}m->{rFull:F2}m, woodBurned={burnedWood}, concreteBurned=0, 100% rewind";
         });
     }
 }
