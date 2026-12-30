@@ -84,7 +84,7 @@ public interface IVoxelSandboxEngine : IStructuralEngine
     /// <summary>WorldBox-style Antimatter total erasure: unconditionally deletes all static voxels, burning voxels, and dynamic islands inside radiusMeters with zero rubble and 100% lossless rewind.</summary>
     int ApplyAntimatterAnnihilation(Vector3 worldOrigin, float radiusMeters, bool solveConnectivity = true);
 
-    /// <summary>Applies Antimatter collapse gravitational suction to dynamic voxel islands (and optionally rips loose outer rim chunks inward) while eating any island touching eatRadiusMeters.</summary>
+    /// <summary>Applies Antimatter collapse gravitational suction to weak/medium dynamic voxel islands (and rips random non-strong outer clumps inward) while eating any island touching eatRadiusMeters.</summary>
     int ApplyAntimatterGravityPull(
         Vector3 worldOrigin,
         float eatRadiusMeters,
@@ -92,7 +92,10 @@ public interface IVoxelSandboxEngine : IStructuralEngine
         float pullStrength,
         float dt,
         bool detachRimNow,
-        float rimInnerRadiusMeters);
+        float rimInnerRadiusMeters,
+        float rimOuterRadiusMeters = 0f,
+        int maxRimClusters = 7,
+        int randomSeed = 0);
 
     int TotalSolidVoxels { get; }
     int ActiveVoxelIslandCount { get; }

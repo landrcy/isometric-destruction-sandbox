@@ -1238,20 +1238,45 @@ public static class VoxelEngineTests
             Assert.Greater(erasedSmall, 20, $"Small starting sphere must erase touched core voxels (got {erasedSmall})");
             Assert.Greater(erasedRest, erasedSmall * 4, $"Expanding sphere must progressively erase more as it grows (small={erasedSmall}, rest={erasedRest})");
 
-            // Collapse rim pull tears loose outer-rim chunks with INWARD velocity toward warehouseHit!
+            // Collapse random clump suction:
+            //   - Weak/medium materials (Brick, Wood, Glass, Shingle, SheetMetal, Interior) CAN be ripped in chunky clumps & sucked inside!
+            //   - Strong structural materials (Concrete, Stone, StructuralSteel, RebarSteel, Asphalt) RESIST suction & are NEVER sucked in!
+            Assert.True(VoxelDestructionSolver.CanAntimatterSuctionPullMaterial(VoxelMaterial.Brick), "Brick must be pullable by collapse suction");
+            Assert.True(VoxelDestructionSolver.CanAntimatterSuctionPullMaterial(VoxelMaterial.WoodPlank), "WoodPlank must be pullable");
+            Assert.True(VoxelDestructionSolver.CanAntimatterSuctionPullMaterial(VoxelMaterial.Glass), "Glass must be pullable");
+            Assert.True(!VoxelDestructionSolver.CanAntimatterSuctionPullMaterial(VoxelMaterial.StructuralSteel), "StructuralSteel must resist suction");
+            Assert.True(!VoxelDestructionSolver.CanAntimatterSuctionPullMaterial(VoxelMaterial.Concrete), "Concrete must resist suction");
+            Assert.True(!VoxelDestructionSolver.CanAntimatterSuctionPullMaterial(VoxelMaterial.Stone), "Stone must resist suction");
+            Assert.True(!VoxelDestructionSolver.CanAntimatterSuctionPullMaterial(VoxelMaterial.RebarSteel), "RebarSteel must resist suction");
+            Assert.True(!VoxelDestructionSolver.CanAntimatterSuctionPullMaterial(VoxelMaterial.Asphalt), "Asphalt must resist suction");
+            Assert.Near(0f, VoxelDestructionSolver.GetAntimatterSuctionPullMultiplier(VoxelMaterial.Concrete), 1e-4f, "Concrete dynamic chunks must resist inward suction");
+            Assert.Near(0f, VoxelDestructionSolver.GetAntimatterSuctionPullMultiplier(VoxelMaterial.StructuralSteel), 1e-4f, "Steel dynamic chunks must resist inward suction");
+
             var rimClusters = new List<DetachedVoxelCluster>(12);
-            int rimPulledVox = VoxelDestructionSolver.DetachAntimatterRimPull(world, warehouseHit, r - 0.1f, r + 0.65f, simTime: 1.8f, rimClusters, maxClusters: 8);
-            Assert.Greater(rimClusters.Count, 0, "Collapse gravity pull must tear loose exposed outer-rim chunks");
-            Assert.Greater(rimPulledVox, 0, "Rim pull must detach real voxels");
+            int rimPulledVox = VoxelDestructionSolver.DetachAntimatterRimPull(
+                world, warehouseHit, r + 0.10f, r + 2.10f, simTime: 1.8f, rimClusters, maxClusters: 6, randomSeed: 4242);
+            Assert.Greater(rimClusters.Count, 0, "Collapse suction must tear loose random chunky non-strong clumps");
+            Assert.Greater(rimPulledVox, rimClusters.Count * 16, $"Sucked clumps must be chunky multi-voxel clumps (got {rimPulledVox} vox across {rimClusters.Count} clumps)");
+            for (int c = 0; c < rimClusters.Count; c++)
+            {
+                Assert.True(!VoxelDestructionSolver.IsStrongSuctionResistantMaterial(rimClusters[c].DominantMaterial),
+                    $"Strong material {rimClusters[c].DominantMaterial} must NEVER be sucked in by collapse!");
+            }
             Vector3 firstToVoid = warehouseHit - rimClusters[0].WorldOrigin;
             float inwardDot = Vector3.Dot(Vector3.Normalize(firstToVoid), Vector3.Normalize(rimClusters[0].InitialLinearVelocity));
-            Assert.Greater(inwardDot, 0.55f, $"Pulled rim chunks must fly INWARD toward collapsing center (dot={inwardDot:F2})");
+            Assert.Greater(inwardDot, 0.55f, $"Pulled random clumps must fly INWARD toward collapsing center (dot={inwardDot:F2})");
 
-            // 4. Lossless Time Rewind restores 100% of erased & rim-pulled voxels
+            // Strong-only structure test (Steel Truss Bridge: StructuralSteel + Stone piers + Asphalt road deck -> 0 sucked in!)
+            var bridgeClusters = new List<DetachedVoxelCluster>(8);
+            int bridgePulledVox = VoxelDestructionSolver.DetachAntimatterRimPull(
+                world, new Vector3(7.4f, 3.4f, -15.75f), 2.7f, 5.2f, simTime: 1.9f, bridgeClusters, maxClusters: 6, randomSeed: 7777);
+            Assert.Equal(0, bridgePulledVox, $"Steel/Stone/Asphalt bridge must resist collapse suction completely (pulled={bridgePulledVox})");
+
+            // 4. Lossless Time Rewind restores 100% of erased & sucked-in clump voxels
             world.CommitAtTime(0.25f);
-            Assert.Equal(afterExtra, world.SolidVoxelCount, "Rewind must restore 100% of progressively erased & rim-pulled Antimatter voxels");
+            Assert.Equal(afterExtra, world.SolidVoxelCount, "Rewind must restore 100% of progressively erased & sucked-in Antimatter voxels");
 
-            return $"start={sStart:F2}m->peak={sPeak:F2}m->0, pull={pullAccel.X:F1}m/s2, prog={erasedSmall}+{erasedRest} vox, rimPull={rimClusters.Count} chunks (dot={inwardDot:F2}), 100% rewind";
+            return $"start={sStart:F2}m->peak={sPeak:F2}m->0, pull={pullAccel.X:F1}m/s2, prog={erasedSmall}+{erasedRest} vox, clumps={rimClusters.Count} ({rimPulledVox} vox, dot={inwardDot:F2}), strongBridge=0, 100% rewind";
         });
     }
 }

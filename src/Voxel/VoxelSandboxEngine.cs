@@ -491,7 +491,10 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         float pullStrength,
         float dt,
         bool detachRimNow,
-        float rimInnerRadiusMeters)
+        float rimInnerRadiusMeters,
+        float rimOuterRadiusMeters = 0f,
+        int maxRimClusters = 7,
+        int randomSeed = 0)
     {
         if (IsRewindingNow())
             return 0;
@@ -499,18 +502,24 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         NumVec3 origin = ToNum(worldOrigin);
         int affected = 0;
 
-        // 1. At collapse onset, pop loose exposed outer-rim bricks/wood/glass inward + solve overhangs so they get pulled!
+        // 1. Staggered collapse suction waves: tear random chunky clumps of weak/medium materials (Brick, Wood,
+        //    RoofShingle, Glass, Mortar, Interior Concrete, SheetMetal) inward — NEVER strong Concrete/Steel/Stone/Asphalt!
         if (detachRimNow && rimInnerRadiusMeters > 0.25f)
         {
+            float effectiveOuter = rimOuterRadiusMeters > rimInnerRadiusMeters + 0.1f
+                ? rimOuterRadiusMeters
+                : rimInnerRadiusMeters + Math.Clamp(rimInnerRadiusMeters * 0.48f, 1.45f, 2.65f);
+
             _clusterScratch.Clear();
             int rimVox = VoxelDestructionSolver.DetachAntimatterRimPull(
                 World,
                 origin,
-                MathF.Max(0.20f, rimInnerRadiusMeters - 0.12f),
-                rimInnerRadiusMeters + Math.Clamp(rimInnerRadiusMeters * 0.18f, 0.45f, 0.85f),
+                MathF.Max(0.20f, rimInnerRadiusMeters),
+                effectiveOuter,
                 _simTime,
                 _clusterScratch,
-                maxClusters: 10);
+                maxClusters: Math.Max(1, maxRimClusters),
+                randomSeed: randomSeed);
 
             if (_clusterScratch.Count > 0)
             {
@@ -537,7 +546,8 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             }
         }
 
-        // 2. Pull all dynamic voxel islands toward the collapsing singularity & eat anything that touches the black sphere!
+        // 2. Pull weak/medium dynamic voxel clumps toward the collapsing singularity & eat anything touching the black sphere!
+        //    Strong structural slabs (Concrete, Stone, StructuralSteel, RebarSteel, Asphalt) resist suction and are NOT sucked inside.
         if (dt <= 0f) return affected;
 
         for (int i = 0; i < _islands.Count; i++)
@@ -549,8 +559,8 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             Vector3 pos = island.GlobalPosition;
             float dist = pos.DistanceTo(worldOrigin);
 
-            // Anything sucked into contact with the live pitch-black sphere gets instantly broken/erased!
-            if (eatRadiusMeters > 0.08f && dist <= eatRadiusMeters + island.BoundingRadiusMeters * 0.42f)
+            // Anything physically touching the live pitch-black sphere breaks/erases immediately on contact!
+            if (eatRadiusMeters > 0.10f && dist <= eatRadiusMeters + island.BoundingRadiusMeters * 0.42f)
             {
                 island.MarkRetiredBySplit(_simTime);
                 affected++;
@@ -560,18 +570,36 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             if (pullStrength <= 0.01f || dist > pullRadiusMeters)
                 continue;
 
+            // Strong structural materials (Concrete, Stone, StructuralSteel, RebarSteel, Asphalt) resist collapse suction!
+            float suctionMult = VoxelDestructionSolver.GetAntimatterSuctionPullMultiplier(island.DominantMaterial);
+            if (suctionMult <= 0.001f)
+                continue;
+
             NumVec3 accelSys = DestructionSandbox.Tools.AntimatterMath.ComputeGravityPullAcceleration(
-                ToNum(pos), origin, pullRadiusMeters, pullStrength, maxAccelMps2: 56.0f);
+                ToNum(pos), origin, pullRadiusMeters, pullStrength, maxAccelMps2: 44.0f * suctionMult);
             if (accelSys.LengthSquared() <= 1e-4f)
                 continue;
 
             island.Sleeping = false;
+            Vector3 toVoidDir = dist > 1e-3f ? (worldOrigin - pos) / dist : Vector3.Up;
+            Vector3 vel = island.LinearVelocity;
+            float inwardSpeed = vel.Dot(toVoidDir);
+            Vector3 tangentVel = vel - toVoidDir * inwardSpeed;
+
+            // Converging black-hole suction: pull cleanly inward up to ~11.5 m/s while damping sideways/outward overshoot
+            // so sucked clumps curve straight INTO the shrinking black orb (never slingshotting past it off-screen!)
             Vector3 accel = ToGd(accelSys);
-            // Apply real mass-scaled gravitational impulse + subtle swirling tumble
+            if (inwardSpeed > 11.5f)
+                accel -= toVoidDir * ((inwardSpeed - 11.5f) * 6.0f);
+            else if (inwardSpeed < 0f)
+                accel -= toVoidDir * (inwardSpeed * 4.8f * pullStrength);
+
+            accel -= tangentVel * (3.4f * pullStrength);
+
             island.ApplyCentralImpulse(accel * island.Mass * dt);
             Vector3 swirlAxis = (worldOrigin - pos).Cross(Vector3.Up);
             if (swirlAxis.LengthSquared() > 1e-4f)
-                island.ApplyTorqueImpulse(swirlAxis.Normalized() * (island.Mass * 0.45f * pullStrength * dt));
+                island.ApplyTorqueImpulse(swirlAxis.Normalized() * (island.Mass * 0.48f * pullStrength * dt));
             affected++;
         }
 

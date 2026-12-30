@@ -481,8 +481,9 @@ public partial class SandboxServices : Node
 
     /// <summary>
     /// Gravitational collapse pull driven live as the Antimatter sphere collapses inward:
-    /// pulls dynamic voxel islands, loose outer-rim chunks, barrels/anvils/fuel tanks, and dynamite
+    /// rips random weak/medium outer clumps and pulls non-strong voxel islands, light props, and dynamite
     /// forcefully toward the collapsing singularity while erasing anything pulled into contact with the black orb.
+    /// Strong materials (Concrete, Stone, StructuralSteel, RebarSteel, Asphalt, heavy Anvils) resist suction.
     /// </summary>
     public int StepAntimatterCollapsePull(
         Vector3 worldOrigin,
@@ -491,7 +492,10 @@ public partial class SandboxServices : Node
         float pullStrength,
         float dt,
         bool detachRimNow,
-        float rimInnerRadiusMeters)
+        float rimInnerRadiusMeters,
+        float rimOuterRadiusMeters = 0f,
+        int maxRimClusters = 7,
+        int randomSeed = 0)
     {
         if (TimeRewind?.IsRewinding ?? false)
             return 0;
@@ -500,7 +504,16 @@ public partial class SandboxServices : Node
         if (Structural is IVoxelSandboxEngine voxel)
         {
             affected += voxel.ApplyAntimatterGravityPull(
-                worldOrigin, eatRadiusMeters, pullRadiusMeters, pullStrength, dt, detachRimNow, rimInnerRadiusMeters);
+                worldOrigin,
+                eatRadiusMeters,
+                pullRadiusMeters,
+                pullStrength,
+                dt,
+                detachRimNow,
+                rimInnerRadiusMeters,
+                rimOuterRadiusMeters,
+                maxRimClusters,
+                randomSeed);
         }
 
         if (Props != null)

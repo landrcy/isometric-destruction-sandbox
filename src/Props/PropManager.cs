@@ -147,7 +147,7 @@ public partial class PropManager : Node3D, IPropManager
             Vector3 pos = prop.GlobalPosition;
             float dist = pos.DistanceTo(worldPos);
 
-            // Anything pulled into contact with the live pitch-black sphere gets silently erased on contact!
+            // Anything physically touching the live pitch-black sphere gets silently erased on contact!
             if (eatRadius > 0.08f && dist <= eatRadius + 0.45f)
             {
                 prop.AnnihilateSilently();
@@ -158,21 +158,36 @@ public partial class PropManager : Node3D, IPropManager
             if (pullStrength <= 0.01f || dist > pullRadius)
                 continue;
 
+            // Strong heavy steel props (e.g., 3.5t Forged Metal Anvils) resist gravitational suction!
+            if (prop.PropId == "drop_weight" || prop.Mass >= 600.0f)
+                continue;
+
             var accelSys = DestructionSandbox.Tools.AntimatterMath.ComputeGravityPullAcceleration(
                 new System.Numerics.Vector3(pos.X, pos.Y, pos.Z),
                 originSys,
                 pullRadius,
                 pullStrength,
-                maxAccelMps2: 64.0f);
+                maxAccelMps2: 46.0f);
             if (accelSys.LengthSquared() <= 1e-4f)
                 continue;
 
             prop.Sleeping = false;
+            Vector3 toVoidDir = dist > 1e-3f ? (worldPos - pos) / dist : Vector3.Up;
+            Vector3 vel = prop.LinearVelocity;
+            float inwardSpeed = vel.Dot(toVoidDir);
+            Vector3 tangentVel = vel - toVoidDir * inwardSpeed;
+
             Vector3 accel = new(accelSys.X, accelSys.Y, accelSys.Z);
+            if (inwardSpeed > 11.0f)
+                accel -= toVoidDir * ((inwardSpeed - 11.0f) * 6.0f);
+            else if (inwardSpeed < 0f)
+                accel -= toVoidDir * (inwardSpeed * 4.8f * pullStrength);
+            accel -= tangentVel * (3.2f * pullStrength);
+
             prop.ApplyCentralImpulse(accel * prop.Mass * dt);
             Vector3 tumbleAxis = (worldPos - pos).Cross(Vector3.Up);
             if (tumbleAxis.LengthSquared() > 1e-4f)
-                prop.ApplyTorqueImpulse(tumbleAxis.Normalized() * (prop.Mass * 0.65f * pullStrength * dt));
+                prop.ApplyTorqueImpulse(tumbleAxis.Normalized() * (prop.Mass * 0.55f * pullStrength * dt));
             affected++;
         }
 

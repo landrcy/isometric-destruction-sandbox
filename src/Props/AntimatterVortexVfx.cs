@@ -70,7 +70,8 @@ public partial class AntimatterVortexVfx : Node3D
     private bool _liveProgressiveMode;
     private float _maxErasedRadius;
     private bool _fullRadiusSolved;
-    private bool _collapseRimDetached;
+    private int _suctionWavesTriggered;
+    private int _suctionSeed;
 
     private MeshInstance3D _coreSphere = null!;
     private ShaderMaterial _coreMat = null!;
@@ -109,7 +110,8 @@ public partial class AntimatterVortexVfx : Node3D
         _liveProgressiveMode = liveProgressiveMode;
         _maxErasedRadius = 0f;
         _fullRadiusSolved = false;
-        _collapseRimDetached = false;
+        _suctionWavesTriggered = 0;
+        _suctionSeed = Random.Shared.Next(1, int.MaxValue);
 
         if (IsInsideTree())
             GlobalPosition = worldOrigin;
@@ -484,15 +486,44 @@ void fragment() {
             services.StepAntimatterContactErasure(GlobalPosition, maxVisualRadius, solveConnectivity: true);
         }
 
-        // 2. Continuous Contact-Eating + Gravitational Collapse Pull:
-        //    Pulls nearby voxel islands, loose outer-rim bricks, barrels, fuel tanks, anvils, and dynamite inward
-        //    with real force as the black sphere collapses, and eats anything pulled into contact with the black orb!
+        // 2. Continuous Contact-Eating + 3 Staggered Random-Clump Gravitational Suction Waves:
+        //    As the black sphere shrinks, fires 3 staggered suction pulses tearing random chunky clumps of
+        //    weak/medium materials (Brick, Wood, Shingles, Glass, SheetMetal, Interior) inward while strong
+        //    structural materials (Concrete, Stone, Steel, Rebar, Asphalt, heavy Anvils) resist suction!
         float pullStrength = AntimatterMath.EvaluateCollapsePullStrength(_elapsed, _durationSec);
-        bool detachRimNow = !_collapseRimDetached && u >= AntimatterMath.CollapseStartNormalized;
-        if (detachRimNow)
+        bool detachRimNow = false;
+        float rimInner = maxVisualRadius + 0.16f;
+        float rimOuter = maxVisualRadius + Math.Clamp(_radiusMeters * 0.44f, 1.35f, 2.35f);
+        int maxRimClusters = 6;
+        int waveSeed = 0;
+
+        if (_suctionWavesTriggered == 0 && u >= AntimatterMath.CollapseStartNormalized + 0.02f)
         {
-            _collapseRimDetached = true;
+            _suctionWavesTriggered = 1;
+            detachRimNow = true;
+            rimInner = MathF.Max(0.25f, maxVisualRadius - 0.08f);
+            rimOuter = maxVisualRadius + Math.Clamp(_radiusMeters * 0.42f, 1.35f, 2.25f);
+            maxRimClusters = 6;
+            waveSeed = unchecked(_suctionSeed ^ 0x13579BDF);
             services.Camera?.AddTrauma(Mathf.Clamp(_radiusMeters * 0.032f, 0.10f, 0.20f));
+        }
+        else if (_suctionWavesTriggered == 1 && u >= 0.56f)
+        {
+            _suctionWavesTriggered = 2;
+            detachRimNow = true;
+            rimInner = MathF.Max(0.25f, maxVisualRadius - 0.08f);
+            rimOuter = maxVisualRadius + Math.Clamp(_radiusMeters * 0.56f, 1.70f, 2.75f);
+            maxRimClusters = 6;
+            waveSeed = unchecked(_suctionSeed ^ 0x2468ACE1);
+        }
+        else if (_suctionWavesTriggered == 2 && u >= 0.72f)
+        {
+            _suctionWavesTriggered = 3;
+            detachRimNow = true;
+            rimInner = MathF.Max(0.25f, maxVisualRadius - 0.08f);
+            rimOuter = maxVisualRadius + Math.Clamp(_radiusMeters * 0.65f, 1.95f, 3.15f);
+            maxRimClusters = 5;
+            waveSeed = unchecked(_suctionSeed ^ 0x7654321F);
         }
 
         float pullRadius = _radiusMeters * AntimatterMath.GravityPullRadiusMultiplier;
@@ -504,7 +535,10 @@ void fragment() {
             pullStrength,
             dt,
             detachRimNow,
-            maxVisualRadius);
+            rimInner,
+            rimOuter,
+            maxRimClusters,
+            waveSeed);
     }
 
     private void UpdateVisuals(float elapsed)

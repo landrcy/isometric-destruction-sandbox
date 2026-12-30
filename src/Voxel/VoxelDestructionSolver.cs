@@ -2084,10 +2084,53 @@ public static class VoxelDestructionSolver
     }
 
     /// <summary>
-    /// During Antimatter gravitational collapse, pops a clean handful of exposed outer-rim voxel chunks
-    /// (bricks, wood, glass, thin concrete) right outside the carved void boundary and launches them
-    /// INWARD toward <paramref name="worldOrigin"/> so the collapsing singularity visibly pulls architecture
-    /// toward its center (100% rewindable via recorded mutations).
+    /// Strong structural materials resist Antimatter gravitational collapse suction:
+    /// they still break if the black sphere physically touches them, but they are NOT ripped off
+    /// or sucked inside during collapse.
+    /// </summary>
+    public static bool IsStrongSuctionResistantMaterial(VoxelMaterial mat) => mat switch
+    {
+        VoxelMaterial.StructuralSteel => true,
+        VoxelMaterial.RebarSteel => true,
+        VoxelMaterial.Stone => true,
+        VoxelMaterial.Concrete => true,
+        VoxelMaterial.ConcreteInterior => true,
+        VoxelMaterial.Asphalt => true,
+        _ => false
+    };
+
+    /// <summary>
+    /// True for weaker/medium materials (Glass, Wood, RoofShingle, Brick, Mortar,
+    /// SheetMetal, CharredWood) that can be ripped off in random clumps and sucked inside by a
+    /// collapsing Antimatter sphere.
+    /// </summary>
+    public static bool CanAntimatterSuctionPullMaterial(VoxelMaterial mat) =>
+        mat != VoxelMaterial.Air && !IsStrongSuctionResistantMaterial(mat);
+
+    /// <summary>
+    /// Relative inward suction acceleration multiplier for already-detached dynamic voxel chunks:
+    /// strong structural materials return 0.0 (immune to being sucked inside), light/fragile materials
+    /// pull slightly faster (1.24x), and medium masonry/metal chunks pull cleanly at 1.0x.
+    /// </summary>
+    public static float GetAntimatterSuctionPullMultiplier(VoxelMaterial mat)
+    {
+        if (!CanAntimatterSuctionPullMaterial(mat))
+            return 0f;
+
+        return mat switch
+        {
+            VoxelMaterial.Glass or VoxelMaterial.CharredWood or VoxelMaterial.RoofShingle or VoxelMaterial.WoodPlank => 1.24f,
+            VoxelMaterial.Mortar or VoxelMaterial.WoodBeam => 1.10f,
+            _ => 1.0f // Brick, SheetMetal
+        };
+    }
+
+    /// <summary>
+    /// Rips random, visibly chunky clumps of exposed weaker/medium materials (Brick, Wood, RoofShingle,
+    /// Glass, Mortar, Interior Concrete, SheetMetal) from the surrounding halo and pulls them straight
+    /// inward toward the collapsing Antimatter sphere. Strong structural materials (Concrete, Stone,
+    /// StructuralSteel, RebarSteel, Asphalt) and foundation rows (vy &lt;= 1) resist suction and are NEVER
+    /// ripped or sucked inside (100% lossless rewind via recorded mutations).
     /// </summary>
     public static int DetachAntimatterRimPull(
         VoxelWorldCore world,
@@ -2096,7 +2139,8 @@ public static class VoxelDestructionSolver
         float outerPullRadiusMeters,
         float simTime,
         List<DetachedVoxelCluster> outClusters,
-        int maxClusters = 10)
+        int maxClusters = 7,
+        int randomSeed = 0)
     {
         if (outerPullRadiusMeters <= innerVoidRadiusMeters + 0.05f || world.SolidVoxelCount <= 0 || maxClusters <= 0)
             return 0;
@@ -2118,7 +2162,7 @@ public static class VoxelDestructionSolver
         int minCz = minVz >> VoxelConstants.ChunkShift;
         int maxCz = maxVz >> VoxelConstants.ChunkShift;
 
-        var rimCandidates = new List<VoxelCoord>(128);
+        var rimCandidates = new List<VoxelCoord>(256);
 
         for (int cz = minCz; cz <= maxCz; cz++)
         {
@@ -2149,11 +2193,12 @@ public static class VoxelDestructionSolver
                         for (int ly = lyStart; ly <= lyEnd; ly++)
                         {
                             int vy = baseY + ly;
+                            if (vy <= 1) continue;
                             int yBase = zBase | (ly << VoxelConstants.ChunkShift);
                             for (int lx = lxStart; lx <= lxEnd; lx++)
                             {
                                 VoxelCell cell = cells[yBase | lx];
-                                if (!cell.IsSolid || cell.Material == VoxelMaterial.StructuralSteel)
+                                if (!CanAntimatterSuctionPullMaterial(cell.Material))
                                     continue;
 
                                 var coord = new VoxelCoord(baseX + lx, vy, vz);
@@ -2162,7 +2207,7 @@ public static class VoxelDestructionSolver
                                 if (distSq < innerSq || distSq > outerSq)
                                     continue;
 
-                                // Must be exposed to empty air on at least one face (right on the cut rim)
+                                // Must be exposed to open air (surface/rim/window/roof, not buried deep inside a wall)
                                 bool exposed = false;
                                 for (int n = 0; n < SixNeighbors.Length; n++)
                                 {
@@ -2175,8 +2220,8 @@ public static class VoxelDestructionSolver
                                 }
                                 if (!exposed) continue;
 
-                                // Deterministic sparse selection so rim chunks tear naturally without shredding whole walls
-                                if ((HashUInt(coord) & 31u) == 0u)
+                                // Subsample surface grid lightly so shuffle stays O(few hundred) and fast
+                                if ((HashUInt(coord) & 7u) == 0u)
                                     rimCandidates.Add(coord);
                             }
                         }
@@ -2188,12 +2233,26 @@ public static class VoxelDestructionSolver
         if (rimCandidates.Count == 0)
             return 0;
 
+        // Shuffle exposed candidates with the per-drop random seed so genuinely RANDOM clumps tear free each time
+        int effectiveSeed = randomSeed != 0
+            ? randomSeed
+            : unchecked((int)HashUInt(VoxelConstants.WorldToVoxel(worldOrigin)) ^ 0x5F3759DF);
+        var rng = new Random(effectiveSeed);
+        for (int i = rimCandidates.Count - 1; i > 0; i--)
+        {
+            int j = rng.Next(i + 1);
+            (rimCandidates[i], rimCandidates[j]) = (rimCandidates[j], rimCandidates[i]);
+        }
+
         var claimed = new HashSet<VoxelCoord>();
-        var queue = new Queue<VoxelCoord>(32);
-        var chunkVoxels = new List<(VoxelCoord Coord, VoxelCell Cell)>(36);
-        var unitScratch = new List<VoxelCoord>(48);
+        var pickedCenters = new List<Vector3>(maxClusters);
+        var queue = new Queue<VoxelCoord>(96);
+        var chunkVoxels = new List<(VoxelCoord Coord, VoxelCell Cell)>(96);
+        var unitScratch = new List<VoxelCoord>(64);
         int detachedTotal = 0;
         int spawnedClusters = 0;
+        const float MinClumpSpacingSq = 0.72f * 0.72f;
+        float maxGrowRadiusSq = (outerPullRadiusMeters + 0.85f) * (outerPullRadiusMeters + 0.85f);
 
         for (int i = 0; i < rimCandidates.Count && spawnedClusters < maxClusters; i++)
         {
@@ -2201,28 +2260,92 @@ public static class VoxelDestructionSolver
             if (claimed.Contains(seed)) continue;
 
             VoxelCell seedCell = world.GetVoxel(seed);
-            if (!seedCell.IsSolid || seedCell.Material == VoxelMaterial.StructuralSteel)
+            if (!CanAntimatterSuctionPullMaterial(seedCell.Material))
                 continue;
+
+            Vector3 seedWorld = VoxelConstants.VoxelCenterToWorld(seed);
+            bool tooClose = false;
+            for (int p = 0; p < pickedCenters.Count; p++)
+            {
+                if (Vector3.DistanceSquared(seedWorld, pickedCenters[p]) < MinClumpSpacingSq)
+                {
+                    tooClose = true;
+                    break;
+                }
+            }
+            if (tooClose) continue;
 
             chunkVoxels.Clear();
             bool wholeBrick = false;
 
-            if (seedCell.UnitId != 0 && (seedCell.Material == VoxelMaterial.Brick || seedCell.Material == VoxelMaterial.Glass))
+            if (seedCell.UnitId != 0 && seedCell.Material == VoxelMaterial.Brick)
             {
-                int found = world.CollectUnitVoxels(seed, unitScratch, maxCount: 36);
+                // Grab a chunky multi-brick clump (2-4 bonded bricks, ~24-84 voxels) so real wall clumps tear inward!
+                int targetVoxels = rng.Next(26, 82);
+                queue.Clear();
+                int firstFound = world.CollectUnitVoxels(seed, unitScratch, maxCount: 36);
+                for (int u = 0; u < firstFound && chunkVoxels.Count < targetVoxels; u++)
+                {
+                    VoxelCoord uc = unitScratch[u];
+                    if (uc.Y <= 1 || !claimed.Add(uc)) continue;
+                    VoxelCell cell = world.GetVoxel(uc);
+                    if (!CanAntimatterSuctionPullMaterial(cell.Material)) continue;
+                    chunkVoxels.Add((uc, cell));
+                    queue.Enqueue(uc);
+                }
+
+                while (queue.Count > 0 && chunkVoxels.Count < targetVoxels)
+                {
+                    VoxelCoord cur = queue.Dequeue();
+                    for (int n = 0; n < SixNeighbors.Length && chunkVoxels.Count < targetVoxels; n++)
+                    {
+                        VoxelCoord nb = new(cur.X + SixNeighbors[n].X, cur.Y + SixNeighbors[n].Y, cur.Z + SixNeighbors[n].Z);
+                        if (nb.Y <= 1 || claimed.Contains(nb)) continue;
+                        VoxelCell nbCell = world.GetVoxel(nb);
+                        if (!CanAntimatterSuctionPullMaterial(nbCell.Material)) continue;
+                        Vector3 nbPos = VoxelConstants.VoxelCenterToWorld(nb);
+                        if (Vector3.DistanceSquared(worldOrigin, nbPos) > maxGrowRadiusSq) continue;
+
+                        if (nbCell.UnitId != 0 && nbCell.Material == VoxelMaterial.Brick)
+                        {
+                            int unitCount = world.CollectUnitVoxels(nb, unitScratch, maxCount: 32);
+                            for (int u = 0; u < unitCount && chunkVoxels.Count < targetVoxels; u++)
+                            {
+                                VoxelCoord uc = unitScratch[u];
+                                if (uc.Y <= 1 || !claimed.Add(uc)) continue;
+                                VoxelCell ucCell = world.GetVoxel(uc);
+                                if (!CanAntimatterSuctionPullMaterial(ucCell.Material)) continue;
+                                chunkVoxels.Add((uc, ucCell));
+                                queue.Enqueue(uc);
+                            }
+                        }
+                        else if (nbCell.Material == VoxelMaterial.Mortar || nbCell.Material == VoxelMaterial.Brick)
+                        {
+                            claimed.Add(nb);
+                            chunkVoxels.Add((nb, nbCell));
+                            queue.Enqueue(nb);
+                        }
+                    }
+                }
+                wholeBrick = chunkVoxels.Count <= 28;
+            }
+            else if (seedCell.UnitId != 0 && seedCell.Material == VoxelMaterial.Glass)
+            {
+                // Suck whole glass panes / chunky glass clusters inward!
+                int found = world.CollectUnitVoxels(seed, unitScratch, maxCount: 72);
                 for (int u = 0; u < found; u++)
                 {
                     VoxelCoord uc = unitScratch[u];
                     if (uc.Y <= 1 || !claimed.Add(uc)) continue;
                     VoxelCell cell = world.GetVoxel(uc);
-                    if (!cell.IsSolid) continue;
+                    if (!CanAntimatterSuctionPullMaterial(cell.Material)) continue;
                     chunkVoxels.Add((uc, cell));
                 }
-                wholeBrick = seedCell.Material == VoxelMaterial.Brick;
             }
             else
             {
-                int targetSize = 10 + (int)(HashUInt(seed) % 18u);
+                // Chunky organic random clump (24..78 voxels) of weak/medium materials — strictly stops at strong materials!
+                int targetSize = rng.Next(24, 78);
                 queue.Clear();
                 queue.Enqueue(seed);
                 claimed.Add(seed);
@@ -2231,7 +2354,7 @@ public static class VoxelDestructionSolver
                 {
                     VoxelCoord cur = queue.Dequeue();
                     VoxelCell curCell = world.GetVoxel(cur);
-                    if (!curCell.IsSolid || curCell.Material == VoxelMaterial.StructuralSteel)
+                    if (!CanAntimatterSuctionPullMaterial(curCell.Material))
                         continue;
 
                     chunkVoxels.Add((cur, curCell));
@@ -2240,17 +2363,20 @@ public static class VoxelDestructionSolver
                         VoxelCoord nb = new(cur.X + SixNeighbors[n].X, cur.Y + SixNeighbors[n].Y, cur.Z + SixNeighbors[n].Z);
                         if (nb.Y <= 1 || claimed.Contains(nb)) continue;
                         VoxelCell nbCell = world.GetVoxel(nb);
-                        if (!nbCell.IsSolid || nbCell.Material != seedCell.Material) continue;
+                        if (!CanAntimatterSuctionPullMaterial(nbCell.Material)) continue;
                         Vector3 nbPos = VoxelConstants.VoxelCenterToWorld(nb);
-                        if (Vector3.DistanceSquared(worldOrigin, nbPos) > (outerPullRadiusMeters + 0.45f) * (outerPullRadiusMeters + 0.45f))
-                            continue;
+                        if (Vector3.DistanceSquared(worldOrigin, nbPos) > maxGrowRadiusSq) continue;
+
+                        // Keep clump compact around its own seed (<= 0.95m) so it reads like a real cohesive clump, not a thin snake
+                        if (Vector3.DistanceSquared(seedWorld, nbPos) > 0.95f * 0.95f) continue;
+
                         claimed.Add(nb);
                         queue.Enqueue(nb);
                     }
                 }
             }
 
-            if (chunkVoxels.Count < 4)
+            if (chunkVoxels.Count < 8)
                 continue;
 
             Vector3 sumPos = Vector3.Zero;
@@ -2261,11 +2387,15 @@ public static class VoxelDestructionSolver
             }
 
             Vector3 chunkCenter = sumPos / chunkVoxels.Count;
+            pickedCenters.Add(chunkCenter);
+
             Vector3 toVoid = worldOrigin - chunkCenter;
             Vector3 inwardDir = toVoid.LengthSquared() > 1e-4f ? Vector3.Normalize(toVoid) : Vector3.UnitY;
-            float pullSpeed = 5.5f + ((HashUInt(seed) & 15u) / 15f) * 4.5f;
-            Vector3 linVel = inwardDir * pullSpeed + new Vector3(0f, 1.15f, 0f);
-            Vector3 angVel = DeterministicUnitVector(seed) * (3.5f + ((HashUInt(seed) >> 4) & 7u) * 0.65f);
+            float matSpeedBoost = GetAntimatterSuctionPullMultiplier(seedCell.Material);
+            float pullSpeed = (2.8f + (float)rng.NextDouble() * 2.4f) * matSpeedBoost;
+            float liftArc = 0.65f + (float)rng.NextDouble() * 0.65f;
+            Vector3 linVel = inwardDir * pullSpeed + new Vector3(0f, liftArc, 0f);
+            Vector3 angVel = DeterministicUnitVector(seed) * (3.2f + (float)rng.NextDouble() * 3.8f);
 
             outClusters.Add(BuildClusterFromVoxels(
                 chunkVoxels,
