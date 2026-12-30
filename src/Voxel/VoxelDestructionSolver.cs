@@ -1939,20 +1939,28 @@ public static class VoxelDestructionSolver
 
         Vector3 offset = com - blastOrigin;
         float dist = offset.Length();
-        Vector3 dir = dist > 1e-4f ? offset / dist : Vector3.UnitY;
+        // Emphasize horizontal shockwave blow-out on ground-level wall blasts so masonry bursts cleanly
+        // through the wall instead of driving straight upward into upper courses and clamping in place.
+        Vector3 horizBiased = new(offset.X * 1.45f, offset.Y * 0.65f, offset.Z * 1.45f);
+        Vector3 dir = horizBiased.LengthSquared() > 1e-5f
+            ? Vector3.Normalize(horizBiased)
+            : Vector3.UnitY;
 
-        // Weighty, grounded outward heave so cohesive masonry & wall slabs pile around the breach instead of flying 25m!
+        // Weighty, grounded outward heave normalized to a ~16 kg brick unit (blast force acts on exposed
+        // face area ~m^(2/3) over mass -> scales as (m/16)^-0.26) so masonry slabs burst cleanly out of
+        // the wall and topple into realistic rubble heaps instead of stalling motionless in place!
         Vector3 launchDir = Vector3.Normalize(dir + new Vector3(0f, 0.24f, 0f));
-        float proximity = Math.Clamp(1.08f - dist / MathF.Max(0.25f, radiusMeters * 1.30f), 0.22f, 1.08f);
-        float massAtten = 1.0f / MathF.Pow(MathF.Max(mass, 0.5f), 0.34f);
-        float speed = Math.Clamp(impulseStrength * proximity * massAtten, 1.2f, 13.5f);
+        float proximity = Math.Clamp(1.08f - dist / MathF.Max(0.25f, radiusMeters * 1.30f), 0.30f, 1.08f);
+        float relMass = MathF.Max(0.4f, mass / 16.0f);
+        float massAtten = 1.0f / MathF.Pow(relMass, 0.26f);
+        float speed = Math.Clamp(impulseStrength * proximity * massAtten * 0.78f, 3.2f, 13.5f);
 
         Vector3 linVel = launchDir * speed;
 
-        Vector3 tumbleAxis = Vector3.Cross(launchDir, Vector3.UnitY) + DeterministicUnitVector(voxels[0].Coord) * 0.40f;
+        Vector3 tumbleAxis = Vector3.Cross(launchDir, Vector3.UnitY) + DeterministicUnitVector(voxels[0].Coord) * 0.45f;
         if (tumbleAxis.LengthSquared() < 1e-5f) tumbleAxis = Vector3.UnitX;
         else tumbleAxis = Vector3.Normalize(tumbleAxis);
-        float tumbleSpeed = Math.Clamp(speed * 0.48f / MathF.Pow(MathF.Max(mass, 0.5f), 0.22f), 1.0f, 6.5f);
+        float tumbleSpeed = Math.Clamp(speed * 0.62f / MathF.Pow(relMass, 0.16f), 1.8f, 6.5f);
 
         outClusters.Add(BuildClusterFromVoxels(voxels, linVel, tumbleAxis * tumbleSpeed, isWholeBrick, fromInternalFracture));
     }

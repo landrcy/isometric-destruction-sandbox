@@ -1278,5 +1278,23 @@ public static class VoxelEngineTests
 
             return $"start={sStart:F2}m->peak={sPeak:F2}m->0, pull={pullAccel.X:F1}m/s2, prog={erasedSmall}+{erasedRest} vox, clumps={rimClusters.Count} ({rimPulledVox} vox, dot={inwardDot:F2}), strongBridge=0, 100% rewind";
         });
+
+        runner.Run(Suite, "All-Weapons Showcase Arena: 0 floating voxels & 0 overloaded macro-cells across all 5 wall materials + warehouse", () =>
+        {
+            var world = new VoxelWorldCore();
+            WeaponShowcaseLayout layout = WeaponShowcaseArenaBuilder.StampWeaponShowcaseArena(world);
+            Assert.Greater(layout.RangeWallVoxels, 15000, $"Weapon test range must stamp rich multi-material walls (got {layout.RangeWallVoxels})");
+            Assert.Greater(layout.WarehouseVoxels, 15000, $"Hero brick warehouse must be stamped intact (got {layout.WarehouseVoxels})");
+
+            var detached = new List<DetachedVoxelCluster>();
+            int floating = VoxelStructuralSolver.SolveConnectivity(world, world.Chunks.Keys, simTime: 0f, detached);
+            Assert.Equal(0, floating, $"Weapon showcase arena must have 0 floating voxels at startup (found {floating})");
+
+            var weightClusters = new List<DetachedVoxelCluster>();
+            VoxelStructuralSolver.SolveWeightAndPressure(
+                world, Array.Empty<ExternalWeightLoad>(), simTime: 0f, weightClusters, out int overloaded);
+            Assert.Equal(0, overloaded, $"Weapon showcase arena must have 0 overloaded macro-cells (found {overloaded})");
+            return $"{layout.TotalVoxelsStamped:N0} vox (walls={layout.RangeWallVoxels:N0}, warehouse={layout.WarehouseVoxels:N0}): 0 floating, 0 overloaded";
+        });
     }
 }

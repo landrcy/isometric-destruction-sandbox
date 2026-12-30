@@ -196,14 +196,41 @@ public partial class SandboxBootstrapper : Node3D
         services.NotifyCatalogEdited();
         services.BroadcastQualityBudget();
 
-        // 4. Stamp the iconic 4-building Architectural Showcase onto the solid concrete core
-        StampArchitecturalShowcase(services);
+        // 4. Stamp either the dedicated All-Weapons Test Range + Brick Warehouse OR the default 4-building Architectural Showcase
+        string? weaponsVideoDir = ParseCliDirArg("--record-video-weapons");
+        string? weaponsVerifyDir = ParseCliDirArg("--verify-weapons-shots");
+        bool isWeaponsShowcaseLaunch = !string.IsNullOrWhiteSpace(weaponsVideoDir) || !string.IsNullOrWhiteSpace(weaponsVerifyDir);
+        if (isWeaponsShowcaseLaunch)
+        {
+            _videoWeaponsChapter = ParseCliIntArg("--weapons-chapter", 0);
+            InitializeWeaponsShowcaseArena(services);
+        }
+        else
+            StampArchitecturalShowcase(services);
 
         // 5. Frame the 16° telephoto isometric overview cleanly & save the F9 quick-restore snapshot
         services.Camera?.ResetView();
         services.Camera?.SetLensMode(CameraLensMode.TelephotoIsometric);
         services.Camera?.FocusOn(new Vector3(0f, 2.0f, 0f), 46.0f);
         services.QuickSaveSnapshot();
+
+        if (isWeaponsShowcaseLaunch)
+        {
+            _recordVideoDir = !string.IsNullOrWhiteSpace(weaponsVideoDir) ? weaponsVideoDir : weaponsVerifyDir;
+            Directory.CreateDirectory(_recordVideoDir!);
+            _recordingVideo = true;
+            _videoWeaponsMode = true;
+            _videoWeaponsKeyframesOnly = string.IsNullOrWhiteSpace(weaponsVideoDir);
+            _videoTargetFrames = GetWeaponsChapterFrameCount(_videoWeaponsChapter);
+            _videoFrame = 0;
+            _videoSavedFrames = 0;
+            services.SuppressToolHoverPreviews = true;
+            services.Governor.AutoGovernorEnabled = false;
+            services.ApplyQualityTier(QualityTier.High);
+            ApplySoftwareCaptureRenderBoost();
+            GD.Print($"[SandboxBootstrapper] All-Weapons Showcase capture armed (chapter={_videoWeaponsChapter}, {_videoTargetFrames} frames @ {VideoFps}fps, keyframesOnly={_videoWeaponsKeyframesOnly}) -> {_recordVideoDir}");
+            return;
+        }
 
         // 5a. Check for fast 5-shot WorldBox-style Antimatter Bomb visual QA (--verify-antimatter=<dir>)
         _antimatterVerifyDir = ParseCliDirArg("--verify-antimatter");
@@ -645,7 +672,11 @@ public partial class SandboxBootstrapper : Node3D
 
         int f = _videoFrame;
 
-        if (_videoAntimatterMode)
+        if (_videoWeaponsMode)
+        {
+            StepWeaponsShowcaseTimeline(services, f);
+        }
+        else if (_videoAntimatterMode)
         {
             StepAntimatterVideoTimeline(services, f);
         }
@@ -766,9 +797,11 @@ public partial class SandboxBootstrapper : Node3D
             }
         }
 
-        // Capture frame_0000.jpg .. frame_{N-1}.jpg at JPG quality 0.92 (or 12 key beats in --verify-voxel-shots mode)
-        bool shouldCaptureFrame = !_videoKeyframesOnly
-            || f == 2 || f == 74 || f == 106 || f == 118 || f == 172 || f == 206 || f == 224 || f == 282 || f == 320 || f == 356 || f == 394 || f == 598;
+        // Capture frame_0000.jpg .. frame_{N-1}.jpg at JPG quality 0.92 (or key beats in --verify-*-shots mode)
+        bool shouldCaptureFrame = _videoWeaponsMode
+            ? (!_videoWeaponsKeyframesOnly || IsWeaponsShowcaseKeyframe(f))
+            : (!_videoKeyframesOnly
+                || f == 2 || f == 74 || f == 106 || f == 118 || f == 172 || f == 206 || f == 224 || f == 282 || f == 320 || f == 356 || f == 394 || f == 598);
         if (shouldCaptureFrame)
         {
             Image? img = CaptureRawViewportImage();

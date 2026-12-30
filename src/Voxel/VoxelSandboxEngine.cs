@@ -322,6 +322,15 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         }
     }
 
+    public WeaponShowcaseLayout StampVoxelWeaponShowcaseArena()
+    {
+        ClearAll(clearRubble: true);
+        WeaponShowcaseLayout layout = WeaponShowcaseArenaBuilder.StampWeaponShowcaseArena(World);
+        RebuildDirtyChunks(maxBudget: int.MaxValue);
+        OccupancyDirty = true;
+        return layout;
+    }
+
     private float FindRestingSurfaceY(float worldX, float hintY, float worldZ)
     {
         int vx = (int)MathF.Floor(worldX * VoxelConstants.InvVoxelSize);
@@ -366,9 +375,6 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             _clusterScratch,
             outBrokenGlassCoords: _brokenGlassScratch);
 
-        if (_clusterScratch.Count > 0)
-            SpawnIslandsFromClusters(_clusterScratch);
-
         if (_brokenGlassScratch.Count > 0)
         {
             QueueConnectedGlassCascade(
@@ -378,10 +384,10 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                 Mathf.Clamp(impulseStrength * 0.65f, 3.0f, 8.5f));
         }
 
-        // Zero-floating-parts connectivity solve (tilts collapsed upper stories toward the blast void!)
+        // Zero-floating-parts connectivity solve (tilts collapsed upper stories toward/away from the blast void!)
+        _detachScratch.Clear();
         if (brokenVoxels > 0 || World.DirtyChunks.Count > 0)
         {
-            _detachScratch.Clear();
             VoxelStructuralSolver.SolveConnectivity(
                 World,
                 World.DirtyChunks,
@@ -389,15 +395,44 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                 _detachScratch,
                 recentVoidCenter: origin);
 
+            // Impart outward shockwave heave & topple spin to upper wall sections directly undermined by the blast
+            // so undermined masonry topples naturally instead of clamping straight down onto lower blast fragments.
+            float heaveRadius = radius * 1.95f;
+            for (int i = 0; i < _detachScratch.Count; i++)
+            {
+                DetachedVoxelCluster dc = _detachScratch[i];
+                NumVec3 delta = dc.WorldOrigin - origin;
+                float dist = delta.Length();
+                if (dist >= heaveRadius)
+                    continue;
+
+                float falloff = Math.Clamp(1.0f - dist / heaveRadius, 0.15f, 1.0f);
+                NumVec3 horizDir = new(delta.X, 0f, delta.Z);
+                float hLen = horizDir.Length();
+                horizDir = hLen > 1e-4f ? horizDir / hLen : new NumVec3(0f, 0f, -1f);
+
+                float heaveSpeed = Math.Clamp(impulseStrength * 0.34f * falloff, 1.4f, 4.2f);
+                NumVec3 tipAxis = NumVec3.Cross(NumVec3.UnitY, horizDir);
+                if (tipAxis.LengthSquared() < 1e-4f) tipAxis = NumVec3.UnitX;
+                else tipAxis = NumVec3.Normalize(tipAxis);
+
+                dc.InitialLinearVelocity += horizDir * heaveSpeed + new NumVec3(0f, 0.65f * falloff, 0f);
+                dc.InitialAngularVelocity += tipAxis * (1.85f * falloff);
+            }
+
+            // Remesh immediate blast-zone chunks BEFORE spawning dynamic islands so Jolt never detects
+            // overlapping static chunk colliders on newly detached masonry clusters!
+            RebuildDirtyChunks(ImmediateImpactChunkBudget);
+            OccupancyDirty = true;
+
+            if (_clusterScratch.Count > 0)
+                SpawnIslandsFromClusters(_clusterScratch);
+
             if (_detachScratch.Count > 0)
                 SpawnIslandsFromClusters(_detachScratch);
 
             // Immediately evaluate structural pressure on remaining overloaded columns/spans
             RunWeightAndPressureSolve();
-
-            // Remesh immediate blast-zone chunks right away for instant tactile response
-            RebuildDirtyChunks(ImmediateImpactChunkBudget);
-            OccupancyDirty = true;
 
             // Subtle material-tinted impact dust cloud
             if (_clusterScratch.Count > 0)
@@ -409,6 +444,10 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                     Mathf.Clamp(brokenVoxels / 140.0f, 0.35f, 1.4f),
                     new Color(tint.X, tint.Y, tint.Z, 1.0f));
             }
+        }
+        else if (_clusterScratch.Count > 0)
+        {
+            SpawnIslandsFromClusters(_clusterScratch);
         }
 
         // Apply radial blast impulse & secondary splitting to existing dynamic voxel islands

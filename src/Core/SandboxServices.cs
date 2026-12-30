@@ -39,6 +39,7 @@ public partial class SandboxServices : Node
     public bool StressOverlayEnabled { get; private set; }
     public bool SlowMoEnabled { get; private set; }
     public bool HudVisible { get; private set; } = true;
+    public bool SuppressToolHoverPreviews { get; set; }
     public bool CustomizerOpen { get; private set; }
     public float SimTime { get; private set; }
 

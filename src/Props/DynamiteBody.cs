@@ -85,8 +85,8 @@ public partial class DynamiteBody : RigidBody3D
 
         PhysicsMaterialOverride = new PhysicsMaterial
         {
-            Friction = 0.62f,
-            Bounce = 0.34f
+            Friction = 0.92f,
+            Bounce = 0.12f
         };
 
         var collider = new CollisionShape3D
@@ -451,6 +451,18 @@ public partial class DynamiteBody : RigidBody3D
                     _pendingBouncePos = hitPos;
                     _pendingBounceThud = true;
                 }
+            }
+
+            // Realistic taped-bundle grip on contact: stops bundles from skating 3m away on smooth floors
+            // while preserving 100% pure ballistic arcs in mid-air and fast glass-crash penetration!
+            if (!_pendingGlassCrash)
+            {
+                float step = MathF.Max(0.001f, state.Step);
+                float horizDamp = MathF.Exp(-8.5f * step);
+                float angDamp = MathF.Exp(-9.0f * step);
+                Vector3 lv = state.LinearVelocity;
+                state.LinearVelocity = new Vector3(lv.X * horizDamp, lv.Y, lv.Z * horizDamp);
+                state.AngularVelocity *= angDamp;
             }
         }
 

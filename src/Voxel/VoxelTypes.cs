@@ -183,8 +183,8 @@ public sealed class DetachedVoxelCluster
     public Vector3 WorldOrigin { get; init; }        // World position of cluster Center of Mass
     public Vector3 LocalComOffset { get; init; }     // Offset from MinCoord world corner to COM
     public float TotalMassKg { get; init; }
-    public Vector3 InitialLinearVelocity { get; init; }
-    public Vector3 InitialAngularVelocity { get; init; }
+    public Vector3 InitialLinearVelocity { get; set; }
+    public Vector3 InitialAngularVelocity { get; set; }
     public VoxelMaterial DominantMaterial { get; init; }
     public bool IsWholeBrickUnit { get; init; }      // True when popped cleanly along brick mortar seams
     public bool FromInternalFracture { get; init; }  // True when shattered right through bricks/slabs under high force

@@ -224,21 +224,37 @@ public partial class VoxelIslandBody : RigidBody3D
         MeshNode.Scale = Vector3.One;
 
         VoxelColliderBox[] colliderBoxes = meshData.ColliderBoxes;
-        if (isGlass && Voxels.Length <= 48 && colliderBoxes.Length > 0)
+        if (colliderBoxes.Length > 0)
         {
-            // Slightly inset pure-glass shard BoxShape3D extents (keeping Scale == Vector3.One) so
-            // shattered shards glide cleanly past recessed 1-voxel glazing mullions without wedging!
+            // Slightly inset dynamic island BoxShape3D extents (keeping Scale == Vector3.One):
+            // - Pure glass shards inset 0.78x to glide cleanly past recessed 1-voxel glazing mullions.
+            // - Solid fractured masonry/timber/concrete clusters get an 8mm per-face mortar-crack clearance
+            //   so interlocking stair-step brick clusters burst cleanly out of walls instead of wedging at 0.000mm!
             colliderBoxes = new VoxelColliderBox[meshData.ColliderBoxes.Length];
+            bool glassShard = isGlass && Voxels.Length <= 48;
             for (int i = 0; i < meshData.ColliderBoxes.Length; i++)
             {
                 VoxelColliderBox b = meshData.ColliderBoxes[i];
                 var sz = b.SizeMeters;
-                colliderBoxes[i] = new VoxelColliderBox(
-                    b.CenterLocal,
-                    new System.Numerics.Vector3(
-                        MathF.Max(0.045f, sz.X * 0.78f),
-                        MathF.Max(0.045f, sz.Y * 0.78f),
-                        MathF.Max(0.045f, sz.Z * 0.78f)));
+                if (glassShard)
+                {
+                    colliderBoxes[i] = new VoxelColliderBox(
+                        b.CenterLocal,
+                        new System.Numerics.Vector3(
+                            MathF.Max(0.045f, sz.X * 0.78f),
+                            MathF.Max(0.045f, sz.Y * 0.78f),
+                            MathF.Max(0.045f, sz.Z * 0.78f)));
+                }
+                else
+                {
+                    const float mortarCrackShrink = 0.016f; // 8mm per face
+                    colliderBoxes[i] = new VoxelColliderBox(
+                        b.CenterLocal,
+                        new System.Numerics.Vector3(
+                            MathF.Max(0.06f, sz.X - mortarCrackShrink),
+                            MathF.Max(0.06f, sz.Y - mortarCrackShrink),
+                            MathF.Max(0.06f, sz.Z - mortarCrackShrink)));
+                }
             }
         }
 
