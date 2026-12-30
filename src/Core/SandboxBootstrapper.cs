@@ -201,12 +201,14 @@ public partial class SandboxBootstrapper : Node3D
         services.NotifyCatalogEdited();
         services.BroadcastQualityBudget();
 
-        // 4. Stamp the All-Weapons Range, Standardized Single-Weapon Arena (--record-video-molotov), OR default 4-building Showcase
+        // 4. Stamp the All-Weapons Range, Standardized Single-Weapon Arena (--record-video-molotov / --record-video-godhand-arena), OR default 4-building Showcase
         string? weaponsVideoDir = ParseCliDirArg("--record-video-weapons");
         string? weaponsVerifyDir = ParseCliDirArg("--verify-weapons-shots");
         string? molotovVideoDir = ParseCliDirArg("--record-video-molotov");
+        string? godHandArenaVideoDir = ParseCliDirArg("--record-video-godhand-arena");
         bool isWeaponsShowcaseLaunch = !string.IsNullOrWhiteSpace(weaponsVideoDir) || !string.IsNullOrWhiteSpace(weaponsVerifyDir);
         bool isMolotovShowcaseLaunch = !isWeaponsShowcaseLaunch && !string.IsNullOrWhiteSpace(molotovVideoDir);
+        bool isGodHandArenaLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !string.IsNullOrWhiteSpace(godHandArenaVideoDir);
         if (isWeaponsShowcaseLaunch)
         {
             _videoWeaponsChapter = ParseCliIntArg("--weapons-chapter", 0);
@@ -216,6 +218,11 @@ public partial class SandboxBootstrapper : Node3D
         {
             _videoMolotovChapter = ParseCliIntArg("--molotov-chapter", 0);
             InitializeSingleWeaponShowcaseArena(services, ToolKind.Molotov);
+        }
+        else if (isGodHandArenaLaunch)
+        {
+            _videoGodHandChapter = ParseCliIntArg("--godhand-chapter", 0);
+            InitializeSingleWeaponShowcaseArena(services, ToolKind.GodHand);
         }
         else
             StampArchitecturalShowcase(services);
@@ -258,6 +265,23 @@ public partial class SandboxBootstrapper : Node3D
             services.ApplyQualityTier(QualityTier.High);
             ApplySoftwareCaptureRenderBoost();
             GD.Print($"[SandboxBootstrapper] Molotov Single-Weapon Showcase capture armed (chapter={_videoMolotovChapter}, {_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
+            return;
+        }
+
+        if (isGodHandArenaLaunch)
+        {
+            _recordVideoDir = godHandArenaVideoDir;
+            Directory.CreateDirectory(_recordVideoDir!);
+            _recordingVideo = true;
+            _videoGodHandArenaMode = true;
+            _videoTargetFrames = GetGodHandArenaChapterFrameCount(_videoGodHandChapter);
+            _videoFrame = 0;
+            _videoSavedFrames = 0;
+            services.SuppressToolHoverPreviews = true;
+            services.Governor.AutoGovernorEnabled = false;
+            services.ApplyQualityTier(QualityTier.High);
+            ApplySoftwareCaptureRenderBoost();
+            GD.Print($"[SandboxBootstrapper] God Hand Standardized Arena Showcase capture armed (chapter={_videoGodHandChapter}, {_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
             return;
         }
 
@@ -748,6 +772,10 @@ public partial class SandboxBootstrapper : Node3D
         else if (_videoMolotovMode)
         {
             StepMolotovVideoTimeline(services, f);
+        }
+        else if (_videoGodHandArenaMode)
+        {
+            StepGodHandArenaVideoTimeline(services, f);
         }
         else if (_videoC4Mode)
         {

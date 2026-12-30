@@ -21,10 +21,11 @@ public partial class SandboxBootstrapper
     private const int MolotovChapter1Frames = 312; // 13.0s: Overview + 5 Walls (one by one)
     private const int MolotovChapter2Frames = 360; // 15.0s: 5 Pure Single-Material Mini Structures (one by one)
     private const int MolotovChapter3Frames = 336; // 14.0s: 2-Story Hero Building (strike by strike + calm aftermath)
+    private const int MolotovChapter4Frames = 360; // 15.0s: Dedicated Liquid Molotov Multi-Surface Splash, Wall Drip & Roof Pouring Showcase
     private const int VideoMolotovTotalFrames = MolotovChapter1Frames + MolotovChapter2Frames + MolotovChapter3Frames; // 1,008f = 42.0s
 
     private bool _videoMolotovMode;
-    private int _videoMolotovChapter; // 0 = full continuous 3-chapter run, 1..3 = standalone chapter
+    private int _videoMolotovChapter; // 0 = full continuous 3-chapter run, 1..3 = standalone chapter, 4 = multi-surface liquid demo
     private SingleWeaponShowcaseLayout? _singleWeaponLayout;
     private ExplosiveBarrelBody?[] _heroBarrels = new ExplosiveBarrelBody?[2];
 
@@ -33,6 +34,7 @@ public partial class SandboxBootstrapper
         1 => MolotovChapter1Frames,
         2 => MolotovChapter2Frames,
         3 => MolotovChapter3Frames,
+        4 => MolotovChapter4Frames,
         _ => VideoMolotovTotalFrames
     };
 
@@ -78,7 +80,7 @@ public partial class SandboxBootstrapper
 
     private (int Chapter, int LocalFrame) ResolveMolotovChapterFrame(int f)
     {
-        if (_videoMolotovChapter is >= 1 and <= 3)
+        if (_videoMolotovChapter is >= 1 and <= 4)
             return (_videoMolotovChapter, f);
 
         if (f < MolotovChapter1Frames)
@@ -102,8 +104,10 @@ public partial class SandboxBootstrapper
             StepMolotovChapter1Walls(services, molotov, layout, lf);
         else if (chapter == 2)
             StepMolotovChapter2MiniStructures(services, molotov, layout, lf);
-        else
+        else if (chapter == 3)
             StepMolotovChapter3HeroBuilding(services, molotov, layout, lf);
+        else
+            StepMolotovChapter4LiquidSurfaces(services, molotov, layout, lf);
     }
 
     // -------------------------------------------------------------------------
@@ -467,5 +471,98 @@ public partial class SandboxBootstrapper
         services.Camera?.FocusOn(
             new Vector3(Mathf.Lerp(0.0f, -0.5f, at), Mathf.Lerp(4.4f, 2.9f, at), Mathf.Lerp(-10.2f, -9.2f, at)),
             Mathf.Lerp(22.0f, 27.5f, at));
+    }
+
+    // -------------------------------------------------------------------------
+    // Chapter 4 (360f = 15.0s): Upgraded Liquid Molotov — Splash at Impact,
+    // Vertical Wall Drip, Elevated Roof & Canopy Pouring Over Ledges, Zero Choppiness!
+    // -------------------------------------------------------------------------
+    private void StepMolotovChapter4LiquidSurfaces(SandboxServices services, MolotovTool? molotov, SingleWeaponShowcaseLayout layout, int lf)
+    {
+        Vector3 brickWallMid = ToGdVec(layout.BrickWallCenter) + new Vector3(0.0f, 0.55f, 0.22f);
+        Vector3 cedarWallMid = ToGdVec(layout.WoodWallCenter) + new Vector3(0.0f, 0.45f, 0.22f);
+        Vector3 heroCanopyRoof = new Vector3(0.0f, 2.48f, -6.45f);
+        Vector3 heroUpperRoof = new Vector3(-0.6f, 5.45f, -8.35f);
+        Vector3 glassPavilion = ToGdVec(layout.MiniGlassCenter) + new Vector3(0.0f, 0.20f, 0.72f);
+
+        // 0..119 (5.0s): Close-up vertical Brick & Cedar walls — splash RIGHT AT IMPACT, cling to wall, drip down onto ground!
+        if (lf <= 119)
+        {
+            if (lf == 0)
+            {
+                services.SetTool(ToolKind.Molotov);
+                SetShowcaseBanner(
+                    "MOLOTOV LIQUID UPGRADE · VERTICAL WALL SPLASH & DRIP",
+                    "Splashes Right At Impact · Clings & Drips Down Brick & Cedar Walls Smoothly");
+            }
+
+            float pan = SmoothStep01((lf - 48) / 28.0f);
+            services.Camera?.FocusOn(new Vector3(Mathf.Lerp(0.0f, -6.8f, pan), 1.65f, 15.0f), 12.8f);
+
+            if (lf >= 10 && lf <= 17)
+                molotov?.SetScriptedAimPreview(brickWallMid + new Vector3(1.8f, 2.6f, 4.6f), brickWallMid, Vector3.Back);
+            if (lf == 18)
+            {
+                molotov?.ClearScriptedAimPreview();
+                molotov?.ThrowMolotov(brickWallMid + new Vector3(1.8f, 2.6f, 4.6f), brickWallMid);
+            }
+            if (lf >= 62 && lf <= 69)
+                molotov?.SetScriptedAimPreview(cedarWallMid + new Vector3(1.8f, 2.6f, 4.6f), cedarWallMid, Vector3.Back);
+            if (lf == 70)
+            {
+                molotov?.ClearScriptedAimPreview();
+                molotov?.ThrowMolotov(cedarWallMid + new Vector3(1.8f, 2.6f, 4.6f), cedarWallMid);
+            }
+            return;
+        }
+
+        // 120..239 (5.0s): Elevated Hero Building Canopy Roof (Y=2.5m) + Pitched 2nd-Story Roof (Y=5.5m) -> Liquid spreads ON roofs & pours over edges!
+        if (lf <= 239)
+        {
+            if (lf == 120)
+            {
+                SetShowcaseBanner(
+                    "MULTI-SURFACE LIQUID · ELEVATED ROOFS & OVER-EDGE POURING",
+                    "Pools Smoothly On 2nd-Floor Canopy & Pitched Roof -> Pours Off Eaves Onto Porch");
+            }
+
+            float t = SmoothStep01((lf - 120) / 16.0f);
+            services.Camera?.FocusOn(new Vector3(0.0f, Mathf.Lerp(2.4f, 3.3f, t), Mathf.Lerp(-6.5f, -8.2f, t)), Mathf.Lerp(15.5f, 17.5f, t));
+
+            if (lf >= 132 && lf <= 139)
+                molotov?.SetScriptedAimPreview(heroCanopyRoof + new Vector3(2.2f, 3.4f, 4.8f), heroCanopyRoof, Vector3.Up);
+            if (lf == 140)
+            {
+                molotov?.ClearScriptedAimPreview();
+                molotov?.ThrowMolotov(heroCanopyRoof + new Vector3(2.2f, 3.4f, 4.8f), heroCanopyRoof);
+            }
+            if (lf >= 166 && lf <= 173)
+                molotov?.SetScriptedAimPreview(heroUpperRoof + new Vector3(2.4f, 3.8f, 5.0f), heroUpperRoof, Vector3.Up);
+            if (lf == 174)
+            {
+                molotov?.ClearScriptedAimPreview();
+                molotov?.ThrowMolotov(heroUpperRoof + new Vector3(2.4f, 3.8f, 5.0f), heroUpperRoof);
+            }
+            return;
+        }
+
+        // 240..359 (5.0s): Pure Glass Pavilion shatter + silky-smooth 60fps world-locked liquid expansion!
+        if (lf == 240)
+        {
+            SetShowcaseBanner(
+                "GLASS SHATTER + SILKY SMOOTH LIQUID SPREAD",
+                "Shatters Glass Pavilion · Burning Liquid Flows Smoothly Across Ground (Zero Choppiness)");
+        }
+
+        float gt = SmoothStep01((lf - 240) / 16.0f);
+        services.Camera?.FocusOn(new Vector3(-14.0f, 1.45f, 3.5f), Mathf.Lerp(15.0f, 12.6f, gt));
+
+        if (lf >= 252 && lf <= 259)
+            molotov?.SetScriptedAimPreview(glassPavilion + new Vector3(2.0f, 3.2f, 4.6f), glassPavilion, Vector3.Back);
+        if (lf == 260)
+        {
+            molotov?.ClearScriptedAimPreview();
+            molotov?.ThrowMolotov(glassPavilion + new Vector3(2.0f, 3.2f, 4.6f), glassPavilion);
+        }
     }
 }

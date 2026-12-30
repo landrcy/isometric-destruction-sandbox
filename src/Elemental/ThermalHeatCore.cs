@@ -132,13 +132,16 @@ public struct FuelPuddleState
 {
     public int PuddleId;
     public Vector3 WorldPos;
+    public Vector3 SurfaceNormal;
     public float Radius;
     public float InitialRadius;
     public float TargetRadius;
     public float SpreadDurationSec;
     public float ElapsedSec;
+    public float VisualElapsedSec;
     public float TotalDurationSec;
     public float RemainingSec;
+    public float VisualRemainingSec;
     public float WetSuppression;
     public float Seed;
     public float SpawnSimTime;
@@ -146,12 +149,33 @@ public struct FuelPuddleState
     public float NormalizedLife =>
         TotalDurationSec > 0.001f ? Math.Clamp(RemainingSec / TotalDurationSec, 0f, 1f) : 0f;
 
+    public float SmoothNormalizedLife =>
+        TotalDurationSec > 0.001f ? Math.Clamp(VisualRemainingSec / TotalDurationSec, 0f, 1f) : 0f;
+
     public float SpreadProgress =>
         SpreadDurationSec > 0.01f ? Math.Clamp(ElapsedSec / SpreadDurationSec, 0f, 1f) : 1f;
 
+    public float SmoothSpreadProgress =>
+        SpreadDurationSec > 0.01f ? Math.Clamp(VisualElapsedSec / SpreadDurationSec, 0f, 1f) : 1f;
+
+    /// <summary>
+    /// Smooth 60 FPS interpolated radius so puddle visuals glide seamlessly without 6 Hz stepping.
+    /// </summary>
+    public float SmoothRadius
+    {
+        get
+        {
+            if (SpreadDurationSec <= 0.01f || TargetRadius <= InitialRadius)
+                return Radius;
+            float sp = SmoothSpreadProgress;
+            float ease = 1f - (1f - sp) * (1f - sp);
+            return InitialRadius + (TargetRadius - InitialRadius) * ease;
+        }
+    }
+
     /// <summary>
     /// Smoothly grows flame intensity from a tight initial ignition (0.38x) to full blazing oil slick (1.0x)
-    /// as the spilled fuel spreads outward across the ground.
+    /// as the spilled fuel spreads outward across the surface.
     /// </summary>
     public float FireGrowthScale
     {
@@ -441,6 +465,15 @@ public sealed class ThermalHeatCore
             return 0;
         }
 
+        // Smooth 60 FPS continuous puddle spread & life interpolation (eliminates 6 Hz stair-stepping!)
+        for (int i = 0; i < _puddles.Count; i++)
+        {
+            var p = _puddles[i];
+            p.VisualElapsedSec += deltaSec;
+            p.VisualRemainingSec = MathF.Max(0f, p.VisualRemainingSec - deltaSec);
+            _puddles[i] = p;
+        }
+
         _accumulatorSec += MathF.Min(deltaSec, FixedStepSec * MaxSubstepsPerAdvance);
         int steps = 0;
         float stepDt = FixedStepSec;
@@ -565,28 +598,37 @@ public sealed class ThermalHeatCore
         float targetRadius,
         float spreadDurationSec,
         float durationSec,
-        float spawnSimTime = 0f)
+        float spawnSimTime = 0f,
+        Vector3? surfaceNormal = null)
     {
-        float clampedTarget = Math.Clamp(targetRadius, 0.65f, 14.0f);
-        float clampedInitial = Math.Clamp(initialRadius, 0.30f, clampedTarget);
+        float clampedTarget = Math.Clamp(targetRadius, 0.55f, 14.0f);
+        float clampedInitial = Math.Clamp(initialRadius, 0.25f, clampedTarget);
         float clampedSpread = Math.Clamp(spreadDurationSec, 0f, 15.0f);
         float clampedDuration = Math.Clamp(durationSec, 1.0f, 120.0f);
+        Vector3 norm = surfaceNormal.HasValue && surfaceNormal.Value.LengthSquared() > 1e-4f
+            ? Vector3.Normalize(surfaceNormal.Value)
+            : Vector3.UnitY;
 
-        // Merge with an overlapping existing puddle if very close to keep the pool tidy.
+        // Merge with an overlapping existing puddle ONLY on the same surface plane & orientation!
         for (int i = 0; i < _puddles.Count; i++)
         {
             var existing = _puddles[i];
-            float horizDist = Vector2.Distance(
-                new Vector2(existing.WorldPos.X, existing.WorldPos.Z),
-                new Vector2(worldPos.X, worldPos.Z)
-            );
-            float mergeThreshold = MathF.Max(existing.TargetRadius, existing.Radius) * 0.42f;
-            if (horizDist < mergeThreshold && MathF.Abs(existing.WorldPos.Y - worldPos.Y) < 1.0f)
+            Vector3 exNorm = existing.SurfaceNormal.LengthSquared() > 1e-4f
+                ? Vector3.Normalize(existing.SurfaceNormal)
+                : Vector3.UnitY;
+            if (Vector3.Dot(exNorm, norm) < 0.78f)
+                continue;
+
+            float dist3d = Vector3.Distance(existing.WorldPos, worldPos);
+            float normalPlaneSep = MathF.Abs(Vector3.Dot(worldPos - existing.WorldPos, exNorm));
+            float mergeThreshold = MathF.Max(existing.TargetRadius, existing.Radius) * 0.45f;
+            if (dist3d < mergeThreshold && normalPlaneSep < 0.42f)
             {
                 existing.TargetRadius = MathF.Max(existing.TargetRadius, clampedTarget);
                 existing.Radius = MathF.Max(existing.Radius, clampedInitial);
                 existing.TotalDurationSec = MathF.Max(existing.TotalDurationSec, clampedDuration);
                 existing.RemainingSec = MathF.Max(existing.RemainingSec, clampedDuration);
+                existing.VisualRemainingSec = MathF.Max(existing.VisualRemainingSec, clampedDuration);
                 existing.WetSuppression = 0f;
                 if (spawnSimTime > 0f && existing.SpawnSimTime <= 0f)
                     existing.SpawnSimTime = spawnSimTime;
@@ -601,13 +643,16 @@ public sealed class ThermalHeatCore
         {
             PuddleId = id,
             WorldPos = worldPos,
+            SurfaceNormal = norm,
             Radius = clampedInitial,
             InitialRadius = clampedInitial,
             TargetRadius = clampedTarget,
             SpreadDurationSec = clampedSpread,
             ElapsedSec = 0f,
+            VisualElapsedSec = 0f,
             TotalDurationSec = clampedDuration,
             RemainingSec = clampedDuration,
+            VisualRemainingSec = clampedDuration,
             WetSuppression = 0f,
             Seed = seed,
             SpawnSimTime = spawnSimTime
@@ -1036,6 +1081,8 @@ public sealed class ThermalHeatCore
             var p = _puddles[i];
             p.RemainingSec -= fixedDt;
             p.ElapsedSec += fixedDt;
+            p.VisualElapsedSec = MathF.Max(p.VisualElapsedSec, p.ElapsedSec);
+            p.VisualRemainingSec = MathF.Min(p.VisualRemainingSec, MathF.Max(0f, p.RemainingSec));
             p.WetSuppression = MathF.Max(0f, p.WetSuppression - fixedDt * 0.32f);
 
             if (p.RemainingSec <= 0f)

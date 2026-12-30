@@ -23,7 +23,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
     private const string FuelPuddleShaderPath = "res://assets/shaders/fuel_puddle.gdshader";
     private const string GroundScorchShaderPath = "res://assets/shaders/ground_scorch.gdshader";
 
-    private const int MaxPuddlePoolSize = 24;
+    private const int MaxPuddlePoolSize = 64;
     private const int MaxScorchPoolSize = 32;
     private const int MaxFireLightPoolSize = 8;
     private const float GridSizeMeters = 2.0f;
@@ -42,6 +42,8 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
     private readonly ThermalStepOutput _stepOutput = new();
     private readonly ThermalStepOutput _immediateOutput = new();
     private readonly List<FireLightCluster> _lightClusters = new(MaxFireLightPoolSize);
+    private readonly List<BurningLiquidSystem.SurfaceSlickDeposit> _liquidDepositsScratch = new(8);
+    private readonly List<Vector3> _liquidIgniteScratch = new(16);
 
     // 3D Volumetric Raymarch resources (zero per-frame allocations)
     private MeshInstance3D _volumeMesh = null!;
@@ -67,7 +69,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
     private ParticleRingPool _emberPool = null!;
     private float _emberSpawnAccum;
 
-    // Pooled iridescent burning fuel puddles
+    // Pooled iridescent burning fuel puddles (multi-surface: ground, roofs, 2nd floors, vertical walls!)
     private readonly List<MeshInstance3D> _puddleMeshes = new(MaxPuddlePoolSize);
     private ShaderMaterial? _puddleMaterial;
 
@@ -92,6 +94,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
     private float _puddleVoxelIgniteTimer;
     private uint _rngState = 0x9E3779B9u;
     private FractureDustSystem _fractureDust = null!;
+    private BurningLiquidSystem _burningLiquid = null!;
 
     private struct ExplosionFlash
     {
@@ -152,6 +155,13 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         };
         AddChild(_fractureDust);
 
+        _burningLiquid = new BurningLiquidSystem
+        {
+            Name = "BurningLiquidSystem",
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
+        };
+        AddChild(_burningLiquid);
+
         ApplyQualityPreset(_effectiveQuality, services?.Governor.IsThrottling ?? false);
         ApplyElementalConfig(_atmosphere);
         SyncLightingMoodUniforms(_atmosphere.LightingPreset);
@@ -188,9 +198,11 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         _steamActivityDecay = MathF.Max(0f, _steamActivityDecay - dt * 1.4f);
         UpdateBlastFlashes(dt);
 
+        var voxelForLiquid = services?.Structural as IVoxelSandboxEngine;
+
         if (!isRewinding)
         {
-            // 1. Advance wind smoothly every frame + run sparse 6 Hz thermal solver
+            // 1. Advance wind & smooth 60 FPS puddle radii every frame + run sparse 6 Hz thermal solver
             int steps = _core.Advance(dt, _stepOutput);
             SyncWindToWorld();
 
@@ -200,11 +212,52 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
                 _clustersDirty = true;
             }
 
-            // 1b. Ignite flammable voxels reached by expanding burning oil puddles (oil spreads -> catches wood on fire!)
-            if (_core.Puddles.Count > 0 && services?.Structural is IVoxelSandboxEngine voxelEngine)
+            // 1b. Tick physical 60 FPS multi-surface burning liquid droplets, wall drips & ledge pouring!
+            if (_burningLiquid != null)
+            {
+                _burningLiquid.Tick(
+                    dt,
+                    simTime,
+                    voxelForLiquid,
+                    _pyro,
+                    _core.CurrentWind,
+                    isRewinding: false,
+                    _liquidDepositsScratch,
+                    _liquidIgniteScratch);
+
+                if (_liquidDepositsScratch.Count > 0)
+                {
+                    for (int i = 0; i < _liquidDepositsScratch.Count; i++)
+                    {
+                        var dep = _liquidDepositsScratch[i];
+                        _core.SpawnSpreadingFuelPuddle(
+                            ToSys(dep.WorldPos),
+                            dep.InitialRadius,
+                            dep.TargetRadius,
+                            dep.SpreadDurationSec,
+                            dep.DurationSec,
+                            simTime,
+                            ToSys(dep.SurfaceNormal));
+                    }
+                    _clustersDirty = true;
+                    _volumeDirty = true;
+                }
+
+                if (voxelForLiquid != null && _liquidIgniteScratch.Count > 0)
+                {
+                    for (int i = 0; i < _liquidIgniteScratch.Count; i++)
+                        voxelForLiquid.IgniteVoxelsAt(_liquidIgniteScratch[i], 0.72f, 2.0f);
+                }
+
+                if (_burningLiquid.ActiveCount > 0)
+                    _volumeDirty = true;
+            }
+
+            // 1c. Smoothly ignite flammable voxels reached by expanding burning oil puddles on walls, roofs & floors
+            if (_core.Puddles.Count > 0 && voxelForLiquid != null)
             {
                 _puddleVoxelIgniteTimer += dt;
-                if (_puddleVoxelIgniteTimer >= 0.42f)
+                if (_puddleVoxelIgniteTimer >= 0.24f)
                 {
                     _puddleVoxelIgniteTimer = 0f;
                     var puddles = _core.Puddles;
@@ -212,8 +265,9 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
                     {
                         var p = puddles[i];
                         if (p.HeatIntensity <= 0.10f) continue;
-                        Vector3 pWorld = ToGd(p.WorldPos) + new Vector3(0f, 0.45f, 0f);
-                        voxelEngine.IgniteVoxelsAt(pWorld, p.Radius + 0.55f, 2.2f * p.HeatIntensity);
+                        Vector3 pNormal = p.SurfaceNormal.LengthSquared() > 1e-4f ? ToGd(p.SurfaceNormal).Normalized() : Vector3.Up;
+                        Vector3 pWorld = ToGd(p.WorldPos) + pNormal * 0.22f;
+                        voxelForLiquid.IgniteVoxelsAt(pWorld, p.SmoothRadius + 0.45f, 2.15f * p.HeatIntensity);
                     }
                 }
             }
@@ -267,6 +321,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             PruneScorchesAfterSimTime(simTime);
             if (_core.PrunePuddlesAfterSimTime(simTime) > 0)
                 _clustersDirty = true;
+            _burningLiquid?.Tick(dt, simTime, voxelForLiquid, null, _core.CurrentWind, isRewinding: true, _liquidDepositsScratch, _liquidIgniteScratch);
             _blastFlashes.Clear();
             _boomSystem.ClearAll();
         }
@@ -387,21 +442,23 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         float initialRadius,
         float targetRadius,
         float spreadDurationSec,
-        float durationSec)
+        float durationSec,
+        Vector3? surfaceNormal = null)
     {
         float simTime = GetSimTime();
-        _core.SpawnSpreadingFuelPuddle(ToSys(worldPos), initialRadius, targetRadius, spreadDurationSec, durationSec, simTime);
+        SysVec3? sysNormal = surfaceNormal.HasValue ? ToSys(surfaceNormal.Value) : null;
+        _core.SpawnSpreadingFuelPuddle(ToSys(worldPos), initialRadius, targetRadius, spreadDurationSec, durationSec, simTime, sysNormal);
 
         // Start SMALL right at bottle impact so the fire visibly grows as the burning oil spreads outward!
-        float colRad = Math.Clamp(initialRadius * 0.65f, 0.38f, 0.85f);
+        float colRad = Math.Clamp(initialRadius * 0.65f, 0.36f, 0.85f);
         _pyro.InjectBurningColumn(
             ToSys(worldPos) + new SysVec3(0f, 0.12f, 0f),
             baseRadius: colRad,
-            columnHeight: Math.Clamp(1.15f + initialRadius * 0.85f, 1.15f, 1.85f),
-            tempPeak: 2.38f,
+            columnHeight: Math.Clamp(1.05f + initialRadius * 0.85f, 1.05f, 1.85f),
+            tempPeak: 2.35f,
             fuelRate: 0.72f,
-            smokeRate: 0.95f,
-            upwardVel: 4.8f,
+            smokeRate: 0.90f,
+            upwardVel: 4.6f,
             _core.CurrentWind,
             dt: 0.06f,
             jitterPhase: simTime
@@ -416,6 +473,14 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
 
         UpdateFuelPuddleVisuals();
         _clustersDirty = true;
+    }
+
+    public void SpawnMolotovLiquidSplash(Vector3 impactPos, Vector3 impactNormal, Vector3 impactVelocity, int blobCount = 56)
+    {
+        if (SandboxServices.Instance?.TimeRewind is { IsRewinding: true })
+            return;
+        _burningLiquid?.SpawnMolotovLiquidSplash(impactPos, impactNormal, impactVelocity, GetSimTime(), blobCount);
+        _volumeDirty = true;
     }
 
     /// <summary>
@@ -476,6 +541,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
     {
         _immediateOutput.Clear();
         _core.ApplyWaterCooling(ToSys(worldPos), radius, coolingStrength, _immediateOutput);
+        _burningLiquid?.CoolInSphere(worldPos, radius, coolingStrength);
 
         float simTime = GetSimTime();
         ApplyStepOutput(_immediateOutput, simTime);
@@ -643,6 +709,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
 
         _immediateOutput.Clear();
         _core.ApplyWaterCooling(ToSys(worldPos), radius * 1.15f, 80.0f, _immediateOutput);
+        _burningLiquid?.ClearSphere(worldPos, radius * 1.15f);
 
         float rSq = radius * radius;
         for (int i = 0; i < _scorchMeshes.Count; i++)
@@ -680,6 +747,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         _emberPool.Clear();
         _boomSystem?.ClearAll();
         _fractureDust?.ClearAll();
+        _burningLiquid?.ClearAll();
         _lightClusters.Clear();
         _blastFlashes.Clear();
         _steamActivityDecay = 0f;
@@ -1139,16 +1207,50 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             var p = puddles[i];
             var mesh = _puddleMeshes[i];
             mesh.Visible = true;
-            mesh.GlobalPosition = new Vector3(p.WorldPos.X, p.WorldPos.Y + 0.035f, p.WorldPos.Z);
-            float scale = p.Radius * 1.12f;
-            mesh.Scale = new Vector3(scale, 1.0f, scale);
-            mesh.SetInstanceShaderParameter("u_life_norm", p.NormalizedLife);
+
+            Vector3 n = p.SurfaceNormal.LengthSquared() > 1e-4f
+                ? ToGd(p.SurfaceNormal).Normalized()
+                : Vector3.Up;
+            bool isWall = MathF.Abs(n.Y) < 0.55f;
+
+            // Slight per-slot normal offset eliminates Z-fighting on overlapping floor/wall/roof slicks
+            float offset = 0.028f + (i % 8) * 0.0022f;
+            Vector3 pos = ToGd(p.WorldPos) + n * offset;
+            if (!isWall && pos.Y < 0.028f)
+                pos.Y = 0.028f + (i % 8) * 0.0018f;
+
+            Basis orient = BuildSurfacePuddleBasis(n, isWall);
+            float quadRadius = MathF.Max(p.TargetRadius, p.Radius) * 1.18f;
+            float fillNorm = Math.Clamp(p.SmoothRadius / MathF.Max(0.10f, MathF.Max(p.TargetRadius, p.Radius)), 0.14f, 1.0f);
+
+            mesh.GlobalTransform = new Transform3D(orient.Scaled(new Vector3(quadRadius, 1.0f, quadRadius)), pos);
+            mesh.SetInstanceShaderParameter("u_life_norm", p.SmoothNormalizedLife);
             mesh.SetInstanceShaderParameter("u_seed", p.Seed);
             mesh.SetInstanceShaderParameter("u_wet_suppress", p.WetSuppression);
+            mesh.SetInstanceShaderParameter("u_fill_norm", fillNorm);
+            mesh.SetInstanceShaderParameter("u_wall_drip", isWall ? 1.0f : 0.0f);
         }
 
         for (int i = activeCount; i < _puddleMeshes.Count; i++)
             _puddleMeshes[i].Visible = false;
+    }
+
+    private static Basis BuildSurfacePuddleBasis(Vector3 normal, bool isWall)
+    {
+        Vector3 up = normal.LengthSquared() > 1e-6f ? normal.Normalized() : Vector3.Up;
+        if (isWall)
+        {
+            // Local +Z points straight DOWN along the wall so fuel_puddle.gdshader drips downward!
+            Vector3 down = Vector3.Down - up * Vector3.Down.Dot(up);
+            down = down.LengthSquared() > 1e-4f ? down.Normalized() : Vector3.Down;
+            Vector3 side = down.Cross(up).Normalized();
+            return new Basis(side, up, down);
+        }
+
+        Vector3 refAxis = MathF.Abs(up.Y) < 0.95f ? Vector3.Up : Vector3.Right;
+        Vector3 x = refAxis.Cross(up).Normalized();
+        Vector3 z = x.Cross(up).Normalized();
+        return new Basis(x, up, z);
     }
 
     private void UpdateDynamicFireLights(float dt, float simTime)

@@ -135,7 +135,8 @@ public interface IElementalFireEngine
     void IgniteAt(Vector3 worldPos, float radius, float heatAmount);
     void IgniteNode(int nodeId, float heatAmount = 1.0f);
     void SpawnBurningFuelPuddle(Vector3 worldPos, float radius, float durationSec);
-    void SpawnSpreadingFuelPuddle(Vector3 worldPos, float initialRadius, float targetRadius, float spreadDurationSec, float durationSec);
+    void SpawnSpreadingFuelPuddle(Vector3 worldPos, float initialRadius, float targetRadius, float spreadDurationSec, float durationSec, Vector3? surfaceNormal = null);
+    void SpawnMolotovLiquidSplash(Vector3 impactPos, Vector3 impactNormal, Vector3 impactVelocity, int blobCount = 56);
     void ApplyWaterCooling(Vector3 worldPos, float radius, float coolingStrength);
     void SpawnSteamBurst(Vector3 worldPos, float intensity);
     void InjectExplosionVolume(Vector3 worldPos, float radius, float temperature, float fuel, float radialVelocity);

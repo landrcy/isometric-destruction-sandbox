@@ -1459,19 +1459,41 @@ public static class VoxelEngineTests
             Assert.Greater(burnedWood, 5, $"Sustained Molotov fire must char & burn through Cedar Wood mini-cabin (burned={burnedWood})");
             Assert.Equal(0, burnedConcrete, $"Non-flammable Pure Concrete mini pavilion must burn 0 voxels (burned={burnedConcrete})");
 
-            // 5. Spreading burning oil puddle starts small (0.48m, 0.38x flame) and expands outward as it grows (2.65m, 1.0x flame)
+            // 5. Spreading burning oil puddle starts small (0.48m, 0.38x flame), expands smoothly EVERY 60fps frame (zero 6Hz choppiness),
+            //    and keeps wall/roof/floor surfaces distinct via SurfaceNormal!
             var thermal = new DestructionSandbox.Elemental.ThermalHeatCore(DestructionSandbox.Data.SandboxDataCatalog.CreateDefaults());
             thermal.SpawnSpreadingFuelPuddle(
                 Vector3.Zero,
                 DestructionSandbox.Tools.MolotovMath.InitialOilRadiusMeters,
                 DestructionSandbox.Tools.MolotovMath.TargetOilRadiusMeters,
                 DestructionSandbox.Tools.MolotovMath.OilSpreadDurationSec,
-                DestructionSandbox.Tools.MolotovMath.FuelPuddleDurationSec);
-            Assert.True(thermal.Puddles.Count == 1, "Spreading oil puddle must be tracked");
-            float r0 = thermal.Puddles[0].Radius;
+                DestructionSandbox.Tools.MolotovMath.FuelPuddleDurationSec,
+                surfaceNormal: Vector3.UnitY);
+            // Vertical wall splash at same XZ must NOT merge with horizontal floor puddle
+            thermal.SpawnSpreadingFuelPuddle(
+                new Vector3(0f, 1.4f, 0.1f),
+                0.38f, 1.45f, 2.4f, 14.0f,
+                surfaceNormal: Vector3.UnitZ);
+            // Elevated roof slick above same XZ must NOT merge with ground puddle
+            thermal.SpawnSpreadingFuelPuddle(
+                new Vector3(0f, 3.6f, 0f),
+                0.42f, 1.85f, 2.8f, 14.0f,
+                surfaceNormal: Vector3.UnitY);
+            Assert.Equal(3, thermal.Puddles.Count, "Floor, vertical wall, and elevated roof fuel slicks must remain distinct");
+
+            float r0 = thermal.Puddles[0].SmoothRadius;
             float g0 = thermal.Puddles[0].FireGrowthScale;
             Assert.True(r0 < 0.60f && g0 < 0.45f, $"Oil fire must start small (r0={r0:F2}m, growth={g0:F2})");
             var stepOut = new DestructionSandbox.Elemental.ThermalStepOutput();
+            float prevSmooth = r0;
+            // Step at 60fps (1/60s < 1/6s fixed step) and confirm SmoothRadius grows EVERY single frame!
+            for (int f = 0; f < 10; f++)
+            {
+                thermal.Advance(1f / 60f, stepOut);
+                float curSmooth = thermal.Puddles[0].SmoothRadius;
+                Assert.True(curSmooth > prevSmooth + 0.001f, $"SmoothRadius must increase smoothly every 60fps frame (f={f}, prev={prevSmooth:F4}, cur={curSmooth:F4})");
+                prevSmooth = curSmooth;
+            }
             for (int i = 0; i < 24; i++)
                 thermal.StepFixed(0.16f, stepOut);
             float rFull = thermal.Puddles[0].Radius;
@@ -1481,7 +1503,7 @@ public static class VoxelEngineTests
             world.CommitAtTime(0.25f);
             Assert.Equal(initSolid, world.SolidVoxelCount, "Rewind must restore 100% of Molotov-burned voxels");
 
-            return $"{layout.TotalVoxelsStamped:N0} vox (walls={layout.WallVoxels:N0}, minis={layout.MiniStructureVoxels:N0}, hero={layout.HeroBuildingVoxels:N0}): 0 floating, 0 overloaded; oil={r0:F2}m->{rFull:F2}m, woodBurned={burnedWood}, concreteBurned=0, 100% rewind";
+            return $"{layout.TotalVoxelsStamped:N0} vox (walls={layout.WallVoxels:N0}, minis={layout.MiniStructureVoxels:N0}, hero={layout.HeroBuildingVoxels:N0}): 0 floating, 0 overloaded; 3-surface oil={r0:F2}m->{rFull:F2}m (60fps smooth), woodBurned={burnedWood}, concreteBurned=0, 100% rewind";
         });
     }
 }
