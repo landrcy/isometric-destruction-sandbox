@@ -158,7 +158,9 @@ public partial class SandboxBootstrapper : Node3D
     private bool _videoGodHandMode;
     private bool _videoDynamiteMode;
     private bool _videoAntimatterMode;
+    private bool _videoC4Mode;
     private bool _videoKeyframesOnly;
+    private const int VideoC4TotalFrames = 304; // 12.67s @ 24 fps
     private int _videoTargetFrames = VideoTotalFrames;
     private int _videoFrame;
     private int _videoSavedFrames;
@@ -316,52 +318,68 @@ public partial class SandboxBootstrapper : Node3D
             return;
         }
 
-        // 8. Check for CLI cinema video capture (--record-video-antimatter=<dir> / --record-video-dynamite=<dir> / --record-video-godhand=<dir> / --record-video-long=<dir> / --verify-voxel-shots=<dir> / --record-video=<dir>)
+        // 8. Check for CLI cinema video capture (--record-video-c4=<dir> / --record-video-antimatter=<dir> / --record-video-dynamite=<dir> / --record-video-godhand=<dir> / --record-video-long=<dir> / --verify-voxel-shots=<dir> / --record-video=<dir>)
+        string? c4VideoDir = ParseCliDirArg("--record-video-c4");
         string? antimatterVideoDir = ParseCliDirArg("--record-video-antimatter");
         string? dynamiteVideoDir = ParseCliDirArg("--record-video-dynamite");
         string? godHandVideoDir = ParseCliDirArg("--record-video-godhand");
         string? longDir = ParseCliDirArg("--record-video-long");
         string? voxelShotsDir = ParseCliDirArg("--verify-voxel-shots");
-        _recordVideoDir = !string.IsNullOrWhiteSpace(antimatterVideoDir)
-            ? antimatterVideoDir
-            : (!string.IsNullOrWhiteSpace(dynamiteVideoDir)
-                ? dynamiteVideoDir
-                : (!string.IsNullOrWhiteSpace(godHandVideoDir)
-                    ? godHandVideoDir
-                    : (!string.IsNullOrWhiteSpace(longDir)
-                        ? longDir
-                        : (!string.IsNullOrWhiteSpace(voxelShotsDir) ? voxelShotsDir : ParseCliDirArg("--record-video")))));
+        _recordVideoDir = !string.IsNullOrWhiteSpace(c4VideoDir)
+            ? c4VideoDir
+            : (!string.IsNullOrWhiteSpace(antimatterVideoDir)
+                ? antimatterVideoDir
+                : (!string.IsNullOrWhiteSpace(dynamiteVideoDir)
+                    ? dynamiteVideoDir
+                    : (!string.IsNullOrWhiteSpace(godHandVideoDir)
+                        ? godHandVideoDir
+                        : (!string.IsNullOrWhiteSpace(longDir)
+                            ? longDir
+                            : (!string.IsNullOrWhiteSpace(voxelShotsDir) ? voxelShotsDir : ParseCliDirArg("--record-video"))))));
         if (!string.IsNullOrWhiteSpace(_recordVideoDir))
         {
             Directory.CreateDirectory(_recordVideoDir);
             _recordingVideo = true;
-            _videoAntimatterMode = !string.IsNullOrWhiteSpace(antimatterVideoDir);
-            _videoDynamiteMode = !_videoAntimatterMode && !string.IsNullOrWhiteSpace(dynamiteVideoDir);
-            _videoGodHandMode = !_videoAntimatterMode && !_videoDynamiteMode && !string.IsNullOrWhiteSpace(godHandVideoDir);
-            _videoKeyframesOnly = !_videoAntimatterMode && !_videoDynamiteMode && !_videoGodHandMode && !string.IsNullOrWhiteSpace(voxelShotsDir) && string.IsNullOrWhiteSpace(longDir);
-            _videoLongMode = !_videoAntimatterMode && !_videoDynamiteMode && !_videoGodHandMode && (!string.IsNullOrWhiteSpace(longDir) || _videoKeyframesOnly);
-            _videoTargetFrames = _videoAntimatterMode
-                ? VideoAntimatterTotalFrames
-                : (_videoDynamiteMode
-                    ? VideoDynamiteTotalFrames
-                    : (_videoGodHandMode
-                        ? VideoGodHandTotalFrames
-                        : (_videoLongMode ? VideoLongTotalFrames : VideoTotalFrames)));
+            _videoC4Mode = !string.IsNullOrWhiteSpace(c4VideoDir);
+            _videoAntimatterMode = !_videoC4Mode && !string.IsNullOrWhiteSpace(antimatterVideoDir);
+            _videoDynamiteMode = !_videoC4Mode && !_videoAntimatterMode && !string.IsNullOrWhiteSpace(dynamiteVideoDir);
+            _videoGodHandMode = !_videoC4Mode && !_videoAntimatterMode && !_videoDynamiteMode && !string.IsNullOrWhiteSpace(godHandVideoDir);
+            _videoKeyframesOnly = !_videoC4Mode && !_videoAntimatterMode && !_videoDynamiteMode && !_videoGodHandMode && !string.IsNullOrWhiteSpace(voxelShotsDir) && string.IsNullOrWhiteSpace(longDir);
+            _videoLongMode = !_videoC4Mode && !_videoAntimatterMode && !_videoDynamiteMode && !_videoGodHandMode && (!string.IsNullOrWhiteSpace(longDir) || _videoKeyframesOnly);
+            _videoTargetFrames = _videoC4Mode
+                ? VideoC4TotalFrames
+                : (_videoAntimatterMode
+                    ? VideoAntimatterTotalFrames
+                    : (_videoDynamiteMode
+                        ? VideoDynamiteTotalFrames
+                        : (_videoGodHandMode
+                            ? VideoGodHandTotalFrames
+                            : (_videoLongMode ? VideoLongTotalFrames : VideoTotalFrames))));
             _videoFrame = 0;
             _videoSavedFrames = 0;
             _godHandDemoBody = null;
-            if (_videoAntimatterMode)
+            if (_videoC4Mode)
+            {
+                services.SetTool(ToolKind.RemoteC4);
+                services.SuppressToolHoverPreviews = true;
+                if (!services.HudVisible)
+                    services.ToggleHudVisible();
+                BuildWeaponsShowcaseBanner();
+            }
+            else if (_videoAntimatterMode)
                 services.SetTool(ToolKind.AntimatterBomb);
             else if (_videoDynamiteMode)
                 services.SetTool(ToolKind.Dynamite);
             else if (_videoGodHandMode)
                 services.SetTool(ToolKind.GodHand);
-            // Clean cinema presentation without HUD clutter during video capture
-            if (services.HudVisible)
+            // Clean cinema presentation without HUD clutter during legacy video captures
+            if (!_videoC4Mode && services.HudVisible)
                 services.ToggleHudVisible();
             services.Governor.AutoGovernorEnabled = false;
             services.ApplyQualityTier(QualityTier.High);
-            GD.Print($"[SandboxBootstrapper] Cinema video capture armed ({_videoTargetFrames} frames @ {VideoFps}fps, antimatter={_videoAntimatterMode}, dynamite={_videoDynamiteMode}, godhand={_videoGodHandMode}, long={_videoLongMode}, keyframesOnly={_videoKeyframesOnly}) -> {_recordVideoDir}");
+            if (_videoC4Mode)
+                ApplySoftwareCaptureRenderBoost();
+            GD.Print($"[SandboxBootstrapper] Cinema video capture armed ({_videoTargetFrames} frames @ {VideoFps}fps, c4={_videoC4Mode}, antimatter={_videoAntimatterMode}, dynamite={_videoDynamiteMode}, godhand={_videoGodHandMode}, long={_videoLongMode}, keyframesOnly={_videoKeyframesOnly}) -> {_recordVideoDir}");
             return;
         }
 
@@ -702,6 +720,10 @@ public partial class SandboxBootstrapper : Node3D
         if (_videoWeaponsMode)
         {
             StepWeaponsShowcaseTimeline(services, f);
+        }
+        else if (_videoC4Mode)
+        {
+            StepC4VideoTimeline(services, f);
         }
         else if (_videoAntimatterMode)
         {
@@ -1494,6 +1516,146 @@ public partial class SandboxBootstrapper : Node3D
     ///                                  glass curtain walls in a giant black-violet swirl, letting unsupported upper stories collapse
     ///   Beat 4 (200..239, 8.33-10.00s): Studio overview with [7] Antimatter HUD active + fast 100% lossless Time Rewind (113,596/113,596)
     /// </summary>
+    /// <summary>
+    /// Dedicated 12.67s (304 frames @ 24 fps, true 1.0x real-time) showcase for Tool 8: Remote C4:
+    ///   Beat 1 (  0.. 87, 3.67s): Brick Warehouse — LMB attach 3 charges -> RMB simultaneous 2x-TNT breach + aftermath
+    ///   Beat 2 ( 88..183, 4.00s): Steel Truss Bridge — 3.5t Metal Anvil impact force-detonates C4 -> chain-breaches Steel
+    ///   Beat 3 (184..303, 5.00s): 4-Story Office Tower — plant all 15/15 MAX C4 charges -> RMB total skyscraper collapse + calm aftermath
+    /// </summary>
+    private void StepC4VideoTimeline(SandboxServices services, int f)
+    {
+        DestructionSandbox.Tools.C4Tool? c4 = DestructionSandbox.Tools.ToolController.Instance?.C4;
+        DestructionSandbox.Tools.AnvilTool? anvil = DestructionSandbox.Tools.ToolController.Instance?.Anvil;
+
+        // Beat 1 (0..87, 3.67s): Brick Industrial Warehouse — Attach 3 C4 -> Right-Click 2x-TNT Detonate
+        if (f <= 87)
+        {
+            if (f == 0)
+            {
+                services.ApplyLightingPreset(LightingPresetKind.DaylightPhotoStudio);
+                services.SetTool(ToolKind.RemoteC4);
+                SetShowcaseBanner("REMOTE C4  ·  2x TNT POWER", "Left-Click Attach  ·  Right-Click Detonate  ·  Up to 15 Active");
+            }
+            else if (f == 8)
+            {
+                c4?.TryPlaceC4AtWorld(new Vector3(14.62f, 1.85f, 5.55f), Vector3.Right);
+            }
+            else if (f == 14)
+            {
+                c4?.TryPlaceC4AtWorld(new Vector3(14.62f, 3.20f, 3.30f), Vector3.Right);
+            }
+            else if (f == 20)
+            {
+                c4?.TryPlaceC4AtWorld(new Vector3(9.35f, 2.25f, 8.62f), Vector3.Back);
+            }
+            else if (f == 32)
+            {
+                c4?.DetonateAll();
+            }
+
+            float t = f / 87.0f;
+            float smooth = t * t * (3f - 2f * t);
+            Vector3 target = new Vector3(11.4f, 2.3f, 5.5f).Lerp(new Vector3(10.8f, 2.1f, 5.4f), smooth);
+            SetCinemaCamera(services, target, Mathf.Lerp(17.5f, 21.0f, smooth), Mathf.Lerp(44.0f, 36.0f, smooth), Mathf.Lerp(-26.5f, -27.5f, smooth));
+            return;
+        }
+
+        // Beat 2 (88..183, 4.00s): Steel Truss Bridge — 3.5t Anvil Impact Force-Detonates C4 & Breaches Structural Steel
+        if (f <= 183)
+        {
+            if (f == 88)
+            {
+                SetShowcaseBanner("FORCE & CHAIN DETONATION", "3.5t Metal Anvil Impact Detonates C4  ->  Breaches Structural Steel");
+            }
+            else if (f == 94)
+            {
+                c4?.TryPlaceC4AtWorld(new Vector3(7.00f, 3.88f, -15.75f), Vector3.Up);
+            }
+            else if (f == 100)
+            {
+                c4?.TryPlaceC4AtWorld(new Vector3(9.15f, 3.55f, -13.50f), Vector3.Back);
+            }
+            else if (f == 104)
+            {
+                anvil?.DropAnvilAt(new Vector3(7.00f, 3.88f, -15.75f), 3500f);
+            }
+
+            if (f <= 94)
+            {
+                float t = (f - 88) / 6.0f;
+                float smooth = t * t * (3f - 2f * t);
+                Vector3 target = new Vector3(10.8f, 2.1f, 5.4f).Lerp(new Vector3(7.2f, 4.2f, -15.5f), smooth);
+                SetCinemaCamera(services, target, Mathf.Lerp(21.0f, 19.0f, smooth), Mathf.Lerp(36.0f, 40.0f, smooth), Mathf.Lerp(-27.5f, -25.0f, smooth));
+            }
+            else
+            {
+                float t = (f - 94) / 89.0f;
+                float smooth = t * t * (3f - 2f * t);
+                Vector3 target = new Vector3(7.2f, 4.2f, -15.5f).Lerp(new Vector3(7.4f, 3.6f, -15.6f), smooth);
+                SetCinemaCamera(services, target, Mathf.Lerp(19.0f, 21.5f, smooth), Mathf.Lerp(40.0f, 31.0f, smooth), Mathf.Lerp(-25.0f, -26.5f, smooth));
+            }
+            return;
+        }
+
+        // Beat 3 (184..303, 5.00s): 4-Story Office Tower — 15/15 MAX Simultaneous C4 Demolition + Calm Aftermath
+        if (f == 184)
+        {
+            SetShowcaseBanner("15 / 15 MAX C4 DEMOLITION", "15 Charges Attached Simultaneously  ->  Right-Click Total Collapse");
+        }
+
+        // Rapid-fire attach all 15 C4 charges across the sunlit East (x=-10.50) & South (z=-2.50) columns & curtain walls!
+        (Vector3 Pos, Vector3 Normal)[] towerCharges =
+        [
+            (new Vector3(-10.50f, 1.45f, -2.80f), Vector3.Right),
+            (new Vector3(-10.50f, 1.45f, -6.45f), Vector3.Right),
+            (new Vector3(-10.50f, 1.45f, -9.85f), Vector3.Right),
+            (new Vector3(-14.45f, 1.45f, -2.50f), Vector3.Back),
+            (new Vector3(-18.10f, 1.45f, -2.50f), Vector3.Back),
+
+            (new Vector3(-10.50f, 4.15f, -2.80f), Vector3.Right),
+            (new Vector3(-10.50f, 4.15f, -6.45f), Vector3.Right),
+            (new Vector3(-14.45f, 4.15f, -2.50f), Vector3.Back),
+            (new Vector3(-18.10f, 4.15f, -2.50f), Vector3.Back),
+
+            (new Vector3(-10.50f, 6.90f, -2.80f), Vector3.Right),
+            (new Vector3(-10.50f, 6.90f, -6.45f), Vector3.Right),
+            (new Vector3(-14.45f, 6.90f, -2.50f), Vector3.Back),
+            (new Vector3(-18.10f, 6.90f, -2.50f), Vector3.Back),
+
+            (new Vector3(-10.50f, 9.65f, -4.60f), Vector3.Right),
+            (new Vector3(-14.45f, 9.65f, -2.50f), Vector3.Back)
+        ];
+
+        if (f >= 194 && f <= 222 && (f - 194) % 2 == 0)
+        {
+            int idx = (f - 194) / 2;
+            if (idx >= 0 && idx < towerCharges.Length)
+            {
+                c4?.TryPlaceC4AtWorld(towerCharges[idx].Pos, towerCharges[idx].Normal);
+            }
+        }
+        else if (f == 234)
+        {
+            // Right-Click Detonate ALL 15 charges at once!
+            c4?.DetonateAll();
+        }
+
+        if (f <= 192)
+        {
+            float t = (f - 184) / 8.0f;
+            float smooth = t * t * (3f - 2f * t);
+            Vector3 target = new Vector3(7.4f, 3.6f, -15.6f).Lerp(new Vector3(-13.8f, 5.4f, -6.0f), smooth);
+            SetCinemaCamera(services, target, Mathf.Lerp(21.5f, 24.5f, smooth), Mathf.Lerp(31.0f, 36.0f, smooth), Mathf.Lerp(-26.5f, -25.0f, smooth));
+        }
+        else
+        {
+            float t = (f - 192) / 111.0f;
+            float smooth = t * t * (3f - 2f * t);
+            Vector3 target = new Vector3(-13.8f, 5.4f, -6.0f).Lerp(new Vector3(-14.2f, 4.2f, -6.2f), smooth);
+            SetCinemaCamera(services, target, Mathf.Lerp(24.5f, 29.5f, smooth), Mathf.Lerp(36.0f, 46.0f, smooth), Mathf.Lerp(-25.0f, -27.0f, smooth));
+        }
+    }
+
     private void StepAntimatterVideoTimeline(SandboxServices services, int f)
     {
         DestructionSandbox.Tools.AntimatterTool? antimatter = DestructionSandbox.Tools.ToolController.Instance?.Antimatter;
