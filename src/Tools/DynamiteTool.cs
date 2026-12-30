@@ -70,6 +70,7 @@ public partial class DynamiteTool : Node3D, IDemolitionTool
         {
             SandboxServices.Instance.BlastTriggered += OnBlastTriggered;
             SandboxServices.Instance.AntimatterTriggered += OnAntimatterTriggered;
+            SandboxServices.Instance.AntimatterPullTicked += OnAntimatterPullTicked;
         }
     }
 
@@ -79,6 +80,7 @@ public partial class DynamiteTool : Node3D, IDemolitionTool
         {
             SandboxServices.Instance.BlastTriggered -= OnBlastTriggered;
             SandboxServices.Instance.AntimatterTriggered -= OnAntimatterTriggered;
+            SandboxServices.Instance.AntimatterPullTicked -= OnAntimatterPullTicked;
         }
     }
 
@@ -270,6 +272,38 @@ public partial class DynamiteTool : Node3D, IDemolitionTool
             DynamiteBody s = snapshot[i];
             if (GodotObject.IsInstanceValid(s) && s.IsActiveInWorld && s.GlobalPosition.DistanceTo(origin) <= reach)
                 s.AnnihilateSilently();
+        }
+    }
+
+    private void OnAntimatterPullTicked(Vector3 origin, float eatRadius, float pullRadius, float pullStrength, float dt)
+    {
+        if (dt <= 0f) return;
+        PruneSticks();
+        var originSys = ToNum(origin);
+        var snapshot = _sticks.ToArray();
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            DynamiteBody s = snapshot[i];
+            if (!GodotObject.IsInstanceValid(s) || !s.IsActiveInWorld)
+                continue;
+
+            float dist = s.GlobalPosition.DistanceTo(origin);
+            if (eatRadius > 0.08f && dist <= eatRadius + 0.35f)
+            {
+                s.AnnihilateSilently();
+                continue;
+            }
+
+            if (pullStrength <= 0.01f || dist > pullRadius)
+                continue;
+
+            NumVec3 accelSys = AntimatterMath.ComputeGravityPullAcceleration(
+                ToNum(s.GlobalPosition), originSys, pullRadius, pullStrength, maxAccelMps2: 68.0f);
+            if (accelSys.LengthSquared() <= 1e-4f)
+                continue;
+
+            s.Sleeping = false;
+            s.ApplyCentralImpulse(ToGd(accelSys) * s.Mass * dt);
         }
     }
 

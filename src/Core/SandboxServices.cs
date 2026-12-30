@@ -442,31 +442,84 @@ public partial class SandboxServices : Node
     }
 
     public event Action<Vector3, float>? AntimatterTriggered;
+    public event Action<Vector3, float, float, float, float>? AntimatterPullTicked;
 
     /// <summary>
-    /// Unified WorldBox-style Antimatter total annihilation dispatch:
-    /// Deletes ALL voxels (including Steel &amp; Concrete), dynamic islands, props (without detonating barrels),
-    /// active dynamite sticks, and volumetric fire/smoke inside <paramref name="radiusMeters"/> with
-    /// ZERO rubble, ZERO fire, ZERO smoke, and 100% lossless Time Rewind restoration.
+    /// Plays one-shot camera trauma, crisp micro-hitstop, and deep blast audio when an Antimatter singularity ignites.
+    /// </summary>
+    public void PlayAntimatterImpactFeedback(Vector3 worldOrigin, float radiusMeters)
+    {
+        if (TimeRewind?.IsRewinding ?? false)
+            return;
+
+        Camera?.AddTrauma(Mathf.Clamp(radiusMeters * 0.056f, 0.16f, 0.34f));
+        TriggerMicroHitstop(0.026f);
+        Audio?.PlayBlast(worldOrigin, MathF.Max(2.8f, radiusMeters * 0.85f));
+    }
+
+    /// <summary>
+    /// Progressive contact erasure driven live by the growing true-3D pitch-black Antimatter sphere:
+    /// anything the expanding black surface touches (voxels, dynamic islands, props, dynamite, fire)
+    /// is broken/erased immediately on contact with 100% lossless Time Rewind recording.
+    /// </summary>
+    public int StepAntimatterContactErasure(Vector3 worldOrigin, float touchRadiusMeters, bool solveConnectivity)
+    {
+        if ((TimeRewind?.IsRewinding ?? false) || touchRadiusMeters <= 0.05f)
+            return 0;
+
+        int totalErased = 0;
+        if (Structural is IVoxelSandboxEngine voxel)
+            totalErased += voxel.ApplyAntimatterAnnihilation(worldOrigin, touchRadiusMeters, solveConnectivity);
+
+        if (Props != null)
+            totalErased += Props.AnnihilatePropsInRadius(worldOrigin, touchRadiusMeters);
+
+        ElementalFire?.ClearSphere(worldOrigin, touchRadiusMeters);
+        AntimatterTriggered?.Invoke(worldOrigin, touchRadiusMeters);
+        return totalErased;
+    }
+
+    /// <summary>
+    /// Gravitational collapse pull driven live as the Antimatter sphere collapses inward:
+    /// pulls dynamic voxel islands, loose outer-rim chunks, barrels/anvils/fuel tanks, and dynamite
+    /// forcefully toward the collapsing singularity while erasing anything pulled into contact with the black orb.
+    /// </summary>
+    public int StepAntimatterCollapsePull(
+        Vector3 worldOrigin,
+        float eatRadiusMeters,
+        float pullRadiusMeters,
+        float pullStrength,
+        float dt,
+        bool detachRimNow,
+        float rimInnerRadiusMeters)
+    {
+        if (TimeRewind?.IsRewinding ?? false)
+            return 0;
+
+        int affected = 0;
+        if (Structural is IVoxelSandboxEngine voxel)
+        {
+            affected += voxel.ApplyAntimatterGravityPull(
+                worldOrigin, eatRadiusMeters, pullRadiusMeters, pullStrength, dt, detachRimNow, rimInnerRadiusMeters);
+        }
+
+        if (Props != null)
+            affected += Props.ApplyAntimatterGravityPullToProps(worldOrigin, eatRadiusMeters, pullRadiusMeters, pullStrength, dt);
+
+        AntimatterPullTicked?.Invoke(worldOrigin, eatRadiusMeters, pullRadiusMeters, pullStrength, dt);
+        return affected;
+    }
+
+    /// <summary>
+    /// Unified single-shot Antimatter total annihilation dispatch (instant full-radius erasure).
     /// </summary>
     public int TriggerAntimatterAnnihilation(Vector3 worldOrigin, float radiusMeters)
     {
         if (TimeRewind?.IsRewinding ?? false)
             return 0;
 
-        int totalErased = 0;
-        if (Structural is IVoxelSandboxEngine voxel)
-            totalErased += voxel.ApplyAntimatterAnnihilation(worldOrigin, radiusMeters);
-
-        if (Props != null)
-            totalErased += Props.AnnihilatePropsInRadius(worldOrigin, radiusMeters);
-
-        ElementalFire?.ClearSphere(worldOrigin, radiusMeters);
-        AntimatterTriggered?.Invoke(worldOrigin, radiusMeters);
-
-        Camera?.AddTrauma(Mathf.Clamp(radiusMeters * 0.058f, 0.18f, 0.36f));
-        TriggerMicroHitstop(0.032f);
-        Audio?.PlayBlast(worldOrigin, MathF.Max(2.8f, radiusMeters * 0.85f));
+        int totalErased = StepAntimatterContactErasure(worldOrigin, radiusMeters, solveConnectivity: true);
+        PlayAntimatterImpactFeedback(worldOrigin, radiusMeters);
         return totalErased;
     }
 

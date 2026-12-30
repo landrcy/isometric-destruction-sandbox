@@ -2083,6 +2083,203 @@ public static class VoxelDestructionSolver
         return erased;
     }
 
+    /// <summary>
+    /// During Antimatter gravitational collapse, pops a clean handful of exposed outer-rim voxel chunks
+    /// (bricks, wood, glass, thin concrete) right outside the carved void boundary and launches them
+    /// INWARD toward <paramref name="worldOrigin"/> so the collapsing singularity visibly pulls architecture
+    /// toward its center (100% rewindable via recorded mutations).
+    /// </summary>
+    public static int DetachAntimatterRimPull(
+        VoxelWorldCore world,
+        Vector3 worldOrigin,
+        float innerVoidRadiusMeters,
+        float outerPullRadiusMeters,
+        float simTime,
+        List<DetachedVoxelCluster> outClusters,
+        int maxClusters = 10)
+    {
+        if (outerPullRadiusMeters <= innerVoidRadiusMeters + 0.05f || world.SolidVoxelCount <= 0 || maxClusters <= 0)
+            return 0;
+
+        float innerSq = innerVoidRadiusMeters * innerVoidRadiusMeters;
+        float outerSq = outerPullRadiusMeters * outerPullRadiusMeters;
+
+        int minVx = Math.Max(VoxelConstants.MinVoxelX, (int)MathF.Floor((worldOrigin.X - outerPullRadiusMeters) * VoxelConstants.InvVoxelSize));
+        int maxVx = Math.Min(VoxelConstants.MaxVoxelX, (int)MathF.Ceiling((worldOrigin.X + outerPullRadiusMeters) * VoxelConstants.InvVoxelSize));
+        int minVy = Math.Max(2, (int)MathF.Floor((worldOrigin.Y - outerPullRadiusMeters) * VoxelConstants.InvVoxelSize));
+        int maxVy = Math.Min(VoxelConstants.MaxVoxelY, (int)MathF.Ceiling((worldOrigin.Y + outerPullRadiusMeters) * VoxelConstants.InvVoxelSize));
+        int minVz = Math.Max(VoxelConstants.MinVoxelZ, (int)MathF.Floor((worldOrigin.Z - outerPullRadiusMeters) * VoxelConstants.InvVoxelSize));
+        int maxVz = Math.Min(VoxelConstants.MaxVoxelZ, (int)MathF.Ceiling((worldOrigin.Z + outerPullRadiusMeters) * VoxelConstants.InvVoxelSize));
+
+        int minCx = minVx >> VoxelConstants.ChunkShift;
+        int maxCx = maxVx >> VoxelConstants.ChunkShift;
+        int minCy = minVy >> VoxelConstants.ChunkShift;
+        int maxCy = maxVy >> VoxelConstants.ChunkShift;
+        int minCz = minVz >> VoxelConstants.ChunkShift;
+        int maxCz = maxVz >> VoxelConstants.ChunkShift;
+
+        var rimCandidates = new List<VoxelCoord>(128);
+
+        for (int cz = minCz; cz <= maxCz; cz++)
+        {
+            for (int cy = minCy; cy <= maxCy; cy++)
+            {
+                for (int cx = minCx; cx <= maxCx; cx++)
+                {
+                    if (!world.TryGetChunk(new ChunkCoord(cx, cy, cz), out VoxelChunk chunk) || chunk.SolidCount <= 0)
+                        continue;
+
+                    int baseX = cx << VoxelConstants.ChunkShift;
+                    int baseY = cy << VoxelConstants.ChunkShift;
+                    int baseZ = cz << VoxelConstants.ChunkShift;
+
+                    int lxStart = Math.Max(0, minVx - baseX);
+                    int lxEnd = Math.Min(VoxelConstants.ChunkMask, maxVx - baseX);
+                    int lyStart = Math.Max(chunk.MinLocalY, minVy - baseY);
+                    int lyEnd = Math.Min(chunk.MaxLocalY, maxVy - baseY);
+                    int lzStart = Math.Max(0, minVz - baseZ);
+                    int lzEnd = Math.Min(VoxelConstants.ChunkMask, maxVz - baseZ);
+                    if (lyStart > lyEnd) continue;
+
+                    VoxelCell[] cells = chunk.Cells;
+                    for (int lz = lzStart; lz <= lzEnd; lz++)
+                    {
+                        int vz = baseZ + lz;
+                        int zBase = lz << (VoxelConstants.ChunkShift * 2);
+                        for (int ly = lyStart; ly <= lyEnd; ly++)
+                        {
+                            int vy = baseY + ly;
+                            int yBase = zBase | (ly << VoxelConstants.ChunkShift);
+                            for (int lx = lxStart; lx <= lxEnd; lx++)
+                            {
+                                VoxelCell cell = cells[yBase | lx];
+                                if (!cell.IsSolid || cell.Material == VoxelMaterial.StructuralSteel)
+                                    continue;
+
+                                var coord = new VoxelCoord(baseX + lx, vy, vz);
+                                Vector3 center = VoxelConstants.VoxelCenterToWorld(coord);
+                                float distSq = Vector3.DistanceSquared(worldOrigin, center);
+                                if (distSq < innerSq || distSq > outerSq)
+                                    continue;
+
+                                // Must be exposed to empty air on at least one face (right on the cut rim)
+                                bool exposed = false;
+                                for (int n = 0; n < SixNeighbors.Length; n++)
+                                {
+                                    VoxelCoord nb = new(coord.X + SixNeighbors[n].X, coord.Y + SixNeighbors[n].Y, coord.Z + SixNeighbors[n].Z);
+                                    if (!world.GetVoxel(nb).IsSolid)
+                                    {
+                                        exposed = true;
+                                        break;
+                                    }
+                                }
+                                if (!exposed) continue;
+
+                                // Deterministic sparse selection so rim chunks tear naturally without shredding whole walls
+                                if ((HashUInt(coord) & 31u) == 0u)
+                                    rimCandidates.Add(coord);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (rimCandidates.Count == 0)
+            return 0;
+
+        var claimed = new HashSet<VoxelCoord>();
+        var queue = new Queue<VoxelCoord>(32);
+        var chunkVoxels = new List<(VoxelCoord Coord, VoxelCell Cell)>(36);
+        var unitScratch = new List<VoxelCoord>(48);
+        int detachedTotal = 0;
+        int spawnedClusters = 0;
+
+        for (int i = 0; i < rimCandidates.Count && spawnedClusters < maxClusters; i++)
+        {
+            VoxelCoord seed = rimCandidates[i];
+            if (claimed.Contains(seed)) continue;
+
+            VoxelCell seedCell = world.GetVoxel(seed);
+            if (!seedCell.IsSolid || seedCell.Material == VoxelMaterial.StructuralSteel)
+                continue;
+
+            chunkVoxels.Clear();
+            bool wholeBrick = false;
+
+            if (seedCell.UnitId != 0 && (seedCell.Material == VoxelMaterial.Brick || seedCell.Material == VoxelMaterial.Glass))
+            {
+                int found = world.CollectUnitVoxels(seed, unitScratch, maxCount: 36);
+                for (int u = 0; u < found; u++)
+                {
+                    VoxelCoord uc = unitScratch[u];
+                    if (uc.Y <= 1 || !claimed.Add(uc)) continue;
+                    VoxelCell cell = world.GetVoxel(uc);
+                    if (!cell.IsSolid) continue;
+                    chunkVoxels.Add((uc, cell));
+                }
+                wholeBrick = seedCell.Material == VoxelMaterial.Brick;
+            }
+            else
+            {
+                int targetSize = 10 + (int)(HashUInt(seed) % 18u);
+                queue.Clear();
+                queue.Enqueue(seed);
+                claimed.Add(seed);
+
+                while (queue.Count > 0 && chunkVoxels.Count < targetSize)
+                {
+                    VoxelCoord cur = queue.Dequeue();
+                    VoxelCell curCell = world.GetVoxel(cur);
+                    if (!curCell.IsSolid || curCell.Material == VoxelMaterial.StructuralSteel)
+                        continue;
+
+                    chunkVoxels.Add((cur, curCell));
+                    for (int n = 0; n < SixNeighbors.Length && chunkVoxels.Count < targetSize; n++)
+                    {
+                        VoxelCoord nb = new(cur.X + SixNeighbors[n].X, cur.Y + SixNeighbors[n].Y, cur.Z + SixNeighbors[n].Z);
+                        if (nb.Y <= 1 || claimed.Contains(nb)) continue;
+                        VoxelCell nbCell = world.GetVoxel(nb);
+                        if (!nbCell.IsSolid || nbCell.Material != seedCell.Material) continue;
+                        Vector3 nbPos = VoxelConstants.VoxelCenterToWorld(nb);
+                        if (Vector3.DistanceSquared(worldOrigin, nbPos) > (outerPullRadiusMeters + 0.45f) * (outerPullRadiusMeters + 0.45f))
+                            continue;
+                        claimed.Add(nb);
+                        queue.Enqueue(nb);
+                    }
+                }
+            }
+
+            if (chunkVoxels.Count < 4)
+                continue;
+
+            Vector3 sumPos = Vector3.Zero;
+            for (int v = 0; v < chunkVoxels.Count; v++)
+            {
+                world.SetVoxel(chunkVoxels[v].Coord, VoxelCell.Air, recordMutation: true, simTime);
+                sumPos += VoxelConstants.VoxelCenterToWorld(chunkVoxels[v].Coord);
+            }
+
+            Vector3 chunkCenter = sumPos / chunkVoxels.Count;
+            Vector3 toVoid = worldOrigin - chunkCenter;
+            Vector3 inwardDir = toVoid.LengthSquared() > 1e-4f ? Vector3.Normalize(toVoid) : Vector3.UnitY;
+            float pullSpeed = 5.5f + ((HashUInt(seed) & 15u) / 15f) * 4.5f;
+            Vector3 linVel = inwardDir * pullSpeed + new Vector3(0f, 1.15f, 0f);
+            Vector3 angVel = DeterministicUnitVector(seed) * (3.5f + ((HashUInt(seed) >> 4) & 7u) * 0.65f);
+
+            outClusters.Add(BuildClusterFromVoxels(
+                chunkVoxels,
+                linVel,
+                angVel,
+                isWholeBrickUnit: wholeBrick,
+                fromInternalFracture: !wholeBrick));
+            detachedTotal += chunkVoxels.Count;
+            spawnedClusters++;
+        }
+
+        return detachedTotal;
+    }
+
     internal static uint HashUInt(VoxelCoord c)
     {
         unchecked

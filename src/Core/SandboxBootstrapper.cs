@@ -901,41 +901,48 @@ public partial class SandboxBootstrapper : Node3D
         }
         else if (f == 22)
         {
-            // Shot 2: Falling obsidian-violet warhead with spinning containment rings & black-violet trail right above roof
+            // Shot 2: Falling obsidian-violet warhead right above warehouse roof
             SaveVerifyShot(_antimatterVerifyDir, "02_antimatter_bomb_dropping.jpg");
         }
         else if (f == 28)
         {
-            // Shot 3: Peak super-black violet swirling vortex circle + rapidly shrinking pitch-black particles!
-            SaveVerifyShot(_antimatterVerifyDir, "03_antimatter_black_violet_vortex.jpg");
-            GD.Print($"[ANTIMATTER_VERIFY] mid_vortex voxels={voxel?.TotalSolidVoxels ?? 0}, erased={_antimatterInitialVoxels - (voxel?.TotalSolidVoxels ?? 0)}, burning={voxel?.BurningVoxelCount ?? 0}");
+            // Shot 2b: Smallish starting black orb immediately breaking only the roof/skylight it touches!
+            SaveVerifyShot(_antimatterVerifyDir, "02b_small_start_contact.jpg");
+            GD.Print($"[ANTIMATTER_VERIFY] small_start voxels={voxel?.TotalSolidVoxels ?? 0}, erased={_antimatterInitialVoxels - (voxel?.TotalSolidVoxels ?? 0)}, islands={voxel?.ActiveVoxelIslandCount ?? 0}");
         }
-        else if (f == 38)
+        else if (f == 34)
         {
-            // Shot 3b: Late vortex contraction — black particles rapidly shrinking & vanishing!
-            SaveVerifyShot(_antimatterVerifyDir, "03b_antimatter_shrinking_particles.jpg");
+            // Shot 3: Peak full-coverage 3D black sphere + branched purple-white lightning covering the entire void!
+            SaveVerifyShot(_antimatterVerifyDir, "03_full_coverage_peak.jpg");
+            GD.Print($"[ANTIMATTER_VERIFY] peak_vortex voxels={voxel?.TotalSolidVoxels ?? 0}, erased={_antimatterInitialVoxels - (voxel?.TotalSolidVoxels ?? 0)}, burning={voxel?.BurningVoxelCount ?? 0}, islands={voxel?.ActiveVoxelIslandCount ?? 0}");
         }
-        else if (f == 52)
+        else if (f == 46)
         {
-            // Shot 4: Vortex vanished — razor-clean circular void carved through brick/roof/barrels (0 fire, 0 smoke!)
-            SaveVerifyShot(_antimatterVerifyDir, "04_antimatter_clean_void_carved.jpg");
+            // Shot 3b: Half-shrunk collapsing black sphere visibly pulling rim bricks & outer red barrel inward!
+            SaveVerifyShot(_antimatterVerifyDir, "03b_collapse_pull_inward.jpg");
+            GD.Print($"[ANTIMATTER_VERIFY] collapse_pull voxels={voxel?.TotalSolidVoxels ?? 0}, erased={_antimatterInitialVoxels - (voxel?.TotalSolidVoxels ?? 0)}, islands={voxel?.ActiveVoxelIslandCount ?? 0}");
+        }
+        else if (f == 58)
+        {
+            // Shot 4: Vortex collapsed — clean void with pulled rim chunks & barrels tumbled inward (0 fire, 0 smoke!)
+            SaveVerifyShot(_antimatterVerifyDir, "04_post_collapse_void.jpg");
             GD.Print($"[ANTIMATTER_VERIFY] post_void voxels={voxel?.TotalSolidVoxels ?? 0}, erased={_antimatterInitialVoxels - (voxel?.TotalSolidVoxels ?? 0)}, burning={voxel?.BurningVoxelCount ?? 0}, islands={voxel?.ActiveVoxelIslandCount ?? 0}");
 
-            // Rewind completely back to t=0 to verify 100% lossless restoration (voxels + barrels!)
+            // Rewind completely back to t=0 to verify 100% lossless restoration (voxels + barrels + islands!)
             if (services.TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw)
-                rw.RewindSpeedMultiplier = 4.2f;
+                rw.RewindSpeedMultiplier = 4.4f;
             services.TimeRewind?.SetRewindHeld(true);
             SetCinemaCamera(services, new Vector3(-0.8f, 2.8f, -1.2f), 43.0f, 44.0f, -34.0f);
             if (!services.HudVisible)
                 services.ToggleHudVisible();
         }
-        else if (f == 74)
+        else if (f == 82)
         {
             services.TimeRewind?.SetRewindHeld(false);
             if (services.TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw)
                 rw.RewindSpeedMultiplier = 1.8f;
         }
-        else if (f == 77)
+        else if (f == 85)
         {
             SaveVerifyShot(_antimatterVerifyDir, "05_antimatter_rewind_restored.jpg");
             int finalVoxels = voxel?.TotalSolidVoxels ?? 0;

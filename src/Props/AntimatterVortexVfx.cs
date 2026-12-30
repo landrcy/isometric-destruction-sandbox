@@ -67,6 +67,10 @@ public partial class AntimatterVortexVfx : Node3D
     private float _radiusMeters = AntimatterMath.DefaultRadiusMeters;
     private float _durationSec = AntimatterMath.VortexDurationSec;
     private float _elapsed;
+    private bool _liveProgressiveMode;
+    private float _maxErasedRadius;
+    private bool _fullRadiusSolved;
+    private bool _collapseRimDetached;
 
     private MeshInstance3D _coreSphere = null!;
     private ShaderMaterial _coreMat = null!;
@@ -91,13 +95,21 @@ public partial class AntimatterVortexVfx : Node3D
 
     private readonly Random _rng = new();
 
-    public void Initialize(Vector3 worldOrigin, float radiusMeters, float durationSec = AntimatterMath.VortexDurationSec)
+    public void Initialize(
+        Vector3 worldOrigin,
+        float radiusMeters,
+        float durationSec = AntimatterMath.VortexDurationSec,
+        bool liveProgressiveMode = false)
     {
         Name = "AntimatterVortexVfx";
         PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off;
         _radiusMeters = MathF.Max(0.8f, radiusMeters);
         _durationSec = MathF.Max(0.45f, durationSec);
         _elapsed = 0f;
+        _liveProgressiveMode = liveProgressiveMode;
+        _maxErasedRadius = 0f;
+        _fullRadiusSolved = false;
+        _collapseRimDetached = false;
 
         if (IsInsideTree())
             GlobalPosition = worldOrigin;
@@ -109,6 +121,14 @@ public partial class AntimatterVortexVfx : Node3D
         BuildCustomLightingAndLightning();
         BuildShrinkingBlackParticles();
         UpdateVisuals(0.001f);
+
+        // Immediately break/erase the initial smallish core right where the black sphere first appears!
+        if (_liveProgressiveMode)
+        {
+            float initialTouch = AntimatterMath.EvaluateVortexCoreScale(0.001f, _radiusMeters, _durationSec) * 1.02f;
+            _maxErasedRadius = MathF.Min(_radiusMeters, initialTouch);
+            SandboxServices.Instance?.StepAntimatterContactErasure(GlobalPosition, _maxErasedRadius, solveConnectivity: false);
+        }
     }
 
     private static void EnsureShaders()
@@ -374,12 +394,12 @@ void fragment() {
         for (int i = 0; i < BlackParticleCount; i++)
         {
             float angle = (float)_rng.NextDouble() * Mathf.Tau;
-            // Start cleanly outside the full-coverage 1.03..1.09*R black sphere so every particle pops sharply around the rim
-            float rFrac = 1.08f + MathF.Pow((float)_rng.NextDouble(), 0.72f) * 0.48f;
+            // Start cleanly outside the sphere perimeter; scaled dynamically with the growing orb during expansion
+            float rFrac = 1.06f + MathF.Pow((float)_rng.NextDouble(), 0.72f) * 0.48f;
             float baseR = _radiusMeters * rFrac;
-            float height = ((float)_rng.NextDouble() * 2f - 1f) * _radiusMeters * 1.05f;
-            float delay = (float)_rng.NextDouble() * 0.06f;
-            float life = 0.38f + (float)_rng.NextDouble() * 0.40f;
+            float height = ((float)_rng.NextDouble() * 2f - 1f) * _radiusMeters * 1.02f;
+            float delay = (float)_rng.NextDouble() * 0.34f;
+            float life = 0.38f + (float)_rng.NextDouble() * 0.46f;
             float baseSize = _radiusMeters * (0.064f + (float)_rng.NextDouble() * 0.082f);
 
             Vector3 axis = new Vector3(
@@ -414,6 +434,12 @@ void fragment() {
         _elapsed += (float)delta;
         if (_elapsed >= _durationSec)
         {
+            // Guarantee full deletion radius completed before cleanup on low-FPS frames
+            if (_liveProgressiveMode && !_fullRadiusSolved)
+            {
+                _fullRadiusSolved = true;
+                SandboxServices.Instance?.StepAntimatterContactErasure(GlobalPosition, _radiusMeters, solveConnectivity: true);
+            }
             QueueFree();
             return;
         }
@@ -421,15 +447,75 @@ void fragment() {
         UpdateVisuals(_elapsed);
     }
 
+    public override void _PhysicsProcess(double delta)
+    {
+        if (!_liveProgressiveMode || (SandboxServices.Instance?.TimeRewind?.IsRewinding ?? false))
+            return;
+
+        var services = SandboxServices.Instance;
+        if (services == null) return;
+
+        float dt = (float)delta;
+        float u = Math.Clamp(_elapsed / _durationSec, 0f, 1f);
+        float coreRadius = AntimatterMath.EvaluateVortexCoreScale(_elapsed, _radiusMeters, _durationSec);
+        float sphereRadius = coreRadius;
+        float maxVisualRadius = _radiusMeters * 1.015f;
+
+        // 1. Progressive 1:1 Contact Erasure: EVERY voxel, chunk, or prop the growing pitch-black sphere touches breaks immediately!
+        if (u <= AntimatterMath.CollapseStartNormalized)
+        {
+            float targetTouch = MathF.Min(maxVisualRadius, sphereRadius * 1.005f);
+            if (!_fullRadiusSolved && targetTouch >= _radiusMeters * 0.995f)
+            {
+                _fullRadiusSolved = true;
+                _maxErasedRadius = maxVisualRadius;
+                services.StepAntimatterContactErasure(GlobalPosition, maxVisualRadius, solveConnectivity: true);
+            }
+            else if (targetTouch >= _maxErasedRadius + 0.18f)
+            {
+                _maxErasedRadius = targetTouch;
+                services.StepAntimatterContactErasure(GlobalPosition, targetTouch, solveConnectivity: false);
+            }
+        }
+        else if (!_fullRadiusSolved)
+        {
+            _fullRadiusSolved = true;
+            _maxErasedRadius = maxVisualRadius;
+            services.StepAntimatterContactErasure(GlobalPosition, maxVisualRadius, solveConnectivity: true);
+        }
+
+        // 2. Continuous Contact-Eating + Gravitational Collapse Pull:
+        //    Pulls nearby voxel islands, loose outer-rim bricks, barrels, fuel tanks, anvils, and dynamite inward
+        //    with real force as the black sphere collapses, and eats anything pulled into contact with the black orb!
+        float pullStrength = AntimatterMath.EvaluateCollapsePullStrength(_elapsed, _durationSec);
+        bool detachRimNow = !_collapseRimDetached && u >= AntimatterMath.CollapseStartNormalized;
+        if (detachRimNow)
+        {
+            _collapseRimDetached = true;
+            services.Camera?.AddTrauma(Mathf.Clamp(_radiusMeters * 0.032f, 0.10f, 0.20f));
+        }
+
+        float pullRadius = _radiusMeters * AntimatterMath.GravityPullRadiusMultiplier;
+        float eatRadius = sphereRadius * 1.00f;
+        services.StepAntimatterCollapsePull(
+            GlobalPosition,
+            eatRadius,
+            pullRadius,
+            pullStrength,
+            dt,
+            detachRimNow,
+            maxVisualRadius);
+    }
+
     private void UpdateVisuals(float elapsed)
     {
         float u = Math.Clamp(elapsed / _durationSec, 0f, 1f);
         float coreRadius = AntimatterMath.EvaluateVortexCoreScale(elapsed, _radiusMeters, _durationSec);
         float rimIntensity = AntimatterMath.EvaluateVortexRimIntensity(elapsed, _durationSec);
-        float collapsePhase = Math.Clamp((u - 0.58f) / 0.42f, 0f, 1f);
+        float collapsePhase = Math.Clamp((u - AntimatterMath.CollapseStartNormalized) / (1f - AntimatterMath.CollapseStartNormalized), 0f, 1f);
 
-        // 1. Full-coverage true-3D pitch-black singularity sphere (1.03..1.09 * R at start & deletion, then collapses to 0!)
-        float sphereRadius = coreRadius * 1.03f;
+        // 1. Growing-then-collapsing true-3D pitch-black singularity sphere (starts smallish 0.22R -> 1.015R -> collapses to 0!)
+        float sphereRadius = coreRadius;
         if (sphereRadius > 0.015f)
         {
             _coreSphere.Visible = true;
@@ -452,6 +538,7 @@ void fragment() {
         float darkEnvelope = u < 0.06f
             ? 0.55f + 0.45f * (u / 0.06f)
             : (u < 0.70f ? 1.0f : MathF.Max(0f, 1.0f - (u - 0.70f) / 0.28f));
+        _darknessWellLight.OmniRange = MathF.Max(_radiusMeters * 0.95f, sphereRadius * 2.15f);
         _darknessWellLight.LightEnergy = 5.2f * darkEnvelope;
 
         //    (b) Synchronized Lightning-Flash Rim Light: sharp white-violet pop at impact + dynamic electric flicker with bolts
@@ -521,7 +608,7 @@ void fragment() {
 
             float bt = (u - bolt.StartNorm) / MathF.Max(0.05f, bolt.EndNorm - bolt.StartNorm);
             float innerR = MathF.Max(0.14f, sphereRadius * 0.99f);
-            float outerR = MathF.Max(innerR + _radiusMeters * 0.34f, sphereRadius * bolt.OuterScale * Mathf.Lerp(1.32f, 1.15f, bt));
+            float outerR = MathF.Max(innerR + MathF.Max(0.45f, sphereRadius * 0.38f), sphereRadius * bolt.OuterScale * Mathf.Lerp(1.26f, 1.12f, bt));
             if (outerR <= innerR + 0.22f)
                 continue;
 
@@ -698,6 +785,11 @@ void fragment() {
 
     private void UpdateShrinkingBlackParticles(float elapsed, float sphereRadius)
     {
+        float u = Math.Clamp(elapsed / _durationSec, 0f, 1f);
+        float growthScale = u < AntimatterMath.CollapseStartNormalized
+            ? Math.Clamp(sphereRadius / MathF.Max(0.25f, _radiusMeters), 0.34f, 1.06f)
+            : 1.06f;
+
         for (int i = 0; i < _blackParticles.Length; i++)
         {
             ref readonly VoidParticle p = ref _blackParticles[i];
@@ -717,10 +809,11 @@ void fragment() {
             }
 
             float pull = MathF.Pow(age, 1.45f);
-            float targetR = MathF.Max(0.22f, sphereRadius * 1.05f);
-            float r = Mathf.Lerp(p.BaseRadius, MathF.Min(p.BaseRadius * 0.90f, targetR), pull);
+            float startR = p.BaseRadius * growthScale;
+            float targetR = MathF.Max(0.18f, sphereRadius * 1.04f);
+            float r = Mathf.Lerp(startR, MathF.Min(startR * 0.88f, targetR), pull);
             float theta = p.BaseAngle + p.SwirlSpeed * localT;
-            float y = p.StartHeight * (1.0f - pull * 0.52f);
+            float y = (p.StartHeight * growthScale) * (1.0f - pull * 0.56f);
 
             float minLocalY = -GlobalPosition.Y + 0.08f;
             if (y < minLocalY) y = minLocalY;

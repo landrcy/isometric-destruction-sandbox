@@ -351,10 +351,10 @@ public partial class AntimatterBombBody : Node3D
         {
             var vortex = new AntimatterVortexVfx();
             vfxHost.AddChild(vortex);
-            vortex.Initialize(impactPos, RadiusMeters);
+            vortex.Initialize(impactPos, RadiusMeters, liveProgressiveMode: true);
         }
 
-        SandboxServices.Instance?.TriggerAntimatterAnnihilation(impactPos, RadiusMeters);
+        SandboxServices.Instance?.PlayAntimatterImpactFeedback(impactPos, RadiusMeters);
         QueueFree();
     }
 }

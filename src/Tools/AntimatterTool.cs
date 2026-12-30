@@ -201,7 +201,7 @@ public partial class AntimatterTool : Node3D, IDemolitionTool
     }
 
     /// <summary>
-    /// Immediately detonates a WorldBox-style Antimatter Singularity right at <paramref name="worldOrigin"/>.
+    /// Immediately ignites a growing-then-collapsing Antimatter Singularity right at <paramref name="worldOrigin"/>.
     /// </summary>
     public AntimatterVortexVfx? TriggerInstantSingularityAt(Vector3 worldOrigin, float? radiusOverride = null)
     {
@@ -212,9 +212,9 @@ public partial class AntimatterTool : Node3D, IDemolitionTool
 
         var vortex = new AntimatterVortexVfx();
         _activeContainer.AddChild(vortex);
-        vortex.Initialize(worldOrigin, radius);
+        vortex.Initialize(worldOrigin, radius, liveProgressiveMode: true);
 
-        SandboxServices.Instance?.TriggerAntimatterAnnihilation(worldOrigin, radius);
+        SandboxServices.Instance?.PlayAntimatterImpactFeedback(worldOrigin, radius);
         return vortex;
     }
 

@@ -82,7 +82,17 @@ public interface IVoxelSandboxEngine : IStructuralEngine
     bool ApplyThrownBodyImpact(Vector3 worldPos, Vector3 impactNormal, float massKg, float impactSpeedMps);
 
     /// <summary>WorldBox-style Antimatter total erasure: unconditionally deletes all static voxels, burning voxels, and dynamic islands inside radiusMeters with zero rubble and 100% lossless rewind.</summary>
-    int ApplyAntimatterAnnihilation(Vector3 worldOrigin, float radiusMeters);
+    int ApplyAntimatterAnnihilation(Vector3 worldOrigin, float radiusMeters, bool solveConnectivity = true);
+
+    /// <summary>Applies Antimatter collapse gravitational suction to dynamic voxel islands (and optionally rips loose outer rim chunks inward) while eating any island touching eatRadiusMeters.</summary>
+    int ApplyAntimatterGravityPull(
+        Vector3 worldOrigin,
+        float eatRadiusMeters,
+        float pullRadiusMeters,
+        float pullStrength,
+        float dt,
+        bool detachRimNow,
+        float rimInnerRadiusMeters);
 
     int TotalSolidVoxels { get; }
     int ActiveVoxelIslandCount { get; }
@@ -156,6 +166,7 @@ public interface IPropManager
     void ApplyBlastToProps(BlastEvent blast);
     void ApplyHeatToProps(Vector3 worldPos, float radius, float heat);
     int AnnihilatePropsInRadius(Vector3 worldPos, float radius);
+    int ApplyAntimatterGravityPullToProps(Vector3 worldPos, float eatRadius, float pullRadius, float pullStrength, float dt);
     List<BlueprintPropEntry> ExportProps();
     void ClearProps();
 }

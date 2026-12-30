@@ -429,20 +429,20 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     /// - Immediately remeshes affected chunks and solves structural connectivity so unsupported upper overhangs
     ///   outside the void collapse realistically under gravity.
     /// </summary>
-    public int ApplyAntimatterAnnihilation(Vector3 worldOrigin, float radiusMeters)
+    public int ApplyAntimatterAnnihilation(Vector3 worldOrigin, float radiusMeters, bool solveConnectivity = true)
     {
         if (IsRewindingNow() || radiusMeters <= 0.05f)
             return 0;
 
         NumVec3 origin = ToNum(worldOrigin);
 
-        // 1. Delete every static solid voxel inside the sphere directly to Air (recorded in VoxelWorldCore rewind history!)
+        // 1. Delete every static solid voxel touched by the black sphere directly to Air (recorded in rewind history!)
         int erasedVoxels = VoxelDestructionSolver.AnnihilateSphere(World, origin, radiusMeters, _simTime);
 
-        // 2. Extinguish/delete any burning voxel flames inside the sphere cleanly
-        ExtinguishVoxelsAt(worldOrigin, radiusMeters * 1.25f, 120.0f);
+        // 2. Extinguish/delete any burning voxel flames touched by the sphere cleanly
+        ExtinguishVoxelsAt(worldOrigin, radiusMeters * 1.15f, 120.0f);
 
-        // 3. Silently erase all dynamic debris islands inside the sphere (rewind-safe via MarkRetiredBySplit)
+        // 3. Silently erase all dynamic debris islands touched by the black sphere (rewind-safe via MarkRetiredBySplit)
         int erasedIslands = 0;
         for (int i = 0; i < _islands.Count; i++)
         {
@@ -450,7 +450,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             if (!GodotObject.IsInstanceValid(island) || island.IsQueuedForDeletion() || !island.IsActiveInWorld)
                 continue;
 
-            float reach = radiusMeters + island.BoundingRadiusMeters * 0.55f;
+            float reach = radiusMeters + island.BoundingRadiusMeters * 0.50f;
             if (island.GlobalPosition.DistanceTo(worldOrigin) <= reach)
             {
                 island.MarkRetiredBySplit(_simTime);
@@ -458,26 +458,124 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             }
         }
 
-        // 4. Solve structural connectivity for surviving overhangs OUTSIDE the void (zero floating parts!)
+        // 4. Immediately remesh touched chunks; solve full structural connectivity when requested (peak / collapse)
         if (erasedVoxels > 0 || World.DirtyChunks.Count > 0)
         {
-            _detachScratch.Clear();
-            VoxelStructuralSolver.SolveConnectivity(
-                World,
-                World.DirtyChunks,
-                _simTime,
-                _detachScratch,
-                recentVoidCenter: origin);
+            if (solveConnectivity)
+            {
+                _detachScratch.Clear();
+                VoxelStructuralSolver.SolveConnectivity(
+                    World,
+                    World.DirtyChunks,
+                    _simTime,
+                    _detachScratch,
+                    recentVoidCenter: origin);
 
-            if (_detachScratch.Count > 0)
-                SpawnIslandsFromClusters(_detachScratch);
+                if (_detachScratch.Count > 0)
+                    SpawnIslandsFromClusters(_detachScratch);
 
-            RunWeightAndPressureSolve();
+                RunWeightAndPressureSolve();
+            }
+
             RebuildDirtyChunks(Math.Max(ImmediateImpactChunkBudget, 48));
             OccupancyDirty = true;
         }
 
         return erasedVoxels + erasedIslands;
+    }
+
+    public int ApplyAntimatterGravityPull(
+        Vector3 worldOrigin,
+        float eatRadiusMeters,
+        float pullRadiusMeters,
+        float pullStrength,
+        float dt,
+        bool detachRimNow,
+        float rimInnerRadiusMeters)
+    {
+        if (IsRewindingNow())
+            return 0;
+
+        NumVec3 origin = ToNum(worldOrigin);
+        int affected = 0;
+
+        // 1. At collapse onset, pop loose exposed outer-rim bricks/wood/glass inward + solve overhangs so they get pulled!
+        if (detachRimNow && rimInnerRadiusMeters > 0.25f)
+        {
+            _clusterScratch.Clear();
+            int rimVox = VoxelDestructionSolver.DetachAntimatterRimPull(
+                World,
+                origin,
+                MathF.Max(0.20f, rimInnerRadiusMeters - 0.12f),
+                rimInnerRadiusMeters + Math.Clamp(rimInnerRadiusMeters * 0.18f, 0.45f, 0.85f),
+                _simTime,
+                _clusterScratch,
+                maxClusters: 10);
+
+            if (_clusterScratch.Count > 0)
+            {
+                SpawnIslandsFromClusters(_clusterScratch);
+                affected += _clusterScratch.Count;
+            }
+
+            if (rimVox > 0 || World.DirtyChunks.Count > 0)
+            {
+                _detachScratch.Clear();
+                VoxelStructuralSolver.SolveConnectivity(
+                    World,
+                    World.DirtyChunks,
+                    _simTime,
+                    _detachScratch,
+                    recentVoidCenter: origin);
+
+                if (_detachScratch.Count > 0)
+                    SpawnIslandsFromClusters(_detachScratch);
+
+                RunWeightAndPressureSolve();
+                RebuildDirtyChunks(Math.Max(ImmediateImpactChunkBudget, 48));
+                OccupancyDirty = true;
+            }
+        }
+
+        // 2. Pull all dynamic voxel islands toward the collapsing singularity & eat anything that touches the black sphere!
+        if (dt <= 0f) return affected;
+
+        for (int i = 0; i < _islands.Count; i++)
+        {
+            VoxelIslandBody island = _islands[i];
+            if (!GodotObject.IsInstanceValid(island) || island.IsQueuedForDeletion() || !island.IsActiveInWorld)
+                continue;
+
+            Vector3 pos = island.GlobalPosition;
+            float dist = pos.DistanceTo(worldOrigin);
+
+            // Anything sucked into contact with the live pitch-black sphere gets instantly broken/erased!
+            if (eatRadiusMeters > 0.08f && dist <= eatRadiusMeters + island.BoundingRadiusMeters * 0.42f)
+            {
+                island.MarkRetiredBySplit(_simTime);
+                affected++;
+                continue;
+            }
+
+            if (pullStrength <= 0.01f || dist > pullRadiusMeters)
+                continue;
+
+            NumVec3 accelSys = DestructionSandbox.Tools.AntimatterMath.ComputeGravityPullAcceleration(
+                ToNum(pos), origin, pullRadiusMeters, pullStrength, maxAccelMps2: 56.0f);
+            if (accelSys.LengthSquared() <= 1e-4f)
+                continue;
+
+            island.Sleeping = false;
+            Vector3 accel = ToGd(accelSys);
+            // Apply real mass-scaled gravitational impulse + subtle swirling tumble
+            island.ApplyCentralImpulse(accel * island.Mass * dt);
+            Vector3 swirlAxis = (worldOrigin - pos).Cross(Vector3.Up);
+            if (swirlAxis.LengthSquared() > 1e-4f)
+                island.ApplyTorqueImpulse(swirlAxis.Normalized() * (island.Mass * 0.45f * pullStrength * dt));
+            affected++;
+        }
+
+        return affected;
     }
 
     public bool ApplyAnvilPenetration(

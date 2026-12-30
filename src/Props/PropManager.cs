@@ -128,6 +128,57 @@ public partial class PropManager : Node3D, IPropManager
         return erased;
     }
 
+    public int ApplyAntimatterGravityPullToProps(Vector3 worldPos, float eatRadius, float pullRadius, float pullStrength, float dt)
+    {
+        if (dt <= 0f || (eatRadius <= 0.05f && pullStrength <= 0.01f))
+            return 0;
+
+        PruneDeadProps();
+        int affected = 0;
+        var originSys = new System.Numerics.Vector3(worldPos.X, worldPos.Y, worldPos.Z);
+        var snapshot = _props.ToArray();
+
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            InteractivePropBody prop = snapshot[i];
+            if (!GodotObject.IsInstanceValid(prop) || prop.IsDetonated || prop.IsParkedInVoid)
+                continue;
+
+            Vector3 pos = prop.GlobalPosition;
+            float dist = pos.DistanceTo(worldPos);
+
+            // Anything pulled into contact with the live pitch-black sphere gets silently erased on contact!
+            if (eatRadius > 0.08f && dist <= eatRadius + 0.45f)
+            {
+                prop.AnnihilateSilently();
+                affected++;
+                continue;
+            }
+
+            if (pullStrength <= 0.01f || dist > pullRadius)
+                continue;
+
+            var accelSys = DestructionSandbox.Tools.AntimatterMath.ComputeGravityPullAcceleration(
+                new System.Numerics.Vector3(pos.X, pos.Y, pos.Z),
+                originSys,
+                pullRadius,
+                pullStrength,
+                maxAccelMps2: 64.0f);
+            if (accelSys.LengthSquared() <= 1e-4f)
+                continue;
+
+            prop.Sleeping = false;
+            Vector3 accel = new(accelSys.X, accelSys.Y, accelSys.Z);
+            prop.ApplyCentralImpulse(accel * prop.Mass * dt);
+            Vector3 tumbleAxis = (worldPos - pos).Cross(Vector3.Up);
+            if (tumbleAxis.LengthSquared() > 1e-4f)
+                prop.ApplyTorqueImpulse(tumbleAxis.Normalized() * (prop.Mass * 0.65f * pullStrength * dt));
+            affected++;
+        }
+
+        return affected;
+    }
+
     public List<BlueprintPropEntry> ExportProps()
     {
         PruneDeadProps();
