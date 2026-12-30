@@ -1296,5 +1296,88 @@ public static class VoxelEngineTests
             Assert.Equal(0, overloaded, $"Weapon showcase arena must have 0 overloaded macro-cells (found {overloaded})");
             return $"{layout.TotalVoxelsStamped:N0} vox (walls={layout.RangeWallVoxels:N0}, warehouse={layout.WarehouseVoxels:N0}): 0 floating, 0 overloaded";
         });
+
+        runner.Run(Suite, "Remote C4: 2x TNT strength (Concrete + Steel breach), 15-charge cap, impact/force & sympathetic detonation, lossless rewind", () =>
+        {
+            // 1. Exact 2.0x TNT (Dynamite) strength invariants + C4Config defaults
+            Assert.True(MathF.Abs(DestructionSandbox.Tools.DynamiteThrowMath.StructuralDamage * 2.0f - DestructionSandbox.Tools.C4DemolitionMath.StructuralDamage) < 0.01f, "C4 StructuralDamage must be exact 2x Dynamite");
+            Assert.True(MathF.Abs(DestructionSandbox.Tools.DynamiteThrowMath.BlastImpulse * 2.0f - DestructionSandbox.Tools.C4DemolitionMath.BlastImpulse) < 0.01f, "C4 BlastImpulse must be exact 2x Dynamite");
+            Assert.True(MathF.Abs(DestructionSandbox.Tools.DynamiteThrowMath.FireSplashRadius * 2.0f - DestructionSandbox.Tools.C4DemolitionMath.FireSplashRadius) < 0.01f, "C4 FireSplashRadius must be exact 2x Dynamite");
+            var cfg = new DestructionSandbox.Data.C4Config();
+            Assert.True(MathF.Abs(DestructionSandbox.Tools.C4DemolitionMath.StructuralDamage - cfg.StructuralDamage) < 0.01f, "C4Config.StructuralDamage matches 2x TNT");
+            Assert.True(MathF.Abs(DestructionSandbox.Tools.C4DemolitionMath.BlastImpulse - cfg.BlastImpulse) < 0.01f, "C4Config.BlastImpulse matches 2x TNT");
+            Assert.True(MathF.Abs(DestructionSandbox.Tools.C4DemolitionMath.BlastRadiusMeters - cfg.BlastRadius) < 0.01f, "C4Config.BlastRadius matches 3.40m");
+
+            // 2. Hard 15-charge simultaneous placement cap
+            Assert.Equal(15, DestructionSandbox.Tools.C4DemolitionMath.MaxPlacedCharges, "Max simultaneous C4 charges must be 15");
+            for (int n = 0; n < 15; n++)
+                Assert.True(DestructionSandbox.Tools.C4DemolitionMath.CanPlaceAnotherCharge(n), $"Placement #{n + 1} must be allowed");
+            Assert.False(DestructionSandbox.Tools.C4DemolitionMath.CanPlaceAnotherCharge(15), "16th simultaneous C4 must be blocked");
+            Assert.False(DestructionSandbox.Tools.C4DemolitionMath.CanPlaceAnotherCharge(16), "Excess simultaneous C4 must be blocked");
+
+            // 3. Physical force / impact / host-shock / external impulse & sympathetic blast triggers
+            Assert.False(DestructionSandbox.Tools.C4DemolitionMath.ShouldDetonateFromImpact(5.0f, 1.0f), "Gentle nudge must NOT falsely detonate C4");
+            Assert.True(DestructionSandbox.Tools.C4DemolitionMath.ShouldDetonateFromImpact(12.0f, 4.2f), "Fast flying masonry chunk must detonate C4 on impact");
+            Assert.True(DestructionSandbox.Tools.C4DemolitionMath.ShouldDetonateFromImpact(1500.0f, 1.5f), "Heavy Metal Anvil crush must detonate C4");
+            Assert.True(DestructionSandbox.Tools.C4DemolitionMath.ShouldDetonateFromImpact(0f, 0f, hostDeltaSpeedMps: 5.5f), "Attached body slam jolt must detonate C4");
+            Assert.True(DestructionSandbox.Tools.C4DemolitionMath.ShouldDetonateFromForceEvent(Vector3.Zero, 2.85f, 195f, new Vector3(1.1f, 0f, 0f)), "God Hand shockwave punch must detonate C4");
+            Assert.False(DestructionSandbox.Tools.C4DemolitionMath.ShouldDetonateFromForceEvent(Vector3.Zero, 2.85f, 195f, new Vector3(4.5f, 0f, 0f)), "Far non-overlapping force must not detonate C4");
+
+            Assert.False(DestructionSandbox.Tools.C4DemolitionMath.TryComputeSympatheticBlastDelay(Vector3.Zero, 3.4f, Vector3.Zero, out _), "Self-origin blast must not double-trigger");
+            Assert.True(DestructionSandbox.Tools.C4DemolitionMath.TryComputeSympatheticBlastDelay(Vector3.Zero, 3.4f, new Vector3(2.5f, 0f, 0f), out float chainDelay), "Nearby blast must trigger sympathetic C4 chain");
+            Assert.InRange(chainDelay, 0.05f, 0.14f, $"Sympathetic chain delay must be crisp [0.05..0.14]s (got {chainDelay:F3}s)");
+            Assert.False(DestructionSandbox.Tools.C4DemolitionMath.TryComputeSympatheticBlastDelay(Vector3.Zero, 3.4f, new Vector3(6.5f, 0f, 0f), out _), "Blast beyond 1.35x reach must not chain-trigger");
+
+            // 4. Head-to-head voxel demolition on identical Reinforced Concrete + Structural Steel wall: C4 vs. Dynamite
+            var worldDyn = new VoxelWorldCore();
+            var worldC4 = new VoxelWorldCore();
+            WeaponShowcaseLayout layoutDyn = WeaponShowcaseArenaBuilder.StampWeaponShowcaseArena(worldDyn);
+            WeaponShowcaseLayout layoutC4 = WeaponShowcaseArenaBuilder.StampWeaponShowcaseArena(worldC4);
+            int initSolid = worldC4.SolidVoxelCount;
+
+            // Concrete + Rebar wall center
+            Vector3 concreteHit = layoutC4.DynamiteConcreteCenter + new Vector3(0f, 1.35f, 0.45f);
+            float dynP = Math.Clamp(DestructionSandbox.Tools.DynamiteThrowMath.StructuralDamage * 1.45f, 80f, 1200f); // 507.5 kPa
+            float c4P = Math.Clamp(DestructionSandbox.Tools.C4DemolitionMath.StructuralDamage * 1.45f, 80f, 1200f);    // 1015.0 kPa
+            Assert.True(MathF.Abs(dynP * 2.0f - c4P) < 0.1f, "Effective C4 peak blast pressure must be exact 2.0x Dynamite");
+
+            var dynClusters = new List<DetachedVoxelCluster>();
+            int dynConcreteBroken = VoxelDestructionSolver.ApplyBlast(
+                worldDyn, concreteHit, DestructionSandbox.Tools.DynamiteThrowMath.BlastRadiusMeters, dynP, 10.2f, simTime: 1.0f, dynClusters);
+
+            var c4Clusters = new List<DetachedVoxelCluster>();
+            int c4ConcreteBroken = VoxelDestructionSolver.ApplyBlast(
+                worldC4, concreteHit, DestructionSandbox.Tools.C4DemolitionMath.BlastRadiusMeters, c4P, 16.4f, simTime: 1.0f, c4Clusters);
+
+            Assert.Greater(c4ConcreteBroken, dynConcreteBroken * 2,
+                $"C4 must demolish >2x more Reinforced Concrete than Dynamite (C4={c4ConcreteBroken} vs Dyn={dynConcreteBroken})");
+
+            // Structural Steel wall test: Dynamite (507.5 kPa < 680 kPa steel) breaks 0; C4 (1015 kPa > 680 kPa) breaches steel!
+            Vector3 steelHit = layoutC4.BarrelSteelCenter + new Vector3(0f, 1.35f, 0.35f);
+            var dynSteelClusters = new List<DetachedVoxelCluster>();
+            VoxelDestructionSolver.ApplyBlast(
+                worldDyn, steelHit, DestructionSandbox.Tools.DynamiteThrowMath.BlastRadiusMeters, dynP, 10.2f, simTime: 1.5f, dynSteelClusters);
+            int dynSteelOnly = 0;
+            foreach (var cl in dynSteelClusters)
+                foreach (var (_, cell) in cl.Voxels)
+                    if (cell.Material == VoxelMaterial.StructuralSteel) dynSteelOnly++;
+
+            var c4SteelClusters = new List<DetachedVoxelCluster>();
+            VoxelDestructionSolver.ApplyBlast(
+                worldC4, steelHit, DestructionSandbox.Tools.C4DemolitionMath.BlastRadiusMeters, c4P, 16.4f, simTime: 1.5f, c4SteelClusters);
+            int c4SteelOnly = 0;
+            foreach (var cl in c4SteelClusters)
+                foreach (var (_, cell) in cl.Voxels)
+                    if (cell.Material == VoxelMaterial.StructuralSteel) c4SteelOnly++;
+
+            Assert.Equal(0, dynSteelOnly, $"Dynamite must not breach Structural Steel (got {dynSteelOnly})");
+            Assert.Greater(c4SteelOnly, 20, $"2x-TNT C4 must breach Structural Steel at point-blank (got {c4SteelOnly} steel vox)");
+
+            // 5. Lossless Time Rewind restores 100% of C4-demolished voxels
+            worldC4.CommitAtTime(0.25f);
+            Assert.Equal(initSolid, worldC4.SolidVoxelCount, "Rewind must restore 100% of C4-demolished voxels");
+
+            return $"2x TNT (P={c4P:F0} vs {dynP:F0}kPa), Concrete={c4ConcreteBroken} vs {dynConcreteBroken} vox, Steel={c4SteelOnly} vs {dynSteelOnly} vox, cap=15, force+chain+rewind verified";
+        });
     }
 }

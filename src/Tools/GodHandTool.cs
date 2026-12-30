@@ -224,6 +224,8 @@ public partial class GodHandTool : Node3D, IDemolitionTool
             affected = services.Structural.ApplyDamageToDebrisAt(hitPos, 2.6f, 140f, 65f, allowInstantPulverize: false);
         }
 
+        ToolController.Instance?.C4?.ApplyExternalForce(hitPos, 2.85f, 195f);
+
         PropPhysicsUtil.SpawnBlastFlashVfx(this, hitPos, 2.55f, CyanCol);
         services.Camera?.AddTrauma(Math.Clamp(0.18f + affected * 0.002f, 0.18f, 0.34f));
         services.Audio?.PlayImpact(

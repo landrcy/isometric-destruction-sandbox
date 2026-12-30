@@ -100,6 +100,12 @@ public interface IVoxelSandboxEngine : IStructuralEngine
         int maxRimClusters = 7,
         int randomSeed = 0);
 
+    /// <summary>Returns true if the static voxel at worldPos is currently solid (used by attached C4 charges).</summary>
+    bool IsStaticVoxelSolidAt(Vector3 worldPos);
+
+    /// <summary>Finds the closest active dynamic VoxelIslandBody within maxDistanceMeters of worldPos, if any.</summary>
+    RigidBody3D? FindNearestDynamicIsland(Vector3 worldPos, float maxDistanceMeters = 0.85f);
+
     int TotalSolidVoxels { get; }
     int ActiveVoxelIslandCount { get; }
     int WholeBricksPoppedCount { get; }

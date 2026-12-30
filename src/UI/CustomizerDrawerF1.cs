@@ -520,8 +520,9 @@ public partial class CustomizerDrawerF1 : CanvasLayer
         page.AddChild(cannonCard);
 
         // Remote C4
-        var c4Card = UiThemeFactory.CreateSectionCard(out var c4Body, "Remote C4 Charges");
-        AddToolSlider(c4Body, "Blast Radius", 1.5, 18.0, 0.2, t => t.C4.BlastRadius, (t, v) => t.C4.BlastRadius = (float)v, "0.0", " m");
+        var c4Card = UiThemeFactory.CreateSectionCard(out var c4Body, "Remote C4 Charges (2x TNT)");
+        AddToolSlider(c4Body, "Blast Radius", 1.5, 12.0, 0.2, t => t.C4.BlastRadius, (t, v) => t.C4.BlastRadius = (float)v, "0.0", " m");
+        AddToolSlider(c4Body, "Structural Damage", 100, 1500, 25, t => t.C4.StructuralDamage, (t, v) => t.C4.StructuralDamage = (float)v, "0");
         AddToolSlider(c4Body, "Blast Impulse", 100, 1500, 20, t => t.C4.BlastImpulse, (t, v) => t.C4.BlastImpulse = (float)v, "0");
         AddToolSlider(c4Body, "Sequential Delay", 0.0, 1.0, 0.02, t => t.C4.SequentialDelaySec, (t, v) => t.C4.SequentialDelaySec = (float)v, "0.00", " s");
         _c4SequentialToggle = new CheckButton

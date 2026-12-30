@@ -191,12 +191,12 @@ public sealed class CannonConfig
 
 public sealed class C4Config
 {
-    public float BlastRadius { get; set; } = 6.2f;
-    public float BlastImpulse { get; set; } = 520f;
-    public float StructuralDamage { get; set; } = 360f;
-    public float FireSplashRadius { get; set; } = 2.8f;
-    public float SequentialDelaySec { get; set; } = 0.16f;
-    public bool SequentialDetonation { get; set; } = true;
+    public float BlastRadius { get; set; } = 3.40f;
+    public float BlastImpulse { get; set; } = 620f;
+    public float StructuralDamage { get; set; } = 700f;
+    public float FireSplashRadius { get; set; } = 1.30f;
+    public float SequentialDelaySec { get; set; } = 0.08f;
+    public bool SequentialDetonation { get; set; } = false;
 }
 
 public sealed class WreckingBallConfig

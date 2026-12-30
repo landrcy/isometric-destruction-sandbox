@@ -358,10 +358,9 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
 
         NumVec3 origin = blast.WorldOrigin;
         float radius = MathF.Max(0.40f, blast.Radius);
-        float peakPressureKpa = Mathf.Clamp(blast.StructuralDamage * 1.45f, 80.0f, 560.0f);
-        // Map BlastEvent.Impulse (force-impulse units 150..450) into realistic weighty chunk velocity (5..12.5 m/s)
-        // so cohesive wall slabs & masonry chunks heave outward and settle around the breach instead of flying 25m!
-        float impulseStrength = Mathf.Clamp(4.0f + blast.Impulse * 0.020f, 5.0f, 12.5f);
+        float peakPressureKpa = Mathf.Clamp(blast.StructuralDamage * 1.45f, 80.0f, 1200.0f);
+        // Map BlastEvent.Impulse into weighty chunk velocity while letting 2x-TNT C4 (620 impulse) pack a heavier punch
+        float impulseStrength = Mathf.Clamp(4.0f + blast.Impulse * 0.020f, 5.0f, 16.5f);
 
         _clusterScratch.Clear();
         _brokenGlassScratch.Clear();
@@ -906,6 +905,40 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         }
 
         return ok;
+    }
+
+    public bool IsStaticVoxelSolidAt(Vector3 worldPos)
+    {
+        VoxelCoord c = VoxelConstants.WorldToVoxel(ToNum(worldPos));
+        return World.GetVoxel(c).IsSolid;
+    }
+
+    public RigidBody3D? FindNearestDynamicIsland(Vector3 worldPos, float maxDistanceMeters = 0.85f)
+    {
+        float bestDist = MathF.Max(0.05f, maxDistanceMeters);
+        VoxelIslandBody? best = null;
+
+        for (int i = 0; i < _islands.Count; i++)
+        {
+            VoxelIslandBody island = _islands[i];
+            if (!GodotObject.IsInstanceValid(island) || island.IsQueuedForDeletion() || !island.IsActiveInWorld)
+                continue;
+
+            // Exact point-to-OBB distance in island local space so large detached wall slabs match at their surface
+            Vector3 localP = island.GlobalTransform.AffineInverse() * worldPos;
+            Vector3 minL = -ToGd(island.LocalComOffset);
+            Vector3 maxL = minL + new Vector3(island.BoundsSize.X, island.BoundsSize.Y, island.BoundsSize.Z) * VoxelConstants.VoxelSize;
+            Vector3 clamped = localP.Clamp(minL, maxL);
+            float dist = localP.DistanceTo(clamped);
+
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                best = island;
+            }
+        }
+
+        return best;
     }
 
     public bool TrySampleStaticVoxelAt(

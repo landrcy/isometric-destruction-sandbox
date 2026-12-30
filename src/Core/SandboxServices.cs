@@ -55,6 +55,7 @@ public partial class SandboxServices : Node
     public event Action<bool>? HudVisibilityChanged;
     public event Action<bool>? CustomizerVisibilityChanged;
     public event Action<string>? StatusToastRequested;
+    public void NotifyStatusToast(string message) => StatusToastRequested?.Invoke(message);
 
     public string ProjectDataDir => ProjectSettings.GlobalizePath("res://data");
     public string UserCustomDir => ProjectSettings.GlobalizePath("user://custom");

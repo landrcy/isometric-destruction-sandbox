@@ -174,6 +174,9 @@ public partial class SandboxBootstrapper : Node3D
     private string? _antimatterVerifyDir;
     private int _antimatterVerifyFrame;
     private int _antimatterInitialVoxels;
+    private string? _c4VerifyDir;
+    private int _c4VerifyFrame;
+    private int _c4InitialVoxels;
 
     public override void _Ready()
     {
@@ -245,6 +248,24 @@ public partial class SandboxBootstrapper : Node3D
             if (!services.HudVisible)
                 services.ToggleHudVisible();
             GD.Print($"[SandboxBootstrapper] Antimatter verify armed (initial_voxels={_antimatterInitialVoxels}) -> {_antimatterVerifyDir}");
+            return;
+        }
+
+        // 5a-2. Check for fast 4-shot Remote C4 visual QA (--verify-c4=<dir>)
+        _c4VerifyDir = ParseCliDirArg("--verify-c4");
+        if (!string.IsNullOrWhiteSpace(_c4VerifyDir))
+        {
+            Directory.CreateDirectory(_c4VerifyDir);
+            _c4VerifyFrame = 0;
+            _c4InitialVoxels = (services.Structural as IVoxelSandboxEngine)?.TotalSolidVoxels ?? 0;
+            services.SuppressToolHoverPreviews = true;
+            services.Governor.AutoGovernorEnabled = false;
+            services.ApplyQualityTier(QualityTier.High);
+            ApplySoftwareCaptureRenderBoost();
+            services.SetTool(ToolKind.RemoteC4);
+            if (!services.HudVisible)
+                services.ToggleHudVisible();
+            GD.Print($"[SandboxBootstrapper] C4 verify armed (initial_voxels={_c4InitialVoxels}) -> {_c4VerifyDir}");
             return;
         }
 
@@ -359,6 +380,12 @@ public partial class SandboxBootstrapper : Node3D
         if (!string.IsNullOrWhiteSpace(_antimatterVerifyDir))
         {
             StepAntimatterVerify();
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_c4VerifyDir))
+        {
+            StepC4Verify();
             return;
         }
 
@@ -986,6 +1013,99 @@ public partial class SandboxBootstrapper : Node3D
         }
 
         _antimatterVerifyFrame++;
+    }
+
+    private void StepC4Verify()
+    {
+        var services = SandboxServices.Instance;
+        if (services == null || string.IsNullOrWhiteSpace(_c4VerifyDir))
+        {
+            _c4VerifyDir = null;
+            return;
+        }
+
+        IVoxelSandboxEngine? voxel = services.Structural as IVoxelSandboxEngine;
+        DestructionSandbox.Tools.C4Tool? c4 = DestructionSandbox.Tools.ToolController.Instance?.C4;
+        DestructionSandbox.Tools.AnvilTool? anvil = DestructionSandbox.Tools.ToolController.Instance?.Anvil;
+        int f = _c4VerifyFrame;
+
+        if (f == 0)
+        {
+            SetCinemaCamera(services, new Vector3(11.8f, 2.3f, 5.4f), 14.5f, 44.0f, -26.0f);
+            services.ApplyLightingPreset(LightingPresetKind.DaylightPhotoStudio);
+            services.SetTool(ToolKind.RemoteC4);
+            if (!services.HudVisible)
+                services.ToggleHudVisible();
+
+            if (c4 != null)
+            {
+                // Verify hard 15-charge simultaneous placement cap in live C4Tool
+                int placed = 0;
+                for (int i = 0; i < 15; i++)
+                {
+                    if (c4.TryPlaceC4AtWorld(new Vector3(-16f + i * 0.6f, 0.02f, 16f), Vector3.Up) != null)
+                        placed++;
+                }
+                bool blocked16th = c4.TryPlaceC4AtWorld(new Vector3(-6f, 0.02f, 16f), Vector3.Up) == null;
+                int capArmed = c4.ArmedCount;
+                GD.Print($"[C4_VERIFY] cap_check placed={placed}, armed={capArmed}, blocked_16th={blocked16th}");
+
+                c4.ClearAllCharges();
+
+                // Plant 3 clean demo charges: East brick wall, South brick wall, and Warehouse roof (for Anvil force hit!)
+                c4.TryPlaceC4AtWorld(new Vector3(14.62f, 1.85f, 5.55f), Vector3.Right);
+                c4.TryPlaceC4AtWorld(new Vector3(11.80f, 1.85f, 8.62f), Vector3.Back);
+                c4.TryPlaceC4AtWorld(new Vector3(10.80f, 4.88f, 5.20f), Vector3.Up);
+            }
+        }
+        else if (f == 8)
+        {
+            // Shot 1: [8] C4 active in HUD with live 3/15 · RMB badge & 3 blinking C4 charges stuck to Warehouse
+            SaveVerifyShot(_c4VerifyDir, "01_hud_c4_placed_3of15.jpg");
+            GD.Print($"[C4_VERIFY] placed_shot armed={c4?.ArmedCount ?? 0}, voxels={voxel?.TotalSolidVoxels ?? 0}");
+
+            // Drop a 3.5t Metal Anvil directly onto the rooftop C4 to verify physical force detonation!
+            anvil?.DropAnvilAt(new Vector3(10.80f, 4.88f, 5.20f), 3500f);
+        }
+        else if (f == 64)
+        {
+            // Shot 2: After 3.5t Anvil falls 17m and physically slams rooftop C4 -> force-detonates automatically!
+            SaveVerifyShot(_c4VerifyDir, "02_c4_anvil_force_detonation.jpg");
+            GD.Print($"[C4_VERIFY] after_anvil_force armed_remaining={c4?.ArmedCount ?? 0}, voxels={voxel?.TotalSolidVoxels ?? 0}, delta={_c4InitialVoxels - (voxel?.TotalSolidVoxels ?? 0)}");
+
+            // Now detonate all remaining planted wall C4 charges (equivalent to Right-Click)!
+            int rmbDet = c4?.DetonateAll() ?? 0;
+            GD.Print($"[C4_VERIFY] rmb_detonate triggered={rmbDet}");
+        }
+        else if (f == 96)
+        {
+            // Shot 3: Crisp aftermath of massive 2x-TNT C4 breach tearing open the Brick Warehouse walls!
+            SaveVerifyShot(_c4VerifyDir, "03_c4_rmb_2x_tnt_breach.jpg");
+            GD.Print($"[C4_VERIFY] post_rmb_boom armed={c4?.ArmedCount ?? 0}, voxels={voxel?.TotalSolidVoxels ?? 0}, delta={_c4InitialVoxels - (voxel?.TotalSolidVoxels ?? 0)}, islands={voxel?.ActiveVoxelIslandCount ?? 0}");
+
+            // Engage continuous Time Rewind back to t=0
+            if (services.TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw)
+                rw.RewindSpeedMultiplier = 4.6f;
+            services.TimeRewind?.SetRewindHeld(true);
+        }
+        else if (f == 128)
+        {
+            services.TimeRewind?.SetRewindHeld(false);
+            if (services.TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw)
+                rw.RewindSpeedMultiplier = 1.8f;
+        }
+        else if (f == 131)
+        {
+            // Shot 4: Lossless 15s Time Rewind restored 100% of voxels
+            SaveVerifyShot(_c4VerifyDir, "04_c4_rewind_restored.jpg");
+            int finalVoxels = voxel?.TotalSolidVoxels ?? 0;
+            GD.Print($"[C4_VERIFY_DONE] initial_voxels={_c4InitialVoxels}, final_voxels={finalVoxels}, delta={finalVoxels - _c4InitialVoxels}, armed={c4?.ArmedCount ?? 0}, islands={voxel?.ActiveVoxelIslandCount ?? 0}");
+            _c4VerifyDir = null;
+            GetTree().Quit(0);
+            return;
+        }
+
+        _c4VerifyFrame++;
     }
 
     private void StepDynamiteVerify()

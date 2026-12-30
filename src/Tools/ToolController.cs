@@ -177,6 +177,7 @@ public partial class ToolController : Node3D
     {
         foreach (var tool in _tools.Values)
             tool.ClearActiveState();
+        _c4Tool?.ClearAllCharges();
         _dynamiteTool?.ClearAllSticks();
         _antimatterTool?.ClearAllActive();
     }
@@ -285,7 +286,7 @@ public partial class ToolController : Node3D
         if (services.ActiveMode != SandboxMode.Tool)
             return;
 
-        // Quick-select focused voxel tools 1..7 (Barrel, Fire, Metal Anvil, Water, God Hand, Dynamite, Antimatter)
+        // Quick-select focused voxel tools 1..8 (Barrel, Fire, Metal Anvil, Water, God Hand, Dynamite, Antimatter, C4)
         if (@event is InputEventKey key && key.Pressed && !key.Echo && !key.CtrlPressed && !key.AltPressed && !key.MetaPressed)
         {
             ToolKind? hotkeyTool = key.Keycode switch
@@ -297,6 +298,7 @@ public partial class ToolController : Node3D
                 Key.Key5 => ToolKind.GodHand,
                 Key.Key6 => ToolKind.Dynamite,
                 Key.Key7 => ToolKind.AntimatterBomb,
+                Key.Key8 => ToolKind.RemoteC4,
                 _ => null
             };
             if (hotkeyTool.HasValue)

@@ -79,6 +79,8 @@ public partial class MinimalSandboxHud : CanvasLayer
     private Button[] _anvilTierButtons = Array.Empty<Button>();
     private HBoxContainer _waterModeGroup = null!;
     private Button[] _waterModeButtons = Array.Empty<Button>();
+    private HBoxContainer _c4CountGroup = null!;
+    private Button _c4CountBadge = null!;
 
     // 2. Top-Right Wind Dial
     private PanelContainer _windCard = null!;
@@ -126,6 +128,7 @@ public partial class MinimalSandboxHud : CanvasLayer
     private string _lastPieceId = "";
     private int _lastAnvilTierIndex = -1;
     private int _lastArmedC4Count = -1;
+    private int _lastC4OnlyCount = -1;
     private float _c4PollAccum;
 
     private Node? _toolControllerNode;
@@ -285,15 +288,17 @@ public partial class MinimalSandboxHud : CanvasLayer
             UpdateAnvilTierVisuals();
         }
 
-        // Poll placed explosive barrel / armed charge count at 10Hz via ToolController
+        // Poll placed explosive barrel / armed C4 charge counts at 10Hz via ToolController
         _c4PollAccum += unscaledDt;
         if (_c4PollAccum >= 0.10f)
         {
             _c4PollAccum = 0f;
             int armed = QueryArmedC4Count();
-            if (armed != _lastArmedC4Count)
+            int c4Only = ToolController.Instance?.C4?.ArmedCount ?? 0;
+            if (armed != _lastArmedC4Count || c4Only != _lastC4OnlyCount)
             {
                 _lastArmedC4Count = armed;
+                _lastC4OnlyCount = c4Only;
                 UpdateArmedC4Badges(armed);
             }
         }
@@ -957,6 +962,12 @@ public partial class MinimalSandboxHud : CanvasLayer
                 "[7] Antimatter",
                 "Left-click to drop a WorldBox-style Antimatter Bomb (deletes everything in a black-violet vortex) · Right-click for instant singularity · R cycles radius",
                 new Color(0.58f, 0.14f, 0.98f, 1.0f)
+            ),
+            (
+                ToolKind.RemoteC4,
+                "[8] C4",
+                "Left-click to attach C4 to any wall, floor, or object (2x stronger than TNT, up to 15 active) · Right-click or G to detonate · Also explodes on force or nearby blasts",
+                new Color(0.62f, 0.72f, 0.30f, 1.0f)
             )
         ];
 
@@ -971,7 +982,7 @@ public partial class MinimalSandboxHud : CanvasLayer
 
             if (t == ToolKind.ExplosiveBarrel)
             {
-                _detonateInlineBtn = UiThemeFactory.CreatePillButton("Detonate (G)", false, "Detonate placed explosive barrels (G)", 11, 9, 5);
+                _detonateInlineBtn = UiThemeFactory.CreatePillButton("Detonate (G)", false, "Detonate placed explosives (G)", 11, 9, 5);
                 UiThemeFactory.ApplyAccentButtonStyle(
                     _detonateInlineBtn,
                     UiThemeFactory.AccentVermilion,
@@ -1032,6 +1043,23 @@ public partial class MinimalSandboxHud : CanvasLayer
                 }
 
                 row.AddChild(_waterModeGroup);
+            }
+
+            if (t == ToolKind.RemoteC4)
+            {
+                _c4CountGroup = new HBoxContainer { Visible = false };
+                _c4CountGroup.AddThemeConstantOverride("separation", 3);
+                _c4CountGroup.AddChild(UiThemeFactory.CreateHairlineVDivider(18f));
+
+                _c4CountBadge = UiThemeFactory.CreatePillButton(
+                    $"0/{C4DemolitionMath.MaxPlacedCharges}",
+                    false,
+                    "Active C4 charges (max 15) · Click or Right-click to detonate all",
+                    10, 8, 4);
+                _c4CountBadge.Pressed += () => ToolController.Instance?.C4?.DetonateAll();
+                _c4CountGroup.AddChild(_c4CountBadge);
+
+                row.AddChild(_c4CountGroup);
             }
         }
 
@@ -1205,16 +1233,17 @@ public partial class MinimalSandboxHud : CanvasLayer
         [
             ("[1] Barrel", "Place Explosive Barrel (LMB)"),
             ("[2] Fire", "Spawn Voxel Fire (Click / Drag)"),
-            ("[3] Anvil", "Drop Metal Anvil (LMB)"),
-            ("R / RMB", "Cycle Anvil Weight (1.5t / 3.5t / 8.0t)"),
-            ("G / RMB", "Detonate Barrels"),
+            ("[3] Anvil", "Drop Metal Anvil (R/RMB cycles weight)"),
+            ("[4] Water", "Fire Hose / Flood (RMB toggles mode)"),
+            ("[5] God Hand", "Grab / Rip / Throw · RMB Shockwave"),
+            ("[6] Dynamite", "Throw Dynamite (2s fuse) · RMB Lob"),
+            ("[7] Antimatter", "Drop Antimatter Bomb · R Radius"),
+            ("[8] C4", "LMB Attach (max 15) · RMB / G Detonate"),
+            ("G", "Detonate All C4 & Barrels"),
             ("Hold Ctrl+Z", "Time Rewind (15s)"),
             ("Space", "Slow-Mo (0.25x / 1.0x)"),
-            ("V", "Pressure / Stress View"),
-            ("F9", "Reset City"),
-            ("WASD / MMB", "Pan Camera"),
-            ("Q / E / Scroll", "Rotate Camera 90° / Zoom"),
-            ("PgUp / PgDn", "Y-Layer Cutaway"),
+            ("V / F9", "Stress View / Reset Arena"),
+            ("WASD / Q / E", "Pan / Rotate 90° · Scroll Zoom"),
             ("H / F1", "Hide HUD / Engine Customizer")
         ];
 
@@ -1853,8 +1882,10 @@ public partial class MinimalSandboxHud : CanvasLayer
 
         _anvilTierGroup.Visible = tool == ToolKind.MetalAnvil;
         _waterModeGroup.Visible = tool == ToolKind.WaterTool;
+        _c4CountGroup.Visible = tool == ToolKind.RemoteC4;
         UpdateAnvilTierVisuals();
         UpdateWaterModeVisuals();
+        UpdateArmedC4Badges(Math.Max(0, _lastArmedC4Count));
         QueueResponsiveLayout();
     }
 
@@ -1992,14 +2023,49 @@ public partial class MinimalSandboxHud : CanvasLayer
 
     private void UpdateArmedC4Badges(int armedCount)
     {
+        int c4Count = ToolController.Instance?.C4?.ArmedCount ?? Math.Max(0, _lastC4OnlyCount);
         bool hasArmed = armedCount > 0;
         string text = armedCount > 1 ? $"Detonate ×{armedCount} (G)" : "Detonate (G)";
         _detonateInlineBtn.Text = text;
         _detonateHeaderBtn.Text = text;
 
         bool inToolMode = Services?.ActiveMode == SandboxMode.Tool;
-        _detonateInlineBtn.Visible = hasArmed;
+        bool c4Selected = inToolMode && Services?.ActiveTool == ToolKind.RemoteC4;
+        _detonateInlineBtn.Visible = hasArmed && !c4Selected;
         _detonateHeaderBtn.Visible = hasArmed && !inToolMode;
+
+        if (_c4CountBadge != null)
+        {
+            if (c4Count >= C4DemolitionMath.MaxPlacedCharges)
+            {
+                _c4CountBadge.Text = $"{c4Count}/{C4DemolitionMath.MaxPlacedCharges} MAX · RMB";
+                UiThemeFactory.ApplyAccentButtonStyle(
+                    _c4CountBadge,
+                    UiThemeFactory.AccentVermilion,
+                    UiThemeFactory.AccentVermilionHover,
+                    Colors.White,
+                    6, 8, 4);
+            }
+            else if (c4Count > 0)
+            {
+                _c4CountBadge.Text = $"{c4Count}/{C4DemolitionMath.MaxPlacedCharges} · RMB";
+                UiThemeFactory.ApplyAccentButtonStyle(
+                    _c4CountBadge,
+                    UiThemeFactory.AccentVermilion,
+                    UiThemeFactory.AccentVermilionHover,
+                    Colors.White,
+                    6, 8, 4);
+            }
+            else
+            {
+                _c4CountBadge.Text = $"0/{C4DemolitionMath.MaxPlacedCharges}";
+                _c4CountBadge.AddThemeStyleboxOverride("normal", UiThemeFactory.CreateButtonStyle(UiThemeFactory.SurfaceButton, UiThemeFactory.BorderHairline, 6, 8, 4));
+                _c4CountBadge.AddThemeStyleboxOverride("hover", UiThemeFactory.CreateButtonStyle(UiThemeFactory.SurfaceButtonHover, UiThemeFactory.BorderHairlineStrong, 6, 8, 4));
+                _c4CountBadge.AddThemeColorOverride("font_color", UiThemeFactory.InkMuted);
+                _c4CountBadge.AddThemeColorOverride("font_hover_color", Colors.White);
+            }
+        }
+
         QueueResponsiveLayout();
     }
 

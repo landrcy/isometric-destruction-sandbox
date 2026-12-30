@@ -30,5 +30,6 @@
     <Compile Include="../src/Voxel/WeaponShowcaseArenaBuilder.cs" LinkBase="Engine/Voxel" />
     <Compile Include="../src/Tools/DynamiteThrowMath.cs" LinkBase="Engine/Tools" />
     <Compile Include="../src/Tools/AntimatterMath.cs" LinkBase="Engine/Tools" />
+    <Compile Include="../src/Tools/C4DemolitionMath.cs" LinkBase="Engine/Tools" />
   </ItemGroup>
 </Project>
