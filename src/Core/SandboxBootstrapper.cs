@@ -182,6 +182,7 @@ public partial class SandboxBootstrapper : Node3D
 
     public override void _Ready()
     {
+        ProcessMode = ProcessModeEnum.Always;
         var services = SandboxServices.Instance;
         if (services == null)
         {
@@ -201,14 +202,16 @@ public partial class SandboxBootstrapper : Node3D
         services.NotifyCatalogEdited();
         services.BroadcastQualityBudget();
 
-        // 4. Stamp the All-Weapons Range, Standardized Single-Weapon Arena (--record-video-molotov / --record-video-godhand-arena), OR default 4-building Showcase
+        // 4. Stamp the All-Weapons Range, Standardized Single-Weapon Arena, Maps/Features Showcase, OR default Showcase
         string? weaponsVideoDir = ParseCliDirArg("--record-video-weapons");
         string? weaponsVerifyDir = ParseCliDirArg("--verify-weapons-shots");
         string? molotovVideoDir = ParseCliDirArg("--record-video-molotov");
         string? godHandArenaVideoDir = ParseCliDirArg("--record-video-godhand-arena");
+        string? mapsFeaturesVideoDir = ParseCliDirArg("--record-video-maps-features");
         bool isWeaponsShowcaseLaunch = !string.IsNullOrWhiteSpace(weaponsVideoDir) || !string.IsNullOrWhiteSpace(weaponsVerifyDir);
         bool isMolotovShowcaseLaunch = !isWeaponsShowcaseLaunch && !string.IsNullOrWhiteSpace(molotovVideoDir);
         bool isGodHandArenaLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !string.IsNullOrWhiteSpace(godHandArenaVideoDir);
+        bool isMapsFeaturesLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !string.IsNullOrWhiteSpace(mapsFeaturesVideoDir);
         if (isWeaponsShowcaseLaunch)
         {
             _videoWeaponsChapter = ParseCliIntArg("--weapons-chapter", 0);
@@ -224,13 +227,38 @@ public partial class SandboxBootstrapper : Node3D
             _videoGodHandChapter = ParseCliIntArg("--godhand-chapter", 0);
             InitializeSingleWeaponShowcaseArena(services, ToolKind.GodHand);
         }
+        else if (isMapsFeaturesLaunch)
+        {
+            _videoMapsChapter = ParseCliIntArg("--maps-chapter", 0);
+            InitializeMapsFeaturesShowcase(services);
+        }
         else
-            StampArchitecturalShowcase(services);
+        {
+            string? cliMap = ParseCliDirArg("--map");
+            if (!string.IsNullOrWhiteSpace(cliMap) && services.Structural is IVoxelSandboxEngine)
+            {
+                var targetMap = cliMap.Trim().ToLowerInvariant() switch
+                {
+                    "forest" or "forestvalley" or "valley" => DestructionSandbox.Voxel.SandboxMapKind.ForestValley,
+                    "tower" or "skyscraper" or "glass" => DestructionSandbox.Voxel.SandboxMapKind.GlassSkyscraper,
+                    "castle" or "fortress" or "stone" => DestructionSandbox.Voxel.SandboxMapKind.StoneCastle,
+                    _ => DestructionSandbox.Voxel.SandboxMapKind.StudioCity
+                };
+                services.LoadPresetMap(targetMap, showToast: false);
+            }
+            else
+            {
+                StampArchitecturalShowcase(services);
+            }
+        }
 
         // 5. Frame the 16° telephoto isometric overview cleanly & save the F9 quick-restore snapshot
-        services.Camera?.ResetView();
-        services.Camera?.SetLensMode(CameraLensMode.TelephotoIsometric);
-        services.Camera?.FocusOn(new Vector3(0f, 2.0f, 0f), 46.0f);
+        if (string.IsNullOrWhiteSpace(ParseCliDirArg("--map")) && !isMapsFeaturesLaunch)
+        {
+            services.Camera?.ResetView();
+            services.Camera?.SetLensMode(CameraLensMode.TelephotoIsometric);
+            services.Camera?.FocusOn(new Vector3(0f, 2.0f, 0f), 46.0f);
+        }
         services.QuickSaveSnapshot();
 
         if (isWeaponsShowcaseLaunch)
@@ -282,6 +310,23 @@ public partial class SandboxBootstrapper : Node3D
             services.ApplyQualityTier(QualityTier.High);
             ApplySoftwareCaptureRenderBoost();
             GD.Print($"[SandboxBootstrapper] God Hand Standardized Arena Showcase capture armed (chapter={_videoGodHandChapter}, {_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
+            return;
+        }
+
+        if (isMapsFeaturesLaunch)
+        {
+            _recordVideoDir = mapsFeaturesVideoDir;
+            Directory.CreateDirectory(_recordVideoDir!);
+            _recordingVideo = true;
+            _videoMapsFeaturesMode = true;
+            _videoTargetFrames = GetMapsFeaturesChapterFrameCount(_videoMapsChapter);
+            _videoFrame = 0;
+            _videoSavedFrames = 0;
+            services.SuppressToolHoverPreviews = true;
+            services.Governor.AutoGovernorEnabled = false;
+            services.ApplyQualityTier(QualityTier.High);
+            ApplySoftwareCaptureRenderBoost();
+            GD.Print($"[SandboxBootstrapper] Maps/Slow-Mo/Stress Showcase capture armed (chapter={_videoMapsChapter}, {_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
             return;
         }
 
@@ -776,6 +821,10 @@ public partial class SandboxBootstrapper : Node3D
         else if (_videoGodHandArenaMode)
         {
             StepGodHandArenaVideoTimeline(services, f);
+        }
+        else if (_videoMapsFeaturesMode)
+        {
+            StepMapsFeaturesVideoTimeline(services, f);
         }
         else if (_videoC4Mode)
         {

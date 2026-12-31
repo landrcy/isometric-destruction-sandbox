@@ -273,9 +273,11 @@ public static class VoxelStructuralSolver
         IReadOnlyList<ExternalWeightLoad> externalLoads,
         float simTime,
         List<DetachedVoxelCluster> outDetached,
-        out int overloadedMacroCells)
+        out int overloadedMacroCells,
+        Dictionary<VoxelCoord, float>? outMacroStressMap = null)
     {
         overloadedMacroCells = 0;
+        outMacroStressMap?.Clear();
         if (world.SolidVoxelCount <= 0 || world.Chunks.Count == 0)
         {
             return 0;
@@ -713,6 +715,15 @@ public static class VoxelStructuralSolver
             }
 
             m.LoadRatio = loadRatio;
+            if (outMacroStressMap != null)
+            {
+                // Highlight real load paths cleanly: ground/unloaded stays cool blue, load-bearing columns
+                // carrying upper floors glow emerald-to-gold, cantilevers glow gold-amber, and near-yield zones pulse crimson.
+                float compVisual = compRatio > 0.004f ? MathF.Min(0.84f, MathF.Pow(compRatio * 3.8f, 0.62f) * 0.68f) : 0f;
+                float spanVisual = spanRatio > 0.05f ? MathF.Min(0.92f, MathF.Pow(spanRatio, 0.72f) * 0.92f) : spanRatio;
+                float visualStress = Math.Clamp(MathF.Max(loadRatio, MathF.Max(compVisual, spanVisual)), 0f, 1.0f);
+                outMacroStressMap[new VoxelCoord(m.Coord.X, m.Coord.Y, m.Coord.Z)] = visualStress;
+            }
             if (loadRatio >= 1.0f)
             {
                 overloadedMacroCells++;

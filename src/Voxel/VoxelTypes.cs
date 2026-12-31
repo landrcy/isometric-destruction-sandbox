@@ -88,7 +88,20 @@ public enum VoxelMaterial : byte
     Asphalt = 11,         // Bridge road deck wearing surface
     Stone = 12,           // Heavy cut stone foundations, bridge piers, cabin chimney
     SheetMetal = 13,      // HVAC housings, flashing, garage roll-up doors
-    CharredWood = 14      // Heavily charred timber mid-burn before crumbling to ash
+    CharredWood = 14,     // Heavily charred timber mid-burn before crumbling to ash
+    GrassTop = 15,        // Lush meadow grass turf top with organic grassy lip over soil (100% breakable)
+    DirtSoil = 16,        // Stratified earthen subsoil with pebbles (100% breakable craters)
+    TreeBark = 17,        // Deeply furrowed wooden tree trunks & branches (flammable, chops/topples cleanly)
+    LeafFoliage = 18,     // Lightweight dappled leafy tree canopies (flammable, organic foliage shading)
+    MossyStone = 19       // Weathered castle & rural fieldstone masonry with moss crevices
+}
+
+public enum SandboxMapKind : byte
+{
+    StudioCity = 0,
+    ForestValley = 1,
+    GlassSkyscraper = 2,
+    StoneCastle = 3
 }
 
 public readonly record struct VoxelCoord(int X, int Y, int Z)
@@ -202,6 +215,7 @@ public sealed class VoxelMeshData
     public Vector4[] OpaqueColors { get; init; } = Array.Empty<Vector4>();     // rgb = albedo, a = baked corner AO
     public Vector4[] OpaqueCustom0 { get; init; } = Array.Empty<Vector4>();    // r=roughness, g=metallic, b=char, a=ember/stress
     public Vector2[] OpaqueUvs { get; init; } = Array.Empty<Vector2>();        // local tile coords for micro-detail/mortar lines
+    public Vector2[] OpaqueUv2 { get; init; } = Array.Empty<Vector2>();        // x=materialId/31.0, y=continuous stress loadRatio [0..1]
     public int[] OpaqueIndices { get; init; } = Array.Empty<int>();
 
     public Vector3[] GlassPositions { get; init; } = Array.Empty<Vector3>();

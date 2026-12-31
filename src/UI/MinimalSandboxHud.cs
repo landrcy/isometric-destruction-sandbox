@@ -93,7 +93,9 @@ public partial class MinimalSandboxHud : CanvasLayer
     // 3. Bottom-Right Slow-Mo Pill & Popovers
     private VBoxContainer _bottomRightAnchor = null!;
     private PanelContainer _bottomRightPillPanel = null!;
-    private Button _slowMoBtn = null!;
+    private Button _pauseBtn = null!;
+    private Button _stepFrameBtn = null!;
+    private readonly List<(float Scale, Button Btn)> _speedButtons = new();
     private Button _customizerBtn = null!;
     private Button _helpBtn = null!;
     private Button _utilityBtn = null!;
@@ -111,15 +113,18 @@ public partial class MinimalSandboxHud : CanvasLayer
     private float _toastDuration;
     private bool _toastActive;
 
-    // 5. Top-Left Cinema Mood & Camera Lens Strip
+    // 5. Top-Left Cinema Mood, Lens, Stress X-Ray & 4-Map Switcher Strip
     private PanelContainer _cinemaStripCard = null!;
     private readonly Dictionary<LightingPresetKind, Button> _lightingButtons = new();
     private readonly Dictionary<CameraLensMode, Button> _lensButtons = new();
+    private Button _stressViewBtn = null!;
+    private readonly Dictionary<DestructionSandbox.Voxel.SandboxMapKind, Button> _mapButtons = new();
 
     // Runtime sync & ToolController loose binding
     private bool _rewindKeyHeld;
     private float _drawerShiftT;
     private float _startupElapsedSec;
+    private ulong _lastWallUsec;
     private Vector2 _lastViewportSize = Vector2.Zero;
     private bool _layoutDeferredQueued;
     private int _lastBuildRot = -1;
@@ -142,6 +147,7 @@ public partial class MinimalSandboxHud : CanvasLayer
     {
         Layer = 10;
         ProcessMode = ProcessModeEnum.Always;
+        _lastWallUsec = Time.GetTicksUsec();
 
         BuildHudTree();
 
@@ -150,7 +156,9 @@ public partial class MinimalSandboxHud : CanvasLayer
         {
             svc.ModeChanged += OnModeChanged;
             svc.ToolChanged += OnToolChanged;
-            svc.SlowMoChanged += OnSlowMoChanged;
+            svc.TimeScaleChanged += OnTimeScaleChanged;
+            svc.StressOverlayChanged += OnStressOverlayChanged;
+            svc.MapChanged += OnMapChanged;
             svc.HudVisibilityChanged += OnHudVisibilityChanged;
             svc.CustomizerVisibilityChanged += OnCustomizerVisibilityChanged;
             svc.CatalogChanged += OnCatalogChanged;
@@ -191,7 +199,9 @@ public partial class MinimalSandboxHud : CanvasLayer
         {
             svc.ModeChanged -= OnModeChanged;
             svc.ToolChanged -= OnToolChanged;
-            svc.SlowMoChanged -= OnSlowMoChanged;
+            svc.TimeScaleChanged -= OnTimeScaleChanged;
+            svc.StressOverlayChanged -= OnStressOverlayChanged;
+            svc.MapChanged -= OnMapChanged;
             svc.HudVisibilityChanged -= OnHudVisibilityChanged;
             svc.CustomizerVisibilityChanged -= OnCustomizerVisibilityChanged;
             svc.CatalogChanged -= OnCatalogChanged;
@@ -203,8 +213,13 @@ public partial class MinimalSandboxHud : CanvasLayer
 
     public override void _Process(double delta)
     {
+        ulong nowUsec = Time.GetTicksUsec();
+        float wallDt = _lastWallUsec > 0 ? (nowUsec - _lastWallUsec) * 1e-6f : 0f;
+        _lastWallUsec = nowUsec;
+
         float dt = (float)delta;
-        float unscaledDt = Engine.TimeScale > 0.01 ? dt / (float)Engine.TimeScale : dt;
+        float fallbackDt = Engine.TimeScale > 0.01 ? dt / (float)Engine.TimeScale : dt;
+        float unscaledDt = wallDt > 0.0001f ? wallDt : fallbackDt;
         unscaledDt = Mathf.Clamp(unscaledDt, 0.001f, 0.05f);
         _startupElapsedSec += unscaledDt;
 
@@ -403,6 +418,34 @@ public partial class MinimalSandboxHud : CanvasLayer
             return;
         }
 
+        if (keyEvt.Keycode == Key.P)
+        {
+            svc.TogglePause();
+            GetViewport()?.SetInputAsHandled();
+            return;
+        }
+
+        if (keyEvt.Keycode == Key.Period)
+        {
+            svc.StepSingleFrame();
+            GetViewport()?.SetInputAsHandled();
+            return;
+        }
+
+        if (keyEvt.Keycode == Key.Bracketleft)
+        {
+            svc.CycleSlowMoSpeed(-1);
+            GetViewport()?.SetInputAsHandled();
+            return;
+        }
+
+        if (keyEvt.Keycode == Key.Bracketright)
+        {
+            svc.CycleSlowMoSpeed(+1);
+            GetViewport()?.SetInputAsHandled();
+            return;
+        }
+
         if (keyEvt.IsActionPressed("detonate_c4") || keyEvt.Keycode == Key.G)
         {
             TriggerDetonateC4();
@@ -496,7 +539,52 @@ public partial class MinimalSandboxHud : CanvasLayer
             row.AddChild(btn);
         }
 
-        _cinemaStripCard.AddChild(row);
+        row.AddChild(UiThemeFactory.CreateHairlineVDivider(18f));
+
+        _stressViewBtn = UiThemeFactory.CreatePillButton("Stress (V)", true, "Toggle Live Structural Stress & Weak-Point X-Ray Heatmap (V)", 11, 8, 4);
+        _stressViewBtn.Pressed += () =>
+        {
+            Services?.ToggleStressOverlay();
+            Services?.Audio?.PlayUiClick(1.12f);
+        };
+        row.AddChild(_stressViewBtn);
+
+        // Compact second row directly below: 4 Breakable Preset Maps switcher
+        var mapRow = new HBoxContainer();
+        mapRow.AddThemeConstantOverride("separation", 4);
+
+        var mapLbl = new Label { Text = "MAP" };
+        mapLbl.AddThemeFontSizeOverride("font_size", 10);
+        mapLbl.AddThemeColorOverride("font_color", UiThemeFactory.InkMuted);
+        mapRow.AddChild(mapLbl);
+
+        (DestructionSandbox.Voxel.SandboxMapKind Kind, string Label, string Tip)[] maps =
+        [
+            (DestructionSandbox.Voxel.SandboxMapKind.StudioCity, "City", "Studio City — Cabin, Brick Warehouse, Steel Bridge & 4-Story Office Tower"),
+            (DestructionSandbox.Voxel.SandboxMapKind.ForestValley, "Forest", "Forest Valley — 100% Breakable Grass & Dirt Terrain, 14 Pine/Oak Trees, Barn, Cabin & Watchtower"),
+            (DestructionSandbox.Voxel.SandboxMapKind.GlassSkyscraper, "Tower", "Glass Skyscraper — 6-Story Curtain-Wall Tower with Cantilevered Sky-Balconies"),
+            (DestructionSandbox.Voxel.SandboxMapKind.StoneCastle, "Castle", "Stone Castle — Medieval Stone Fortress on Grassy Plateau with 4 Corner Towers & Keep")
+        ];
+
+        foreach (var (kind, label, tip) in maps)
+        {
+            var k = kind;
+            var btn = UiThemeFactory.CreatePillButton(label, true, tip, 11, 9, 4);
+            btn.Pressed += () =>
+            {
+                if (Services == null) return;
+                Services.LoadPresetMap(k);
+                SyncCinemaStripVisuals();
+            };
+            _mapButtons[k] = btn;
+            mapRow.AddChild(btn);
+        }
+
+        var outerCol = new VBoxContainer();
+        outerCol.AddThemeConstantOverride("separation", 5);
+        outerCol.AddChild(row);
+        outerCol.AddChild(mapRow);
+        _cinemaStripCard.AddChild(outerCol);
     }
 
     // --- 4. Top-Center Dynamic Rewind Bar & Auto-Fading Toasts ---
@@ -1248,8 +1336,9 @@ public partial class MinimalSandboxHud : CanvasLayer
             ("[9] Molotov", "Throw Molotov (Shatter + Fire) · RMB Lob"),
             ("G", "Detonate All C4 & Barrels"),
             ("Hold Ctrl+Z", "Time Rewind (15s)"),
-            ("Space", "Slow-Mo (0.25x / 1.0x)"),
-            ("V / F9", "Stress View / Reset Arena"),
+            ("Space / [ ]", "Slow-Mo Toggle / Cycle (0.1x–1.0x)"),
+            ("P / .", "Pause Simulation / Step +1 Frame"),
+            ("V / F9", "Stress X-Ray View / Reset Map"),
             ("WASD / Q / E", "Pan / Rotate 90° · Scroll Zoom"),
             ("H / F1", "Hide HUD / Engine Customizer")
         ];
@@ -1343,7 +1432,7 @@ public partial class MinimalSandboxHud : CanvasLayer
         _utilityPopover.AddChild(utilBox);
         _bottomRightAnchor.AddChild(_utilityPopover);
 
-        // Main Bottom-Right Slow-Mo Glass Pill
+        // Main Bottom-Right Multi-Speed Slow-Mo & Pause Glass Pill
         _bottomRightPillPanel = new PanelContainer
         {
             Name = "SlowMoPill",
@@ -1355,10 +1444,28 @@ public partial class MinimalSandboxHud : CanvasLayer
         _bottomRightPillPanel.AddThemeStyleboxOverride("panel", pillStyle);
 
         var pillRow = new HBoxContainer();
-        pillRow.AddThemeConstantOverride("separation", 5);
+        pillRow.AddThemeConstantOverride("separation", 4);
 
-        _slowMoBtn = UiThemeFactory.CreatePillButton("1.0x", true, "Toggle Slow-Mo 0.25x / 1.0x (Space)", 11, 10, 5);
-        _slowMoBtn.Pressed += () => Services?.ToggleSlowMo();
+        _pauseBtn = UiThemeFactory.CreatePillButton("⏸", true, "Pause / Resume Simulation (P)", 11, 8, 5);
+        _pauseBtn.Pressed += () => Services?.TogglePause();
+        pillRow.AddChild(_pauseBtn);
+
+        _stepFrameBtn = UiThemeFactory.CreatePillButton("▸|", false, "Step +1 Physics Frame (.)", 11, 7, 5);
+        _stepFrameBtn.Visible = false;
+        _stepFrameBtn.Pressed += () => Services?.StepSingleFrame();
+        pillRow.AddChild(_stepFrameBtn);
+
+        _speedButtons.Clear();
+        foreach (float preset in SandboxServices.SlowMoPresets)
+        {
+            float s = preset;
+            string lbl = s >= 0.99f ? "1x" : $"{s.ToString("0.##", CultureInfo.InvariantCulture)}x";
+            string tip = s >= 0.99f ? "Real-Time 1.0x ([ / ] to cycle)" : $"Slow-Mo {s:0.##}x ([ / ] to cycle, Space toggles)";
+            var sBtn = UiThemeFactory.CreatePillButton(lbl, true, tip, 10, 7, 5);
+            sBtn.Pressed += () => Services?.SetTimeScale(s);
+            _speedButtons.Add((s, sBtn));
+            pillRow.AddChild(sBtn);
+        }
 
         _customizerBtn = UiThemeFactory.CreatePillButton("F1", true, "Open Live Engine Customizer Drawer (F1)", 11, 9, 5);
         _customizerBtn.Pressed += () => Services?.ToggleCustomizer();
@@ -1385,7 +1492,6 @@ public partial class MinimalSandboxHud : CanvasLayer
             QueueResponsiveLayout();
         };
 
-        pillRow.AddChild(_slowMoBtn);
         pillRow.AddChild(UiThemeFactory.CreateHairlineVDivider(18f));
         pillRow.AddChild(_customizerBtn);
         pillRow.AddChild(_helpBtn);
@@ -1855,7 +1961,8 @@ public partial class MinimalSandboxHud : CanvasLayer
 
         OnModeChanged(svc.ActiveMode);
         OnToolChanged(svc.ActiveTool);
-        OnSlowMoChanged(svc.SlowMoEnabled);
+        OnTimeScaleChanged(svc.TimeScale, svc.IsPaused);
+        OnStressOverlayChanged(svc.StressOverlayEnabled);
         OnCustomizerVisibilityChanged(svc.CustomizerOpen);
         SyncCinemaStripVisuals();
         UpdatePieceSelectionVisuals();
@@ -1896,27 +2003,88 @@ public partial class MinimalSandboxHud : CanvasLayer
         QueueResponsiveLayout();
     }
 
-    private void OnSlowMoChanged(bool enabled)
+    private void OnTimeScaleChanged(float scale, bool paused)
     {
-        _slowMoBtn.SetPressedNoSignal(enabled);
-        _slowMoBtn.Text = enabled ? "0.25x" : "1.0x";
-        if (enabled)
+        _pauseBtn.SetPressedNoSignal(paused);
+        _pauseBtn.Text = paused ? "▶" : "⏸";
+        _stepFrameBtn.Visible = paused;
+
+        if (paused)
         {
             UiThemeFactory.ApplyAccentButtonStyle(
-                _slowMoBtn,
-                UiThemeFactory.AccentAmberBg,
-                UiThemeFactory.AccentAmber,
-                UiThemeFactory.InkDark,
-                6, 10, 5);
+                _pauseBtn,
+                UiThemeFactory.AccentVermilion,
+                UiThemeFactory.AccentVermilionHover,
+                Colors.White,
+                6, 8, 5);
         }
         else
         {
-            _slowMoBtn.AddThemeStyleboxOverride("normal", UiThemeFactory.CreateButtonStyle(UiThemeFactory.SurfaceButton, UiThemeFactory.BorderHairline, 6, 10, 5));
-            _slowMoBtn.AddThemeStyleboxOverride("hover", UiThemeFactory.CreateButtonStyle(UiThemeFactory.SurfaceButtonHover, UiThemeFactory.BorderHairlineStrong, 6, 10, 5));
-            _slowMoBtn.AddThemeColorOverride("font_color", UiThemeFactory.InkLight);
-            _slowMoBtn.AddThemeColorOverride("font_hover_color", Colors.White);
+            _pauseBtn.AddThemeStyleboxOverride("normal", UiThemeFactory.CreateButtonStyle(UiThemeFactory.SurfaceButton, UiThemeFactory.BorderHairline, 6, 8, 5));
+            _pauseBtn.AddThemeStyleboxOverride("hover", UiThemeFactory.CreateButtonStyle(UiThemeFactory.SurfaceButtonHover, UiThemeFactory.BorderHairlineStrong, 6, 8, 5));
+            _pauseBtn.AddThemeColorOverride("font_color", UiThemeFactory.InkLight);
+            _pauseBtn.AddThemeColorOverride("font_hover_color", Colors.White);
         }
+
+        for (int i = 0; i < _speedButtons.Count; i++)
+        {
+            var (preset, btn) = _speedButtons[i];
+            bool active = !paused && MathF.Abs(preset - scale) < 0.03f;
+            btn.SetPressedNoSignal(active);
+
+            if (active && preset < 0.99f)
+            {
+                UiThemeFactory.ApplyAccentButtonStyle(
+                    btn,
+                    UiThemeFactory.AccentAmberBg,
+                    UiThemeFactory.AccentAmber,
+                    UiThemeFactory.InkDark,
+                    6, 7, 5);
+            }
+            else if (active)
+            {
+                btn.AddThemeStyleboxOverride("normal", UiThemeFactory.CreateButtonStyle(UiThemeFactory.GlassLight, UiThemeFactory.GlassLight, 6, 7, 5));
+                btn.AddThemeStyleboxOverride("hover", UiThemeFactory.CreateButtonStyle(UiThemeFactory.GlassLightHover, UiThemeFactory.GlassLightHover, 6, 7, 5));
+                btn.AddThemeColorOverride("font_color", UiThemeFactory.InkDark);
+                btn.AddThemeColorOverride("font_hover_color", UiThemeFactory.InkDark);
+            }
+            else
+            {
+                btn.AddThemeStyleboxOverride("normal", UiThemeFactory.CreateButtonStyle(UiThemeFactory.SurfaceButton, UiThemeFactory.BorderHairline, 6, 7, 5));
+                btn.AddThemeStyleboxOverride("hover", UiThemeFactory.CreateButtonStyle(UiThemeFactory.SurfaceButtonHover, UiThemeFactory.BorderHairlineStrong, 6, 7, 5));
+                btn.AddThemeColorOverride("font_color", UiThemeFactory.InkLight);
+                btn.AddThemeColorOverride("font_hover_color", Colors.White);
+            }
+        }
+
         QueueResponsiveLayout();
+    }
+
+    private void OnStressOverlayChanged(bool enabled)
+    {
+        if (_stressViewBtn == null) return;
+        _stressViewBtn.SetPressedNoSignal(enabled);
+        if (enabled)
+        {
+            UiThemeFactory.ApplyAccentButtonStyle(
+                _stressViewBtn,
+                UiThemeFactory.AccentVermilion,
+                UiThemeFactory.AccentVermilionHover,
+                Colors.White,
+                6, 8, 4);
+        }
+        else
+        {
+            _stressViewBtn.AddThemeStyleboxOverride("normal", UiThemeFactory.CreateButtonStyle(UiThemeFactory.SurfaceButton, UiThemeFactory.BorderHairline, 6, 8, 4));
+            _stressViewBtn.AddThemeStyleboxOverride("hover", UiThemeFactory.CreateButtonStyle(UiThemeFactory.SurfaceButtonHover, UiThemeFactory.BorderHairlineStrong, 6, 8, 4));
+            _stressViewBtn.AddThemeColorOverride("font_color", UiThemeFactory.InkLight);
+            _stressViewBtn.AddThemeColorOverride("font_hover_color", Colors.White);
+        }
+    }
+
+    private void OnMapChanged(DestructionSandbox.Voxel.SandboxMapKind _)
+    {
+        SyncCinemaStripVisuals();
     }
 
     private void OnHudVisibilityChanged(bool visible)
@@ -1962,6 +2130,12 @@ public partial class MinimalSandboxHud : CanvasLayer
         var activeLens = svc.Camera?.LensMode ?? svc.Catalog.Atmosphere.LensMode;
         foreach (var kv in _lensButtons)
             kv.Value.SetPressedNoSignal(kv.Key == activeLens);
+
+        var activeMap = svc.ActiveMap;
+        foreach (var kv in _mapButtons)
+            kv.Value.SetPressedNoSignal(kv.Key == activeMap);
+
+        OnStressOverlayChanged(svc.StressOverlayEnabled);
     }
 
     private void OnStatusToastRequested(string message)

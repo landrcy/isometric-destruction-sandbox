@@ -46,6 +46,8 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     public VoxelWorldCore World { get; } = new();
     public VoxelFireSolver Fire { get; } = new();
     public VoxelShowcaseLayout? CurrentLayout { get; private set; }
+    public PresetMapLayout? CurrentPresetLayout { get; private set; }
+    public SandboxMapKind ActiveMap { get; private set; } = SandboxMapKind.StudioCity;
 
     // IVoxelSandboxEngine telemetry
     public int TotalSolidVoxels => World.SolidVoxelCount;
@@ -130,6 +132,8 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     private readonly List<VoxelIslandBody> _splitCandidateScratch = new(16);
     private readonly List<VoxelCoord> _brokenGlassScratch = new(128);
     private readonly List<PendingGlassRipple> _pendingGlassRipples = new(16);
+    private readonly Dictionary<VoxelCoord, float> _macroStressMap = new(2048);
+    private readonly Dictionary<VoxelCoord, int> _macroStressBuckets = new(2048);
 
     private int _maxActiveIslands = 550;
     private bool _governorThrottled;
@@ -301,25 +305,63 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
 
     public void StampVoxelShowcaseCity()
     {
+        StampPresetMap(SandboxMapKind.StudioCity);
+    }
+
+    public PresetMapLayout StampPresetMap(SandboxMapKind map)
+    {
         ClearAll(clearRubble: true);
+        ActiveMap = map;
 
-        CurrentLayout = VoxelArchitectureBuilder.StampShowcaseCity(World);
+        PresetMapLayout preset;
+        if (map == SandboxMapKind.StudioCity)
+        {
+            CurrentLayout = VoxelArchitectureBuilder.StampShowcaseCity(World);
+            preset = new PresetMapLayout
+            {
+                MapKind = SandboxMapKind.StudioCity,
+                DisplayName = PresetMapBuilder.GetDisplayName(SandboxMapKind.StudioCity),
+                TotalVoxelsStamped = CurrentLayout.TotalVoxelsStamped,
+                DefaultCameraTarget = new NumVec3(0f, 2.0f, 0f),
+                DefaultOrthoSize = 46.0f,
+                StarterBarrelPositions = CurrentLayout.StarterBarrelPositions,
+                PrimaryLandmark = CurrentLayout.OfficeTowerCenter,
+                SecondaryLandmark = CurrentLayout.WarehouseCenter,
+                TertiaryLandmark = CurrentLayout.CabinCenter,
+                HeroDropPoint = CurrentLayout.TowerRoofDropPoint
+            };
+        }
+        else
+        {
+            CurrentLayout = null;
+            preset = PresetMapBuilder.StampPresetMap(World, map);
+        }
 
-        // Synchronously build ALL initial chunks so all 4 buildings are meshed & collidable immediately
+        CurrentPresetLayout = preset;
+
+        if (_stressOverlayEnabled)
+        {
+            _macroStressBuckets.Clear();
+            RunWeightAndPressureSolve();
+        }
+
+        // Synchronously build ALL initial chunks so the entire map is meshed & collidable immediately
         RebuildDirtyChunks(maxBudget: int.MaxValue);
         OccupancyDirty = true;
 
-        // Spawn starter Explosive Barrels cleanly on top of concrete slab / ground at authored coordinates
+        // Spawn starter Explosive Barrels cleanly on top of terrain/slab at authored coordinates
         IPropManager? props = SandboxServices.Instance?.Props;
-        if (props != null && CurrentLayout.StarterBarrelPositions.Length > 0)
+        if (props != null && preset.StarterBarrelPositions.Length > 0)
         {
-            for (int i = 0; i < CurrentLayout.StarterBarrelPositions.Length; i++)
+            for (int i = 0; i < preset.StarterBarrelPositions.Length; i++)
             {
-                NumVec3 bp = CurrentLayout.StarterBarrelPositions[i];
+                NumVec3 bp = preset.StarterBarrelPositions[i];
                 float restingY = FindRestingSurfaceY(bp.X, bp.Y, bp.Z);
                 props.SpawnProp("explosive_barrel", new Vector3(bp.X, restingY, bp.Z), rotDeg: (i * 37f) % 360f);
             }
         }
+
+        return preset;
     }
 
     public WeaponShowcaseLayout StampVoxelWeaponShowcaseArena()
@@ -1649,13 +1691,38 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             _combinedLoadsScratch,
             _simTime,
             _detachScratch,
-            out _);
+            out _,
+            outMacroStressMap: _macroStressMap);
+
+        if (_stressOverlayEnabled)
+            MarkStressChangedChunksDirty();
 
         if (_detachScratch.Count > 0)
             SpawnIslandsFromClusters(_detachScratch);
 
         if (detachedVoxels > 0)
             OccupancyDirty = true;
+    }
+
+    private float SampleMacroStress(int mx, int my, int mz) =>
+        _macroStressMap.TryGetValue(new VoxelCoord(mx, my, mz), out float ratio) ? ratio : 0f;
+
+    private void MarkStressChangedChunksDirty()
+    {
+        foreach (KeyValuePair<VoxelCoord, float> kv in _macroStressMap)
+        {
+            int newBucket = Math.Clamp((int)MathF.Round(kv.Value * 15.0f), 0, 15);
+            if (!_macroStressBuckets.TryGetValue(kv.Key, out int oldBucket) || oldBucket != newBucket)
+            {
+                _macroStressBuckets[kv.Key] = newBucket;
+                ChunkCoord cc = new(kv.Key.X >> 2, kv.Key.Y >> 2, kv.Key.Z >> 2);
+                if (World.TryGetChunk(cc, out VoxelChunk chunk) && chunk.SolidCount > 0)
+                {
+                    chunk.MarkDirty(mesh: true, collider: false);
+                    World.DirtyChunks.Add(cc);
+                }
+            }
+        }
     }
 
     private void RebuildDirtyChunks(int maxBudget)
@@ -1701,7 +1768,11 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             return;
         }
 
-        VoxelMeshData meshData = VoxelGreedyMesher.BuildChunkMesh(World, cc, buildColliders: true);
+        VoxelMeshData meshData = VoxelGreedyMesher.BuildChunkMesh(
+            World,
+            cc,
+            buildColliders: true,
+            macroStressLookup: _stressOverlayEnabled ? SampleMacroStress : null);
         ArrayMesh? gdMesh = VoxelMeshBridge.BuildGodotMesh(meshData);
 
         if (!_chunkNodes.TryGetValue(cc, out ChunkNodeRecord? rec))
@@ -1916,6 +1987,24 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     {
         _stressOverlayEnabled = enabled;
         RenderingServer.GlobalShaderParameterSet("u_stress_view", enabled ? 1.0f : 0.0f);
+
+        if (enabled)
+        {
+            _macroStressBuckets.Clear();
+            RunWeightAndPressureSolve();
+        }
+
+        foreach (KeyValuePair<ChunkCoord, VoxelChunk> kv in World.Chunks)
+        {
+            if (kv.Value.SolidCount > 0)
+            {
+                kv.Value.MarkDirty(mesh: true, collider: false);
+                World.DirtyChunks.Add(kv.Key);
+            }
+        }
+
+        // Synchronously drain initial chunks so toggling Stress View (V) reveals the full heatmap instantly!
+        RebuildDirtyChunks(maxBudget: enabled ? 256 : 64);
     }
 
     public void RefreshMaterialVisuals()
@@ -1939,6 +2028,8 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         _pendingExternalLoads.Clear();
         _latestExternalLoads.Clear();
         _combinedLoadsScratch.Clear();
+        _macroStressMap.Clear();
+        _macroStressBuckets.Clear();
 
         foreach (KeyValuePair<ChunkCoord, ChunkNodeRecord> kv in _chunkNodes)
         {

@@ -35,7 +35,7 @@ public readonly record struct VoxelMaterialProps(
 
 public static class VoxelMaterialTable
 {
-    private static readonly VoxelMaterialProps[] Table = new VoxelMaterialProps[16];
+    private static readonly VoxelMaterialProps[] Table = new VoxelMaterialProps[32];
 
     static VoxelMaterialTable()
     {
@@ -219,6 +219,66 @@ public static class VoxelMaterialTable
             AltColorRgb: new Vector3(0.07f, 0.06f, 0.05f),
             Roughness: 0.95f, Metallic: 0.0f,
             HasMortarUnitSeams: false, HasGrainUnitSeams: true, AudioBankId: "wood"));
+
+        // GRASS TOP: Lush sunlit meadow turf with overhanging grass lip over dark soil — 100% breakable terrain!
+        Register(new VoxelMaterialProps(
+            VoxelMaterial.GrassTop, "wood", "Meadow Grass",
+            DensityKgPerM3: 1380f, DurabilityHp: 46f,
+            MortarSeamThresholdKpa: 26f, InternalFractureKpa: 52f,
+            CompressionLimitKpa: 460f, CantileverSpanMeters: 1.40f,
+            Flammability: 0f, BurnTimeSec: 0f, ThermalConductivity: 0.16f,
+            BaseColorRgb: new Vector3(0.26f, 0.51f, 0.17f),
+            AltColorRgb: new Vector3(0.37f, 0.58f, 0.21f),
+            Roughness: 0.90f, Metallic: 0.0f,
+            HasMortarUnitSeams: false, HasGrainUnitSeams: false, AudioBankId: "concrete"));
+
+        // DIRT SOIL: Rich compacted loam & pebbled earthen subsoil — blasts, anvils, and C4 dig true 3D craters!
+        Register(new VoxelMaterialProps(
+            VoxelMaterial.DirtSoil, "brick", "Earth Soil",
+            DensityKgPerM3: 1620f, DurabilityHp: 58f,
+            MortarSeamThresholdKpa: 32f, InternalFractureKpa: 68f,
+            CompressionLimitKpa: 540f, CantileverSpanMeters: 1.35f,
+            Flammability: 0f, BurnTimeSec: 0f, ThermalConductivity: 0.18f,
+            BaseColorRgb: new Vector3(0.38f, 0.26f, 0.16f),
+            AltColorRgb: new Vector3(0.26f, 0.18f, 0.11f),
+            Roughness: 0.94f, Metallic: 0.0f,
+            HasMortarUnitSeams: false, HasGrainUnitSeams: false, AudioBankId: "concrete"));
+
+        // TREE BARK: Deeply furrowed oak/pine trunks & boughs — sturdy enough for tall canopies, chops & burns cleanly!
+        Register(new VoxelMaterialProps(
+            VoxelMaterial.TreeBark, "wood", "Tree Bark",
+            DensityKgPerM3: 690f, DurabilityHp: 112f,
+            MortarSeamThresholdKpa: 68f, InternalFractureKpa: 135f,
+            CompressionLimitKpa: 380f, CantileverSpanMeters: 3.60f,
+            Flammability: 0.84f, BurnTimeSec: 7.0f, ThermalConductivity: 0.54f,
+            BaseColorRgb: new Vector3(0.33f, 0.22f, 0.14f),
+            AltColorRgb: new Vector3(0.22f, 0.15f, 0.10f),
+            Roughness: 0.88f, Metallic: 0.0f,
+            HasMortarUnitSeams: false, HasGrainUnitSeams: true, AudioBankId: "wood"));
+
+        // LEAF FOLIAGE: Lightweight dappled forest canopy — highly flammable, fragile to blasts, lush green variation!
+        Register(new VoxelMaterialProps(
+            VoxelMaterial.LeafFoliage, "wood", "Tree Foliage",
+            DensityKgPerM3: 165f, DurabilityHp: 24f,
+            MortarSeamThresholdKpa: 14f, InternalFractureKpa: 26f,
+            CompressionLimitKpa: 140f, CantileverSpanMeters: 3.45f,
+            Flammability: 0.96f, BurnTimeSec: 3.4f, ThermalConductivity: 0.72f,
+            BaseColorRgb: new Vector3(0.19f, 0.45f, 0.15f),
+            AltColorRgb: new Vector3(0.11f, 0.30f, 0.11f),
+            Roughness: 0.84f, Metallic: 0.0f,
+            HasMortarUnitSeams: false, HasGrainUnitSeams: false, AudioBankId: "wood"));
+
+        // MOSSY STONE: Weathered castle & rural fieldstone masonry with lush moss-crevice patina
+        Register(new VoxelMaterialProps(
+            VoxelMaterial.MossyStone, "concrete", "Mossy Stone",
+            DensityKgPerM3: 2600f, DurabilityHp: 310f,
+            MortarSeamThresholdKpa: 112f, InternalFractureKpa: 370f,
+            CompressionLimitKpa: 1300f, CantileverSpanMeters: 1.85f,
+            Flammability: 0f, BurnTimeSec: 0f, ThermalConductivity: 0.22f,
+            BaseColorRgb: new Vector3(0.47f, 0.50f, 0.45f),
+            AltColorRgb: new Vector3(0.32f, 0.41f, 0.30f),
+            Roughness: 0.90f, Metallic: 0.01f,
+            HasMortarUnitSeams: true, HasGrainUnitSeams: false, AudioBankId: "concrete"));
     }
 
     private static void Register(VoxelMaterialProps props)
@@ -253,8 +313,12 @@ public static class VoxelMaterialTable
     public static Vector3 GetDustTint(VoxelMaterial mat) => mat switch
     {
         VoxelMaterial.Brick or VoxelMaterial.Mortar => new Vector3(0.76f, 0.45f, 0.32f),
-        VoxelMaterial.WoodPlank or VoxelMaterial.WoodBeam => new Vector3(0.74f, 0.58f, 0.40f),
+        VoxelMaterial.WoodPlank or VoxelMaterial.WoodBeam or VoxelMaterial.TreeBark => new Vector3(0.66f, 0.50f, 0.34f),
         VoxelMaterial.CharredWood => new Vector3(0.22f, 0.20f, 0.19f),
+        VoxelMaterial.GrassTop => new Vector3(0.42f, 0.56f, 0.26f),
+        VoxelMaterial.DirtSoil => new Vector3(0.48f, 0.34f, 0.22f),
+        VoxelMaterial.LeafFoliage => new Vector3(0.32f, 0.54f, 0.22f),
+        VoxelMaterial.MossyStone => new Vector3(0.56f, 0.60f, 0.52f),
         VoxelMaterial.Glass => new Vector3(0.76f, 0.86f, 0.92f),
         VoxelMaterial.StructuralSteel or VoxelMaterial.RebarSteel or VoxelMaterial.SheetMetal => new Vector3(0.42f, 0.45f, 0.50f),
         VoxelMaterial.Asphalt or VoxelMaterial.RoofShingle => new Vector3(0.32f, 0.33f, 0.36f),

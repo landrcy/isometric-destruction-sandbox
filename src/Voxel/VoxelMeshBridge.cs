@@ -121,6 +121,7 @@ public static class VoxelMeshBridge
             var norms = new Vector3[vCount];
             var colors = new Color[vCount];
             var uvs = new Vector2[vCount];
+            var uv2s = new Vector2[vCount];
             var custom0 = new float[vCount * 4];
 
             SysVec3[] srcPos = data.OpaquePositions;
@@ -128,11 +129,13 @@ public static class VoxelMeshBridge
             SysVec4[] srcCol = data.OpaqueColors;
             SysVec4[] srcCus = data.OpaqueCustom0;
             SysVec2[] srcUv = data.OpaqueUvs;
+            SysVec2[] srcUv2 = data.OpaqueUv2;
 
             bool hasNrm = srcNrm.Length >= vCount;
             bool hasCol = srcCol.Length >= vCount;
             bool hasCus = srcCus.Length >= vCount;
             bool hasUv = srcUv.Length >= vCount;
+            bool hasUv2 = srcUv2.Length >= vCount;
 
             for (int i = 0; i < vCount; i++)
             {
@@ -165,6 +168,12 @@ public static class VoxelMeshBridge
                     uvs[i] = new Vector2(uv.X, uv.Y);
                 }
 
+                if (hasUv2)
+                {
+                    SysVec2 uv2 = srcUv2[i];
+                    uv2s[i] = new Vector2(uv2.X, uv2.Y);
+                }
+
                 int ci = i * 4;
                 if (hasCus)
                 {
@@ -189,6 +198,7 @@ public static class VoxelMeshBridge
             arrays[(int)Mesh.ArrayType.Normal] = norms;
             arrays[(int)Mesh.ArrayType.Color] = colors;
             arrays[(int)Mesh.ArrayType.TexUV] = uvs;
+            arrays[(int)Mesh.ArrayType.TexUV2] = uv2s;
             arrays[(int)Mesh.ArrayType.Custom0] = custom0;
             arrays[(int)Mesh.ArrayType.Index] = data.OpaqueIndices;
 

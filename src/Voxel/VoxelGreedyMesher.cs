@@ -108,6 +108,7 @@ public static class VoxelGreedyMesher
         public readonly List<Vector4> OpaqueCol = new(512);
         public readonly List<Vector4> OpaqueCustom0 = new(512);
         public readonly List<Vector2> OpaqueUv = new(512);
+        public readonly List<Vector2> OpaqueUv2 = new(512);
         public readonly List<int> OpaqueIdx = new(768);
 
         public readonly List<Vector3> GlassPos = new(64);
@@ -122,6 +123,7 @@ public static class VoxelGreedyMesher
             OpaqueCol.Clear();
             OpaqueCustom0.Clear();
             OpaqueUv.Clear();
+            OpaqueUv2.Clear();
             OpaqueIdx.Clear();
 
             GlassPos.Clear();
@@ -151,7 +153,8 @@ public static class VoxelGreedyMesher
     public static VoxelMeshData BuildChunkMesh(
         IVoxelGridAccess world,
         ChunkCoord chunkCoord,
-        bool buildColliders = true)
+        bool buildColliders = true,
+        Func<int, int, int, float>? macroStressLookup = null)
     {
         ArgumentNullException.ThrowIfNull(world);
 
@@ -255,7 +258,9 @@ public static class VoxelGreedyMesher
             cs, cs, cs,
             minX, maxX, minY, maxY, minZ, maxZ,
             Vector3.Zero,
-            scratch);
+            scratch,
+            baseVx, baseVy, baseVz,
+            macroStressLookup);
 
         VoxelColliderBox[] colliders = buildColliders
             ? BuildGreedyBoxCollidersInternal(occupied, cs, cs, cs, minX, maxX, minY, maxY, minZ, maxZ, Vector3.Zero, MaxColliderBoxes, preserveAirGaps: true)
@@ -428,7 +433,11 @@ public static class VoxelGreedyMesher
         int minY, int maxY,
         int minZ, int maxZ,
         Vector3 originOffset,
-        MeshScratch scratch)
+        MeshScratch scratch,
+        int baseVx = 0,
+        int baseVy = 0,
+        int baseVz = 0,
+        Func<int, int, int, float>? macroStressLookup = null)
     {
         int px = sx + 2;
         int py = sy + 2;
@@ -507,20 +516,38 @@ public static class VoxelGreedyMesher
                         int ao2 = ComputeVertexAo(nUp, nVp, nUpVp); // corner (u0+w, v0+h)
                         int ao3 = ComputeVertexAo(nUm, nVp, nUmVp); // corner (u0,   v0+h)
 
-                        // Greedy merge key:
-                        // (Material, ColorBucket = ColorVar >> 4, CharBucket = CharLevel >> 1,
-                        //  SootLevel, IsBurning, IsStressed, AO4Tuple)
+                        uint stressBucket = cell.IsStressed ? 14u : 0u;
+                        if (macroStressLookup != null)
+                        {
+                            int lx = face.NAxis == 0 ? d : (face.UAxis == 0 ? u : v);
+                            int ly = face.NAxis == 1 ? d : (face.UAxis == 1 ? u : v);
+                            int lz = face.NAxis == 2 ? d : (face.UAxis == 2 ? u : v);
+                            float r = macroStressLookup((baseVx + lx) >> 2, (baseVy + ly) >> 2, (baseVz + lz) >> 2);
+                            if (cell.IsStressed && r < 0.86f) r = 0.86f;
+                            stressBucket = (uint)Math.Clamp((int)MathF.Round(r * 15.0f), 0, 15);
+                        }
+
+                        // Greedy merge key (28 bits used of 32):
+                        //   bits  0..4 : Material (5 bits, 0..31)
+                        //   bits  5..8 : ColorBucket = ColorVar >> 4 (4 bits)
+                        //   bits  9..11: CharBucket = CharLevel >> 1 (3 bits)
+                        //   bits 12..13: SootLevel (2 bits)
+                        //   bit  14    : IsBurning (1 bit)
+                        //   bit  15    : IsStressed (1 bit)
+                        //   bits 16..23: AO4Tuple (8 bits)
+                        //   bits 24..27: StressBucket (4 bits, 0..15 continuous loadRatio)
                         uint key =
-                            (uint)cell.Material |
-                            ((uint)(cell.ColorVar >> 4) << 4) |
-                            ((uint)(cell.CharLevel >> 1) << 8) |
-                            ((uint)cell.SootLevel << 11) |
-                            (cell.IsBurning ? (1u << 13) : 0u) |
-                            (cell.IsStressed ? (1u << 14) : 0u) |
-                            ((uint)ao0 << 15) |
-                            ((uint)ao1 << 17) |
-                            ((uint)ao2 << 19) |
-                            ((uint)ao3 << 21);
+                            ((uint)cell.Material & 0x1Fu) |
+                            ((uint)(cell.ColorVar >> 4) << 5) |
+                            ((uint)(cell.CharLevel >> 1) << 9) |
+                            ((uint)cell.SootLevel << 12) |
+                            (cell.IsBurning ? (1u << 14) : 0u) |
+                            (cell.IsStressed ? (1u << 15) : 0u) |
+                            ((uint)ao0 << 16) |
+                            ((uint)ao1 << 18) |
+                            ((uint)ao2 << 20) |
+                            ((uint)ao3 << 22) |
+                            (stressBucket << 24);
 
                         mask[maskRow + u] = key;
                         anyExposed = true;
@@ -602,17 +629,18 @@ public static class VoxelGreedyMesher
         Vector3 originOffset,
         MeshScratch scratch)
     {
-        VoxelMaterial mat = (VoxelMaterial)(key & 0x0Fu);
-        int colorBucket = (int)((key >> 4) & 0x0Fu);
-        int charBucket = (int)((key >> 8) & 0x07u);
-        int sootLevel = (int)((key >> 11) & 0x03u);
-        bool isBurning = ((key >> 13) & 0x01u) != 0u;
-        bool isStressed = ((key >> 14) & 0x01u) != 0u;
+        VoxelMaterial mat = (VoxelMaterial)(key & 0x1Fu);
+        int colorBucket = (int)((key >> 5) & 0x0Fu);
+        int charBucket = (int)((key >> 9) & 0x07u);
+        int sootLevel = (int)((key >> 12) & 0x03u);
+        bool isBurning = ((key >> 14) & 0x01u) != 0u;
+        bool isStressed = ((key >> 15) & 0x01u) != 0u;
 
-        int ao0Idx = (int)((key >> 15) & 0x03u);
-        int ao1Idx = (int)((key >> 17) & 0x03u);
-        int ao2Idx = (int)((key >> 19) & 0x03u);
-        int ao3Idx = (int)((key >> 21) & 0x03u);
+        int ao0Idx = (int)((key >> 16) & 0x03u);
+        int ao1Idx = (int)((key >> 18) & 0x03u);
+        int ao2Idx = (int)((key >> 20) & 0x03u);
+        int ao3Idx = (int)((key >> 22) & 0x03u);
+        int stressBucket = (int)((key >> 24) & 0x0Fu);
 
         float ao0 = AoLookup[ao0Idx];
         float ao1 = AoLookup[ao1Idx];
@@ -666,6 +694,7 @@ public static class VoxelGreedyMesher
         float charNorm = repCharLevel / 15.0f;
         float stateFlag = PackCustomStateFlag(isBurning, isStressed);
         Vector4 custom0 = new(roughness, metallic, charNorm, stateFlag);
+        Vector2 uv2 = new((int)mat / 31.0f, stressBucket / 15.0f);
 
         int oBase = scratch.OpaquePos.Count;
         scratch.OpaquePos.Add(p0);
@@ -694,6 +723,12 @@ public static class VoxelGreedyMesher
         scratch.OpaqueUv.Add(new Vector2(u0 + w, v0));
         scratch.OpaqueUv.Add(new Vector2(u0 + w, v0 + h));
         scratch.OpaqueUv.Add(new Vector2(u0, v0 + h));
+
+        // UV2 carries exact material ID (for per-material procedural PBR textures) + continuous structural loadRatio
+        scratch.OpaqueUv2.Add(uv2);
+        scratch.OpaqueUv2.Add(uv2);
+        scratch.OpaqueUv2.Add(uv2);
+        scratch.OpaqueUv2.Add(uv2);
 
         AppendQuadIndices(scratch.OpaqueIdx, oBase, face.CwOrder, flipDiag);
     }
@@ -1061,6 +1096,7 @@ public static class VoxelGreedyMesher
             OpaqueColors = scratch.OpaqueCol.Count > 0 ? scratch.OpaqueCol.ToArray() : Array.Empty<Vector4>(),
             OpaqueCustom0 = scratch.OpaqueCustom0.Count > 0 ? scratch.OpaqueCustom0.ToArray() : Array.Empty<Vector4>(),
             OpaqueUvs = scratch.OpaqueUv.Count > 0 ? scratch.OpaqueUv.ToArray() : Array.Empty<Vector2>(),
+            OpaqueUv2 = scratch.OpaqueUv2.Count > 0 ? scratch.OpaqueUv2.ToArray() : Array.Empty<Vector2>(),
             OpaqueIndices = scratch.OpaqueIdx.Count > 0 ? scratch.OpaqueIdx.ToArray() : Array.Empty<int>(),
 
             GlassPositions = scratch.GlassPos.Count > 0 ? scratch.GlassPos.ToArray() : Array.Empty<Vector3>(),

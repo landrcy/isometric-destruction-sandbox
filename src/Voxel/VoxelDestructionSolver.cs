@@ -54,7 +54,7 @@ public static class VoxelDestructionSolver
 
         float totalMass = 0f;
         Vector3 weightedPosSum = Vector3.Zero;
-        Span<float> materialMass = stackalloc float[16];
+        Span<float> materialMass = stackalloc float[32];
 
         for (int i = 0; i < count; i++)
         {
@@ -72,7 +72,7 @@ public static class VoxelDestructionSolver
             weightedPosSum += VoxelConstants.VoxelCenterToWorld(c) * mass;
 
             int matIdx = (int)cell.Material;
-            if ((uint)matIdx < 16u)
+            if ((uint)matIdx < 32u)
             {
                 materialMass[matIdx] += mass;
             }
@@ -87,7 +87,7 @@ public static class VoxelDestructionSolver
 
         VoxelMaterial dominantMat = worldVoxels[0].Cell.Material;
         float bestMatMass = -1f;
-        for (int m = 1; m < 16; m++)
+        for (int m = 1; m < 32; m++)
         {
             if (materialMass[m] > bestMatMass)
             {
@@ -750,7 +750,7 @@ public static class VoxelDestructionSolver
 
         int minX = int.MaxValue, minY = int.MaxValue, minZ = int.MaxValue;
         int maxX = int.MinValue, maxY = int.MinValue, maxZ = int.MinValue;
-        Span<float> matMass = stackalloc float[16];
+        Span<float> matMass = stackalloc float[32];
         float computedMass = 0f;
 
         for (int i = 0; i < voxels.Length; i++)
@@ -767,12 +767,12 @@ public static class VoxelDestructionSolver
             float m = MathF.Max(0.05f, p.VoxelMassKg);
             computedMass += m;
             int idx = (int)voxels[i].Cell.Material;
-            if ((uint)idx < 16u) matMass[idx] += m;
+            if ((uint)idx < 32u) matMass[idx] += m;
         }
 
         VoxelMaterial dominantMat = voxels[0].Cell.Material;
         float bestM = -1f;
-        for (int m = 1; m < 16; m++)
+        for (int m = 1; m < 32; m++)
         {
             if (matMass[m] > bestM)
             {
@@ -1363,7 +1363,7 @@ public static class VoxelDestructionSolver
 
         float totalMass = 0f;
         Vector3 weightedLocalMeters = Vector3.Zero;
-        Span<float> matMass = stackalloc float[16];
+        Span<float> matMass = stackalloc float[32];
 
         for (int i = 0; i < count; i++)
         {
@@ -1380,7 +1380,7 @@ public static class VoxelDestructionSolver
             totalMass += m;
             weightedLocalMeters += VoxelConstants.VoxelCenterToWorld(lc) * m;
             int idx = (int)cell.Material;
-            if ((uint)idx < 16u) matMass[idx] += m;
+            if ((uint)idx < 32u) matMass[idx] += m;
         }
 
         VoxelCoord subMin = new(minX, minY, minZ);
@@ -1394,7 +1394,7 @@ public static class VoxelDestructionSolver
 
         VoxelMaterial dominantMat = group[0].Cell.Material;
         float bestM = -1f;
-        for (int m = 1; m < 16; m++)
+        for (int m = 1; m < 32; m++)
         {
             if (matMass[m] > bestM)
             {
@@ -2101,6 +2101,7 @@ public static class VoxelDestructionSolver
         VoxelMaterial.StructuralSteel => true,
         VoxelMaterial.RebarSteel => true,
         VoxelMaterial.Stone => true,
+        VoxelMaterial.MossyStone => true,
         VoxelMaterial.Concrete => true,
         VoxelMaterial.ConcreteInterior => true,
         VoxelMaterial.Asphalt => true,
@@ -2109,8 +2110,8 @@ public static class VoxelDestructionSolver
 
     /// <summary>
     /// True for weaker/medium materials (Glass, Wood, RoofShingle, Brick, Mortar,
-    /// SheetMetal, CharredWood) that can be ripped off in random clumps and sucked inside by a
-    /// collapsing Antimatter sphere.
+    /// SheetMetal, CharredWood, GrassTop, DirtSoil, TreeBark, LeafFoliage) that can be ripped off in random clumps
+    /// and sucked inside by a collapsing Antimatter sphere.
     /// </summary>
     public static bool CanAntimatterSuctionPullMaterial(VoxelMaterial mat) =>
         mat != VoxelMaterial.Air && !IsStrongSuctionResistantMaterial(mat);
@@ -2127,8 +2128,8 @@ public static class VoxelDestructionSolver
 
         return mat switch
         {
-            VoxelMaterial.Glass or VoxelMaterial.CharredWood or VoxelMaterial.RoofShingle or VoxelMaterial.WoodPlank => 1.24f,
-            VoxelMaterial.Mortar or VoxelMaterial.WoodBeam => 1.10f,
+            VoxelMaterial.Glass or VoxelMaterial.CharredWood or VoxelMaterial.RoofShingle or VoxelMaterial.WoodPlank or VoxelMaterial.LeafFoliage or VoxelMaterial.GrassTop => 1.24f,
+            VoxelMaterial.Mortar or VoxelMaterial.WoodBeam or VoxelMaterial.TreeBark or VoxelMaterial.DirtSoil => 1.10f,
             _ => 1.0f // Brick, SheetMetal
         };
     }

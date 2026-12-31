@@ -1505,5 +1505,142 @@ public static class VoxelEngineTests
 
             return $"{layout.TotalVoxelsStamped:N0} vox (walls={layout.WallVoxels:N0}, minis={layout.MiniStructureVoxels:N0}, hero={layout.HeroBuildingVoxels:N0}): 0 floating, 0 overloaded; 3-surface oil={r0:F2}m->{rFull:F2}m (60fps smooth), woodBurned={burnedWood}, concreteBurned=0, 100% rewind";
         });
+
+        // ---------------------------------------------------------------------
+        // Test 50: All 4 Preset Maps (StudioCity, ForestValley, GlassSkyscraper, StoneCastle) —
+        //          0 floating voxels, 0 overloaded macro-cells, breakable Grass/Dirt craters,
+        //          tree trunk cut topple & foliage flammability, and 100% lossless rewind!
+        // ---------------------------------------------------------------------
+        runner.Run(Suite, "PresetMaps_All4Grounded_ForestGrassDirtCraters_TreeToppleAndBurn", () =>
+        {
+            var detached = new List<DetachedVoxelCluster>();
+            int forestVoxels = 0, skyscraperVoxels = 0, castleVoxels = 0;
+
+            foreach (SandboxMapKind map in new[]
+            {
+                SandboxMapKind.StudioCity,
+                SandboxMapKind.ForestValley,
+                SandboxMapKind.GlassSkyscraper,
+                SandboxMapKind.StoneCastle
+            })
+            {
+                var w = new VoxelWorldCore();
+                PresetMapLayout layout = PresetMapBuilder.StampPresetMap(w, map);
+                Assert.Greater(layout.TotalVoxelsStamped, 10_000, $"{map} must stamp rich micro-voxel geometry");
+
+                detached.Clear();
+                int floating = VoxelStructuralSolver.SolveConnectivity(w, null, 0f, detached);
+                string floatInfo = floating == 0 ? "" : string.Join("; ", detached.ConvertAll(d => $"{d.DominantMaterial}({d.Voxels.Length}v)@{d.WorldOrigin:F1}"));
+                Assert.Equal(0, floating, $"{map} must have 0 floating voxels at startup (found {floating}: {floatInfo})");
+
+                detached.Clear();
+                var diagStress = new Dictionary<VoxelCoord, float>(2048);
+                VoxelStructuralSolver.SolveWeightAndPressure(w, Array.Empty<ExternalWeightLoad>(), 0f, detached, out int overloaded, outMacroStressMap: diagStress);
+                string ovInfo = "";
+                if (overloaded > 0)
+                {
+                    var hot = new List<string>();
+                    foreach (var kv in diagStress)
+                        if (kv.Value >= 0.999f && hot.Count < 8)
+                            hot.Add($"({kv.Key.X * 0.5f:F1},{kv.Key.Y * 0.5f:F1},{kv.Key.Z * 0.5f:F1})={kv.Value:F2}");
+                    ovInfo = " @ " + string.Join(", ", hot);
+                }
+                Assert.Equal(0, overloaded, $"{map} must have 0 overloaded macro-cells at startup (found {overloaded}{ovInfo})");
+
+                if (map == SandboxMapKind.ForestValley) forestVoxels = layout.TotalVoxelsStamped;
+                else if (map == SandboxMapKind.GlassSkyscraper) skyscraperVoxels = layout.TotalVoxelsStamped;
+                else if (map == SandboxMapKind.StoneCastle) castleVoxels = layout.TotalVoxelsStamped;
+            }
+
+            // Verify Forest Valley grass & dirt floor actually craters on blast + tree topples when trunk is blasted + leaves burn!
+            var forest = new VoxelWorldCore();
+            PresetMapBuilder.StampPresetMap(forest, SandboxMapKind.ForestValley);
+            int initForest = forest.SolidVoxelCount;
+
+            // Open grass clearing at (vx = 0, vz = 48 -> world X = 0m, Z = 6.0m)
+            Assert.Equal(VoxelMaterial.GrassTop, forest.GetVoxel(new VoxelCoord(0, 4, 48)).Material, "Forest clearing top must be GrassTop");
+            Assert.Equal(VoxelMaterial.DirtSoil, forest.GetVoxel(new VoxelCoord(0, 2, 48)).Material, "Forest clearing subsoil must be DirtSoil");
+
+            var blastClusters = new List<DetachedVoxelCluster>();
+            int cratered = VoxelDestructionSolver.ApplyBlast(
+                forest, new Vector3(0f, 0.75f, 6.0f), radiusMeters: 2.2f, peakPressureKpa: 320f, impulseStrength: 9.0f, simTime: 1.0f, blastClusters);
+            Assert.Greater(cratered, 40, $"Blast on Forest Valley grass/dirt floor must carve real 3D crater (broken={cratered})");
+            Assert.True(forest.GetVoxel(new VoxelCoord(0, 4, 48)).IsAir, "GrassTop at blast center must break away cleanly");
+            Assert.True(forest.GetVoxel(new VoxelCoord(0, 3, 48)).IsAir, "DirtSoil beneath blast center must crater deeply");
+
+            // Blast the base of the Oak tree trunk at (vx = -20, vz = 86 -> X = -2.5m, Z = 10.75m) -> entire leafy crown must detach via gravity!
+            Vector3 oakBase = new(-2.5f, 0.9f, 10.75f);
+            blastClusters.Clear();
+            VoxelDestructionSolver.ApplyBlast(forest, oakBase, radiusMeters: 1.45f, peakPressureKpa: 280f, impulseStrength: 8.5f, simTime: 2.0f, blastClusters);
+            detached.Clear();
+            int toppledTreeVoxels = VoxelStructuralSolver.SolveConnectivity(forest, null, 2.0f, detached, recentVoidCenter: oakBase);
+            Assert.Greater(toppledTreeVoxels, 200, $"Severing oak trunk base must topple entire unsupported tree crown (detached={toppledTreeVoxels})");
+
+            // Ignite pine tree foliage at (vx = 84, vz = -96 -> X = 10.5m, Z = -12.0m, Y = 3.5m) -> must catch fire!
+            var fire = new VoxelFireSolver();
+            int ignitedTree = fire.IgniteArea(forest, new Vector3(10.5f, 3.2f, -12.0f), radiusMeters: 1.8f, heatIntensity: 2.2f, simTime: 3.0f);
+            Assert.Greater(ignitedTree, 15, $"Forest Valley trees (TreeBark/LeafFoliage) must ignite cleanly (ignited={ignitedTree})");
+
+            // Rewind restores 100% of grass/dirt crater, toppled tree, and fire!
+            forest.CommitAtTime(0.5f);
+            Assert.Equal(initForest, forest.SolidVoxelCount, "Rewind must restore 100% of Forest Valley terrain and trees");
+
+            return $"Forest={forestVoxels:N0}, Skyscraper={skyscraperVoxels:N0}, Castle={castleVoxels:N0} (all 0 float, 0 overload); crater={cratered} vox, treeTopple={toppledTreeVoxels} vox, treeIgnited={ignitedTree}";
+        });
+
+        // ---------------------------------------------------------------------
+        // Test 51: Continuous Structural Stress Heatmap & 5-Bit Natural Material UV2 Meshing
+        // ---------------------------------------------------------------------
+        runner.Run(Suite, "ContinuousStressHeatmap_And_NaturalMaterialUv2Meshing", () =>
+        {
+            var w = new VoxelWorldCore();
+            PresetMapBuilder.StampPresetMap(w, SandboxMapKind.GlassSkyscraper);
+
+            var stressMap = new Dictionary<VoxelCoord, float>(2048);
+            var detached = new List<DetachedVoxelCluster>();
+            VoxelStructuralSolver.SolveWeightAndPressure(
+                w, Array.Empty<ExternalWeightLoad>(), 0f, detached, out int overloaded, outMacroStressMap: stressMap);
+            Assert.Equal(0, overloaded, "Intact GlassSkyscraper must have 0 overloaded cells");
+            Assert.Greater(stressMap.Count, 500, $"Continuous stress map must cover all macro-cells (got {stressMap.Count})");
+
+            // Verify cantilevered balcony macro-cell (+X overhang on floor 2: vx = 44..51, vy = 50 -> mx = 12, my = 12, mz = 0)
+            // carries higher visual stress than flat plaza ground (mx = 16, my = 0, mz = 16)!
+            float plazaStress = stressMap.TryGetValue(new VoxelCoord(16, 0, 16), out float ps) ? ps : -1f;
+            float balconyStress = stressMap.TryGetValue(new VoxelCoord(12, 12, 0), out float bs) ? bs : -1f;
+            Assert.True(plazaStress >= 0f && plazaStress < 0.25f, $"Unloaded plaza ground must stay low stress (got {plazaStress:F3})");
+            Assert.True(balconyStress > plazaStress + 0.15f, $"Cantilevered sky-balcony must register higher stress than ground (balcony={balconyStress:F3} vs plaza={plazaStress:F3})");
+
+            // Verify 5-bit material ID (15..19) & continuous stressRatio round-trip cleanly into OpaqueUv2!
+            var natWorld = new VoxelWorldCore();
+            natWorld.SetVoxel(new VoxelCoord(0, 0, 0), VoxelCell.Create(VoxelMaterial.DirtSoil));
+            natWorld.SetVoxel(new VoxelCoord(0, 1, 0), VoxelCell.Create(VoxelMaterial.GrassTop));
+            natWorld.SetVoxel(new VoxelCoord(2, 0, 0), VoxelCell.Create(VoxelMaterial.TreeBark));
+            natWorld.SetVoxel(new VoxelCoord(2, 1, 0), VoxelCell.Create(VoxelMaterial.LeafFoliage));
+            natWorld.SetVoxel(new VoxelCoord(4, 0, 0), VoxelCell.Create(VoxelMaterial.MossyStone));
+
+            VoxelMeshData mesh = VoxelGreedyMesher.BuildChunkMesh(
+                natWorld, new ChunkCoord(0, 0, 0), buildColliders: false,
+                macroStressLookup: (mx, my, mz) => mx == 0 ? 0.80f : 0.20f);
+            Assert.Equal(mesh.OpaquePositions.Length, mesh.OpaqueUv2.Length, "OpaqueUv2 length must match OpaquePositions");
+
+            var seenMats = new HashSet<int>();
+            bool sawHighStress = false;
+            bool sawLowStress = false;
+            for (int i = 0; i < mesh.OpaqueUv2.Length; i++)
+            {
+                int matId = (int)MathF.Round(mesh.OpaqueUv2[i].X * 31.0f);
+                seenMats.Add(matId);
+                if (mesh.OpaqueUv2[i].Y >= 0.72f) sawHighStress = true;
+                if (mesh.OpaqueUv2[i].Y <= 0.28f) sawLowStress = true;
+            }
+            Assert.True(seenMats.Contains((int)VoxelMaterial.GrassTop), "UV2 must preserve GrassTop ID (15)");
+            Assert.True(seenMats.Contains((int)VoxelMaterial.DirtSoil), "UV2 must preserve DirtSoil ID (16)");
+            Assert.True(seenMats.Contains((int)VoxelMaterial.TreeBark), "UV2 must preserve TreeBark ID (17)");
+            Assert.True(seenMats.Contains((int)VoxelMaterial.LeafFoliage), "UV2 must preserve LeafFoliage ID (18)");
+            Assert.True(seenMats.Contains((int)VoxelMaterial.MossyStone), "UV2 must preserve MossyStone ID (19)");
+            Assert.True(sawHighStress && sawLowStress, "UV2.y must encode continuous low and high stress ratios");
+
+            return $"stressCells={stressMap.Count:N0} (plaza={plazaStress:F2}, balcony={balconyStress:F2}), UV2 preserved all 5 natural materials (15..19) + stress buckets";
+        });
     }
 }

@@ -65,6 +65,7 @@ public partial class IsoCameraRig : Node3D, ICameraController
     private float _shakeTime;
     private float _lastSyncedBudgetDist = -1f;
     private float _lastSyncedBudgetSize = -1f;
+    private ulong _lastWallUsec;
 
     public Camera3D Camera
     {
@@ -87,7 +88,9 @@ public partial class IsoCameraRig : Node3D, ICameraController
     {
         if (string.IsNullOrEmpty(Name))
             Name = "IsoCameraRig";
+        ProcessMode = ProcessModeEnum.Always;
         PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off;
+        _lastWallUsec = Time.GetTicksUsec();
         EnsureHierarchy();
     }
 
@@ -255,9 +258,14 @@ public partial class IsoCameraRig : Node3D, ICameraController
     {
         EnsureHierarchy();
 
-        // Keep camera responsive during 0.25x slow-mo and micro-hitstop.
+        // Keep camera 100% real-time responsive during 0.1x/0.25x/0.5x slow-mo, micro-hitstop, AND full Pause!
+        ulong nowUsec = Time.GetTicksUsec();
+        float wallDt = _lastWallUsec > 0 ? (nowUsec - _lastWallUsec) * 1e-6f : 0f;
+        _lastWallUsec = nowUsec;
+
         float timeScale = (float)Engine.TimeScale;
-        float unscaledDt = timeScale > 0.001f ? (float)delta / timeScale : (float)delta;
+        float fallbackDt = timeScale > 0.001f ? (float)delta / timeScale : (float)delta;
+        float unscaledDt = wallDt > 0.0001f ? wallDt : fallbackDt;
         unscaledDt = Mathf.Clamp(unscaledDt, 0.0f, 0.1f);
 
         UpdateYawAnimation(unscaledDt);

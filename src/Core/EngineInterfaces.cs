@@ -69,6 +69,10 @@ public interface IVoxelSandboxEngine : IStructuralEngine
     void IgniteVoxelsAt(Vector3 worldPos, float radiusMeters, float heatIntensity);
     void StampVoxelShowcaseCity();
 
+    /// <summary>Stamps any of the 4 playable preset maps (StudioCity, ForestValley, GlassSkyscraper, StoneCastle).</summary>
+    DestructionSandbox.Voxel.PresetMapLayout StampPresetMap(DestructionSandbox.Voxel.SandboxMapKind map);
+    DestructionSandbox.Voxel.SandboxMapKind ActiveMap { get; }
+
     /// <summary>Stamps the dedicated studio Weapon Test Range (all 5 wall materials, anvil bays, composite wall) + intact Brick Warehouse.</summary>
     DestructionSandbox.Voxel.WeaponShowcaseLayout StampVoxelWeaponShowcaseArena();
 

@@ -36,8 +36,12 @@ public partial class SandboxServices : Node
     public string SelectedBlueprintName { get; set; } = "office_tower";
     public int BuildRotY { get; set; } = 0;
 
+    public static readonly float[] SlowMoPresets = [0.1f, 0.25f, 0.5f, 1.0f];
+
     public bool StressOverlayEnabled { get; private set; }
-    public bool SlowMoEnabled { get; private set; }
+    public float TimeScale { get; private set; } = 1.0f;
+    public bool IsPaused { get; private set; }
+    public bool SlowMoEnabled => TimeScale < 0.99f;
     public bool HudVisible { get; private set; } = true;
     public bool SuppressToolHoverPreviews { get; set; }
     public bool CustomizerOpen { get; private set; }
@@ -45,6 +49,9 @@ public partial class SandboxServices : Node
 
     private BlueprintDocument? _quickSnapshot;
     private float _hitstopRemaining;
+    private float _lastSlowMoScale = 0.25f;
+    private int _singleStepTicksRemaining;
+    private ulong _lastWallUsec;
 
     public event Action? CatalogChanged;
     public event Action<QualityPreset, bool>? QualityApplied;
@@ -52,6 +59,7 @@ public partial class SandboxServices : Node
     public event Action<ToolKind>? ToolChanged;
     public event Action<bool>? StressOverlayChanged;
     public event Action<bool>? SlowMoChanged;
+    public event Action<float, bool>? TimeScaleChanged;
     public event Action<bool>? HudVisibilityChanged;
     public event Action<bool>? CustomizerVisibilityChanged;
     public event Action<string>? StatusToastRequested;
@@ -66,6 +74,8 @@ public partial class SandboxServices : Node
     public override void _EnterTree()
     {
         Instance = this;
+        ProcessMode = ProcessModeEnum.Always;
+        _lastWallUsec = Time.GetTicksUsec();
         Catalog = SandboxDataCatalog.CreateDefaults();
         try
         {
@@ -85,14 +95,31 @@ public partial class SandboxServices : Node
         Governor.ThrottlingChanged -= OnGovernorThrottlingChanged;
     }
 
+    public override void _PhysicsProcess(double delta)
+    {
+        if (_singleStepTicksRemaining > 0)
+        {
+            _singleStepTicksRemaining--;
+            if (_singleStepTicksRemaining == 0 && IsPaused)
+            {
+                SceneTree? tree = GetTree();
+                if (tree != null) tree.Paused = true;
+                ApplyTimeScale();
+            }
+        }
+    }
+
     public override void _Process(double delta)
     {
         float dt = (float)delta;
+        ulong nowUsec = Time.GetTicksUsec();
+        float wallDt = _lastWallUsec > 0 ? MathF.Min((nowUsec - _lastWallUsec) * 1e-6f, 0.1f) : MathF.Min(dt, 0.05f);
+        _lastWallUsec = nowUsec;
 
-        // Micro-hitstop handling (uses real unscaled time)
-        if (_hitstopRemaining > 0f)
+        // Micro-hitstop handling (uses real unscaled wall time)
+        if (_hitstopRemaining > 0f && !IsPaused)
         {
-            _hitstopRemaining -= dt / MathF.Max(0.02f, (float)Engine.TimeScale);
+            _hitstopRemaining -= wallDt;
             if (_hitstopRemaining <= 0f)
             {
                 _hitstopRemaining = 0f;
@@ -100,23 +127,27 @@ public partial class SandboxServices : Node
             }
         }
 
-        float simDt = MathF.Min(dt, 0.05f);
-        if (TimeRewind is { IsRewinding: true })
+        bool simRunning = !IsPaused || _singleStepTicksRemaining > 0;
+        if (simRunning)
         {
-            float rwSpeed = TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw
-                ? MathF.Max(0.25f, rw.RewindSpeedMultiplier)
-                : 1.8f;
-            SimTime = MathF.Max(0f, SimTime - simDt * rwSpeed);
-        }
-        else
-        {
-            SimTime += simDt;
-        }
+            float simDt = MathF.Min(dt, 0.05f);
+            if (TimeRewind is { IsRewinding: true })
+            {
+                float rwSpeed = TimeRewind is DestructionSandbox.Rewind.TimeRewindEngine rw
+                    ? MathF.Max(0.25f, rw.RewindSpeedMultiplier)
+                    : 1.8f;
+                SimTime = MathF.Max(0f, SimTime - simDt * rwSpeed);
+            }
+            else
+            {
+                SimTime += simDt;
+            }
 
-        RenderingServer.GlobalShaderParameterSet("u_sim_time", SimTime);
+            RenderingServer.GlobalShaderParameterSet("u_sim_time", SimTime);
+        }
 
         // Update 33ms Emergency Frame Governor
-        float unscaledDt = Engine.TimeScale > 0.01 ? dt / (float)Engine.TimeScale : dt;
+        float unscaledDt = wallDt > 0.0001f ? wallDt : (Engine.TimeScale > 0.01 ? dt / (float)Engine.TimeScale : dt);
         Governor.RecordFrame(unscaledDt);
 
         // Update continuous audio mix
@@ -125,7 +156,7 @@ public partial class SandboxServices : Node
             FluidWater?.ActiveParticleCount ?? 0,
             0f,
             TimeRewind?.IsRewinding ?? false,
-            (float)Engine.TimeScale
+            IsPaused ? 0f : (float)Engine.TimeScale
         );
     }
 
@@ -145,21 +176,112 @@ public partial class SandboxServices : Node
         Audio?.PlayUiClick(1.12f);
     }
 
-    public void ToggleStressOverlay()
+    public void SetStressOverlay(bool enabled, bool showToast = true)
     {
-        StressOverlayEnabled = !StressOverlayEnabled;
+        StressOverlayEnabled = enabled;
         RenderingServer.GlobalShaderParameterSet("u_stress_view", StressOverlayEnabled ? 1.0f : 0.0f);
         Structural?.UpdateStressOverlay(StressOverlayEnabled);
         StressOverlayChanged?.Invoke(StressOverlayEnabled);
-        StatusToastRequested?.Invoke(StressOverlayEnabled ? "Stress View ON (V)" : "Stress View OFF");
+        if (showToast)
+            StatusToastRequested?.Invoke(StressOverlayEnabled ? "Structural Stress X-Ray ON (V)" : "Structural Stress X-Ray OFF");
+    }
+
+    public void ToggleStressOverlay() => SetStressOverlay(!StressOverlayEnabled, showToast: true);
+
+    public void SetTimeScale(float scale, bool showToast = true)
+    {
+        float clamped = Math.Clamp(scale, 0.1f, 1.0f);
+        if (clamped < 0.99f)
+            _lastSlowMoScale = clamped;
+
+        TimeScale = clamped;
+        _singleStepTicksRemaining = 0;
+        if (IsPaused)
+        {
+            IsPaused = false;
+            SceneTree? tree = GetTree();
+            if (tree != null) tree.Paused = false;
+        }
+
+        _hitstopRemaining = 0f;
+        ApplyTimeScale();
+        SlowMoChanged?.Invoke(SlowMoEnabled);
+        TimeScaleChanged?.Invoke(TimeScale, IsPaused);
+
+        if (showToast)
+        {
+            string label = TimeScale >= 0.99f ? "Real-Time 1.0x" : $"Slow-Mo {TimeScale:0.##}x";
+            StatusToastRequested?.Invoke(label);
+        }
     }
 
     public void ToggleSlowMo()
     {
-        SlowMoEnabled = !SlowMoEnabled;
+        if (IsPaused)
+        {
+            SetPaused(false, showToast: true);
+            return;
+        }
+
+        if (SlowMoEnabled)
+            SetTimeScale(1.0f);
+        else
+            SetTimeScale(_lastSlowMoScale);
+    }
+
+    public void CycleSlowMoSpeed(int direction)
+    {
+        if (direction == 0) return;
+
+        int closestIdx = SlowMoPresets.Length - 1;
+        float bestDiff = float.MaxValue;
+        for (int i = 0; i < SlowMoPresets.Length; i++)
+        {
+            float d = MathF.Abs(SlowMoPresets[i] - TimeScale);
+            if (d < bestDiff)
+            {
+                bestDiff = d;
+                closestIdx = i;
+            }
+        }
+
+        int nextIdx = Math.Clamp(closestIdx + Math.Sign(direction), 0, SlowMoPresets.Length - 1);
+        SetTimeScale(SlowMoPresets[nextIdx]);
+    }
+
+    public void SetPaused(bool paused, bool showToast = true)
+    {
+        IsPaused = paused;
+        _singleStepTicksRemaining = 0;
+        _hitstopRemaining = 0f;
+
+        SceneTree? tree = GetTree();
+        if (tree != null)
+            tree.Paused = paused;
+
         ApplyTimeScale();
-        SlowMoChanged?.Invoke(SlowMoEnabled);
-        StatusToastRequested?.Invoke(SlowMoEnabled ? "Slow-Mo 0.25x" : "Real-Time 1.0x");
+        TimeScaleChanged?.Invoke(TimeScale, IsPaused);
+        if (showToast)
+            StatusToastRequested?.Invoke(paused ? "Simulation Paused (P · '.' Step Frame)" : $"Resumed ({TimeScale:0.##}x)");
+    }
+
+    public void TogglePause() => SetPaused(!IsPaused, showToast: true);
+
+    public void StepSingleFrame()
+    {
+        if (!IsPaused)
+        {
+            SetPaused(true, showToast: true);
+            return;
+        }
+
+        _singleStepTicksRemaining = 1;
+        _hitstopRemaining = 0f;
+        Engine.TimeScale = 1.0;
+        SceneTree? tree = GetTree();
+        if (tree != null)
+            tree.Paused = false;
+        StatusToastRequested?.Invoke("Stepped +1 Physics Frame");
     }
 
     public void ToggleHudVisible()
@@ -176,15 +298,15 @@ public partial class SandboxServices : Node
 
     public void TriggerMicroHitstop(float realSeconds = 0.04f)
     {
-        if (TimeRewind is { IsRewinding: true }) return;
+        if (IsPaused || (TimeRewind is { IsRewinding: true })) return;
         _hitstopRemaining = MathF.Max(_hitstopRemaining, realSeconds);
-        Engine.TimeScale = 0.06;
+        Engine.TimeScale = Math.Min(0.06, TimeScale * 0.45);
     }
 
     private void ApplyTimeScale()
     {
-        if (_hitstopRemaining > 0f) return;
-        Engine.TimeScale = SlowMoEnabled ? 0.25 : 1.0;
+        if (_hitstopRemaining > 0f && !IsPaused) return;
+        Engine.TimeScale = TimeScale;
     }
 
     public void ApplyQualityTier(QualityTier tier)
@@ -538,13 +660,46 @@ public partial class SandboxServices : Node
         return totalErased;
     }
 
+    public DestructionSandbox.Voxel.SandboxMapKind ActiveMap { get; private set; } = DestructionSandbox.Voxel.SandboxMapKind.StudioCity;
+    public event Action<DestructionSandbox.Voxel.SandboxMapKind>? MapChanged;
+
+    public void LoadPresetMap(DestructionSandbox.Voxel.SandboxMapKind map, bool showToast = true)
+    {
+        if (Structural is not IVoxelSandboxEngine voxel)
+            return;
+
+        if (IsPaused)
+            SetPaused(false, showToast: false);
+
+        ElementalFire?.ExtinguishAll();
+        FluidWater?.ClearAllWater();
+        Props?.ClearProps();
+        TimeRewind?.ClearHistory();
+        DestructionSandbox.Tools.ToolController.Instance?.ClearAllToolState();
+
+        var layout = voxel.StampPresetMap(map);
+        ActiveMap = map;
+
+        Camera?.ResetView();
+        Camera?.SetLensMode(Catalog.Atmosphere.LensMode);
+        Camera?.FocusOn(
+            new Vector3(layout.DefaultCameraTarget.X, layout.DefaultCameraTarget.Y, layout.DefaultCameraTarget.Z),
+            layout.DefaultOrthoSize);
+
+        MapChanged?.Invoke(map);
+        Audio?.PlayUiClick(1.04f);
+        if (showToast)
+            StatusToastRequested?.Invoke($"Map: {layout.DisplayName} ({voxel.TotalSolidVoxels:N0} breakable voxels)");
+    }
+
     public void QuickSaveSnapshot()
     {
         if (Structural == null) return;
         if (Structural is IVoxelSandboxEngine voxel)
         {
             Audio?.PlayUiClick(1.25f);
-            StatusToastRequested?.Invoke($"Voxel City Ready ({voxel.TotalSolidVoxels:N0} voxels) [F9 Reset]");
+            string mapName = DestructionSandbox.Voxel.PresetMapBuilder.GetDisplayName(ActiveMap);
+            StatusToastRequested?.Invoke($"{mapName} Ready ({voxel.TotalSolidVoxels:N0} voxels) [F9 Reset]");
             return;
         }
         _quickSnapshot = Structural.ExportToBlueprint("quick_snapshot", "arena");
@@ -566,13 +721,16 @@ public partial class SandboxServices : Node
     {
         if (Structural is IVoxelSandboxEngine voxel)
         {
+            if (IsPaused)
+                SetPaused(false, showToast: false);
             ElementalFire?.ExtinguishAll();
             FluidWater?.ClearAllWater();
             Props?.ClearProps();
             TimeRewind?.ClearHistory();
-            voxel.StampVoxelShowcaseCity();
+            DestructionSandbox.Tools.ToolController.Instance?.ClearAllToolState();
+            var layout = voxel.StampPresetMap(ActiveMap);
             Audio?.PlayUiClick(0.88f);
-            StatusToastRequested?.Invoke($"Voxel City Restored ({voxel.TotalSolidVoxels:N0} voxels) [F9]");
+            StatusToastRequested?.Invoke($"{layout.DisplayName} Restored ({voxel.TotalSolidVoxels:N0} voxels) [F9]");
             return;
         }
 
