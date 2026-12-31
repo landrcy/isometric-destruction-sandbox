@@ -209,11 +209,13 @@ public partial class SandboxBootstrapper : Node3D
         string? godHandArenaVideoDir = ParseCliDirArg("--record-video-godhand-arena");
         string? plasmaSawVideoDir = ParseCliDirArg("--record-video-plasmasaw");
         string? mapsFeaturesVideoDir = ParseCliDirArg("--record-video-maps-features");
+        string? superWeaponsVideoDir = ParseCliDirArg("--record-video-superweapons");
         bool isWeaponsShowcaseLaunch = !string.IsNullOrWhiteSpace(weaponsVideoDir) || !string.IsNullOrWhiteSpace(weaponsVerifyDir);
         bool isMolotovShowcaseLaunch = !isWeaponsShowcaseLaunch && !string.IsNullOrWhiteSpace(molotovVideoDir);
         bool isGodHandArenaLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !string.IsNullOrWhiteSpace(godHandArenaVideoDir);
         bool isPlasmaSawLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !string.IsNullOrWhiteSpace(plasmaSawVideoDir);
         bool isMapsFeaturesLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !isPlasmaSawLaunch && !string.IsNullOrWhiteSpace(mapsFeaturesVideoDir);
+        bool isSuperWeaponsLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !isPlasmaSawLaunch && !isMapsFeaturesLaunch && !string.IsNullOrWhiteSpace(superWeaponsVideoDir);
         if (isWeaponsShowcaseLaunch)
         {
             _videoWeaponsChapter = ParseCliIntArg("--weapons-chapter", 0);
@@ -238,6 +240,11 @@ public partial class SandboxBootstrapper : Node3D
         {
             _videoMapsChapter = ParseCliIntArg("--maps-chapter", 0);
             InitializeMapsFeaturesShowcase(services);
+        }
+        else if (isSuperWeaponsLaunch)
+        {
+            _videoSuperWeaponsChapter = ParseCliIntArg("--superweapons-chapter", 0);
+            InitializeSuperWeaponsVehiclesShowcase(services);
         }
         else
         {
@@ -351,6 +358,23 @@ public partial class SandboxBootstrapper : Node3D
             services.ApplyQualityTier(QualityTier.High);
             ApplySoftwareCaptureRenderBoost();
             GD.Print($"[SandboxBootstrapper] Maps/Slow-Mo/Stress Showcase capture armed (chapter={_videoMapsChapter}, {_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
+            return;
+        }
+
+        if (isSuperWeaponsLaunch)
+        {
+            _recordVideoDir = superWeaponsVideoDir;
+            Directory.CreateDirectory(_recordVideoDir!);
+            _recordingVideo = true;
+            _videoSuperWeaponsMode = true;
+            _videoTargetFrames = GetSuperWeaponsChapterFrameCount(_videoSuperWeaponsChapter);
+            _videoFrame = 0;
+            _videoSavedFrames = 0;
+            services.SuppressToolHoverPreviews = true;
+            services.Governor.AutoGovernorEnabled = false;
+            services.ApplyQualityTier(QualityTier.High);
+            ApplySoftwareCaptureRenderBoost();
+            GD.Print($"[SandboxBootstrapper] SuperWeapons & Voxel Vehicles Showcase capture armed (chapter={_videoSuperWeaponsChapter}, {_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
             return;
         }
 
@@ -853,6 +877,10 @@ public partial class SandboxBootstrapper : Node3D
         else if (_videoMapsFeaturesMode)
         {
             StepMapsFeaturesVideoTimeline(services, f);
+        }
+        else if (_videoSuperWeaponsMode)
+        {
+            StepSuperWeaponsVideoTimeline(services, f);
         }
         else if (_videoC4Mode)
         {

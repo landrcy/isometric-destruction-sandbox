@@ -484,7 +484,7 @@ public static class VoxelGreedyMesher
                     {
                         int cellIdx = dvIdx + (u + 1) * stepU;
                         VoxelCell cell = padded[cellIdx];
-                        if (cell.IsAir)
+                        if (cell.IsAir || IsTireWedge(cell))
                         {
                             mask[maskRow + u] = 0u;
                             continue;
@@ -493,7 +493,8 @@ public static class VoxelGreedyMesher
                         int frontIdx = cellIdx + stepFront;
                         VoxelCell front = padded[frontIdx];
 
-                        bool exposed = cell.IsOpaque ? !front.IsOpaque : front.IsAir;
+                        bool frontBlocks = front.IsOpaque && !IsTireWedge(front);
+                        bool exposed = cell.IsOpaque ? !frontBlocks : front.IsAir;
                         if (!exposed)
                         {
                             mask[maskRow + u] = 0u;
@@ -608,6 +609,163 @@ public static class VoxelGreedyMesher
                 }
             }
         }
+
+        // Pass 2: Emit true 45-degree beveled diagonal wheel wedges for RubberTire corners (ColorVar 241..248)
+        EmitDiagonalWheelWedges(padded, sx, sy, sz, minX, maxX, minY, maxY, minZ, maxZ, originOffset, scratch);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsTireWedge(VoxelCell c) =>
+        c.Material == VoxelMaterial.RubberTire && c.ColorVar >= 241 && c.ColorVar <= 248;
+
+    private static void EmitDiagonalWheelWedges(
+        VoxelCell[] padded,
+        int sx, int sy, int sz,
+        int minX, int maxX, int minY, int maxY, int minZ, int maxZ,
+        Vector3 originOffset,
+        MeshScratch scratch)
+    {
+        int px = sx + 2;
+        int py = sy + 2;
+        int strideY = px;
+        int strideZ = px * py;
+        const float s = VoxelConstants.VoxelSize;
+
+        for (int z = minZ; z <= maxZ; z++)
+        {
+            int zOff = (z + 1) * strideZ;
+            for (int y = minY; y <= maxY; y++)
+            {
+                int yzOff = zOff + (y + 1) * strideY;
+                for (int x = minX; x <= maxX; x++)
+                {
+                    VoxelCell cell = padded[yzOff + (x + 1)];
+                    if (!IsTireWedge(cell)) continue;
+
+                    Vector3 b = new Vector3(x * s, y * s, z * s) + originOffset;
+                    Vector3 albedo = VoxelMaterialTable.EvaluateAlbedo(cell.Material, 90, cell.CharLevel, cell.SootLevel);
+                    ref readonly var props = ref VoxelMaterialTable.Get(cell.Material);
+                    Vector4 custom0 = new(props.Roughness, props.Metallic, cell.CharLevel / 15.0f, PackCustomStateFlag(cell.IsBurning, cell.IsStressed));
+                    Vector2 uv2 = new((int)cell.Material / 31.0f, cell.IsStressed ? 14f / 15f : 0f);
+
+                    // 241..244: Z-axle wheel (bevel slope in XY plane); 245..248: X-axle wheel (bevel slope in ZY plane)
+                    int code = cell.ColorVar - 241; // 0..7
+                    bool zAxle = code < 4;
+                    int corner = code & 3; // 0: +A,+Y cut; 1: -A,+Y cut; 2: +A,-Y cut; 3: -A,-Y cut
+
+                    // Build the 3 vertices (q0, q1, q2) of the right triangle in the (A, Y) plane, where A = X (zAxle) or Z (!zAxle)
+                    // corner 0 (+A,+Y outer clipped -> triangle keeps (0,0), (s,0), (0,s), diagonal faces (+A,+Y))
+                    // corner 1 (-A,+Y outer clipped -> triangle keeps (0,0), (s,0), (s,s), diagonal faces (-A,+Y))
+                    // corner 2 (+A,-Y outer clipped -> triangle keeps (0,0), (s,s), (0,s), diagonal faces (+A,-Y))
+                    // corner 3 (-A,-Y outer clipped -> triangle keeps (s,0), (s,s), (0,s), diagonal faces (-A,-Y))
+                    Vector2 t0, t1, t2, diagN2;
+                    switch (corner)
+                    {
+                        case 0: t0 = new(0, 0); t1 = new(s, 0); t2 = new(0, s); diagN2 = Vector2.Normalize(new(1, 1)); break;
+                        case 1: t0 = new(0, 0); t1 = new(s, 0); t2 = new(s, s); diagN2 = Vector2.Normalize(new(-1, 1)); break;
+                        case 2: t0 = new(0, 0); t1 = new(s, s); t2 = new(0, s); diagN2 = Vector2.Normalize(new(1, -1)); break;
+                        default: t0 = new(s, 0); t1 = new(s, s); t2 = new(0, s); diagN2 = Vector2.Normalize(new(-1, -1)); break;
+                    }
+
+                    Vector3 MakePt(Vector2 ay, float depth) => zAxle
+                        ? new Vector3(b.X + ay.X, b.Y + ay.Y, b.Z + depth)
+                        : new Vector3(b.X + depth, b.Y + ay.Y, b.Z + ay.X);
+
+                    Vector3 f0 = MakePt(t0, 0f);
+                    Vector3 f1 = MakePt(t1, 0f);
+                    Vector3 f2 = MakePt(t2, 0f);
+                    Vector3 r0 = MakePt(t0, s);
+                    Vector3 r1 = MakePt(t1, s);
+                    Vector3 r2 = MakePt(t2, s);
+
+                    Vector3 capNegN = zAxle ? -Vector3.UnitZ : -Vector3.UnitX;
+                    Vector3 capPosN = zAxle ? Vector3.UnitZ : Vector3.UnitX;
+                    Vector3 slopeN = zAxle ? new Vector3(diagN2.X, diagN2.Y, 0f) : new Vector3(0f, diagN2.Y, diagN2.X);
+
+                    // Two triangular side caps (tire sidewall faces)
+                    EmitWedgeTri(scratch, f0, f1, f2, capNegN, albedo, custom0, uv2);
+                    EmitWedgeTri(scratch, r0, r1, r2, capPosN, albedo, custom0, uv2);
+
+                    // Sloped 45° outer diagonal tire tread quad (always between the two non-right-angle vertices!)
+                    Vector3 dA0, dB0, dA1, dB1;
+                    Vector3 o1A0, o1B0, o1A1, o1B1, o1N;
+                    Vector3 o2A0, o2B0, o2A1, o2B1, o2N;
+                    switch (corner)
+                    {
+                        case 0: // right angle at (0,0)=t0; hypotenuse t1-t2
+                            dA0 = f1; dB0 = f2; dA1 = r1; dB1 = r2;
+                            o1A0 = f0; o1B0 = f1; o1A1 = r0; o1B1 = r1; o1N = -Vector3.UnitY;
+                            o2A0 = f0; o2B0 = f2; o2A1 = r0; o2B1 = r2; o2N = zAxle ? -Vector3.UnitX : -Vector3.UnitZ;
+                            break;
+                        case 1: // right angle at (s,0)=t1; hypotenuse t0-t2
+                            dA0 = f0; dB0 = f2; dA1 = r0; dB1 = r2;
+                            o1A0 = f0; o1B0 = f1; o1A1 = r0; o1B1 = r1; o1N = -Vector3.UnitY;
+                            o2A0 = f1; o2B0 = f2; o2A1 = r1; o2B1 = r2; o2N = zAxle ? Vector3.UnitX : Vector3.UnitZ;
+                            break;
+                        case 2: // right angle at (0,s)=t2; hypotenuse t0-t1
+                            dA0 = f0; dB0 = f1; dA1 = r0; dB1 = r1;
+                            o1A0 = f2; o1B0 = f1; o1A1 = r2; o1B1 = r1; o1N = Vector3.UnitY;
+                            o2A0 = f0; o2B0 = f2; o2A1 = r0; o2B1 = r2; o2N = zAxle ? -Vector3.UnitX : -Vector3.UnitZ;
+                            break;
+                        default: // right angle at (s,s)=t1; hypotenuse t0-t2
+                            dA0 = f0; dB0 = f2; dA1 = r0; dB1 = r2;
+                            o1A0 = f1; o1B0 = f2; o1A1 = r1; o1B1 = r2; o1N = Vector3.UnitY;
+                            o2A0 = f0; o2B0 = f1; o2A1 = r0; o2B1 = r1; o2N = zAxle ? Vector3.UnitX : Vector3.UnitZ;
+                            break;
+                    }
+
+                    // 45° diagonal bevel face + 2 orthogonal inner faces
+                    EmitWedgeQuad(scratch, dA0, dB0, dB1, dA1, slopeN, albedo, custom0, uv2);
+                    EmitWedgeQuad(scratch, o1A0, o1B0, o1B1, o1A1, o1N, albedo, custom0, uv2);
+                    EmitWedgeQuad(scratch, o2A0, o2B0, o2B1, o2A1, o2N, albedo, custom0, uv2);
+                }
+            }
+        }
+    }
+
+    private static void EmitWedgeQuad(
+        MeshScratch scratch,
+        Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3,
+        Vector3 outwardNormal,
+        Vector3 albedo, Vector4 custom0, Vector2 uv2)
+    {
+        EmitWedgeTri(scratch, p0, p1, p2, outwardNormal, albedo, custom0, uv2);
+        EmitWedgeTri(scratch, p0, p2, p3, outwardNormal, albedo, custom0, uv2);
+    }
+
+    private static void EmitWedgeTri(
+        MeshScratch scratch,
+        Vector3 a, Vector3 b, Vector3 c,
+        Vector3 outwardNormal,
+        Vector3 albedo, Vector4 custom0, Vector2 uv2)
+    {
+        // Godot ArrayMesh CW front-face convention: Cross(c - a, b - a) aligns with +outwardNormal
+        if (Vector3.Dot(Vector3.Cross(c - a, b - a), outwardNormal) < 0f)
+            (b, c) = (c, b);
+
+        int idx = scratch.OpaquePos.Count;
+        scratch.OpaquePos.Add(a);
+        scratch.OpaquePos.Add(b);
+        scratch.OpaquePos.Add(c);
+        scratch.OpaqueNrm.Add(outwardNormal);
+        scratch.OpaqueNrm.Add(outwardNormal);
+        scratch.OpaqueNrm.Add(outwardNormal);
+        Vector4 col = new(albedo, 0.92f);
+        scratch.OpaqueCol.Add(col);
+        scratch.OpaqueCol.Add(col);
+        scratch.OpaqueCol.Add(col);
+        scratch.OpaqueCustom0.Add(custom0);
+        scratch.OpaqueCustom0.Add(custom0);
+        scratch.OpaqueCustom0.Add(custom0);
+        scratch.OpaqueUv.Add(new Vector2(0f, 0f));
+        scratch.OpaqueUv.Add(new Vector2(1f, 0f));
+        scratch.OpaqueUv.Add(new Vector2(0f, 1f));
+        scratch.OpaqueUv2.Add(uv2);
+        scratch.OpaqueUv2.Add(uv2);
+        scratch.OpaqueUv2.Add(uv2);
+        scratch.OpaqueIdx.Add(idx);
+        scratch.OpaqueIdx.Add(idx + 1);
+        scratch.OpaqueIdx.Add(idx + 2);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

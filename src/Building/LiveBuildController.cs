@@ -483,10 +483,18 @@ public partial class LiveBuildController : Node3D, IBuildController
 
         if (mode == SandboxMode.PropPlace)
         {
-            if (services.Props == null) return;
             if (!TryResolvePropWorldPos(services, cam, out Vector3 worldPos)) return;
 
             string propId = string.IsNullOrWhiteSpace(services.SelectedPropId) ? "explosive_barrel" : services.SelectedPropId;
+            if (propId.StartsWith("vehicle_", StringComparison.OrdinalIgnoreCase) &&
+                services.Structural is IVoxelSandboxEngine voxelEngine)
+            {
+                voxelEngine.StampVoxelVehicle(propId, worldPos, RotYToDegrees(rotY), spawnEmbeddedFuelCores: true);
+                services.Audio?.PlayBuildSnap(overloaded: false);
+                return;
+            }
+
+            if (services.Props == null) return;
             services.Props.SpawnProp(propId, worldPos, RotYToDegrees(rotY));
             services.Audio?.PlayBuildSnap(overloaded: false);
         }

@@ -117,6 +117,15 @@ public interface IVoxelSandboxEngine : IStructuralEngine
         out int damagedSurvivingVoxels,
         bool solveConnectivityNow = true);
 
+    /// <summary>Flash-freezes solid voxels inside radiusMeters into brittle CryoIce that shatters like glass, extinguishing fire.</summary>
+    int ApplyCryoFreeze(Vector3 worldCenter, float radiusMeters, out int extinguishedCount);
+
+    /// <summary>Fires a vertical sky-to-ground Orbital Ion Cannon column vaporizing every material (including steel &amp; concrete) down to bedrock.</summary>
+    int ApplyOrbitalIonStrike(Vector3 targetGroundPos, float coreRadiusMeters, bool solveConnectivityNow = true);
+
+    /// <summary>Stamps a 100% breakable reference-replicated voxel vehicle ("sedan", "pickup", or "tanker") with 45° diagonal wedge wheels and returns embedded explosive fuel-core positions (for fuel tanker).</summary>
+    int StampVoxelVehicle(string vehicleKind, Vector3 worldPos, float yawDeg, bool spawnEmbeddedFuelCores = true);
+
     /// <summary>Returns true if the static voxel at worldPos is currently solid (used by attached C4 charges).</summary>
     bool IsStaticVoxelSolidAt(Vector3 worldPos);
 

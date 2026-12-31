@@ -295,6 +295,33 @@ void fragment() {
 		roughness = clamp(roughness + (0.5 - ring_streak) * 0.09, 0.45, 0.96);
 		bump_scale = vec3(10.0, 32.0, 10.0);
 		bump_strength = 0.18;
+	} else if (mat_id == 20) {
+		// CRYO ICE: Sparkling crystalline frost facets, internal glacial fracture veins & subtle cyan subsurface glow
+		float crystal = fbm3(gp * 10.0 + vec3(3.1, 7.4, 2.2));
+		float facet = noise3(gp * 34.0 + vec3(8.2, 1.9, 5.7));
+		float vein = 1.0 - smoothstep(0.0, 0.12, abs(crystal - 0.52));
+		vec3 deep_ice = srgb_to_linear(vec3(0.36, 0.74, 0.96));
+		vec3 frost_white = srgb_to_linear(vec3(0.86, 0.96, 1.00));
+		albedo = mix(deep_ice, frost_white, smoothstep(0.28, 0.78, crystal * 0.65 + facet * 0.35));
+		albedo = mix(albedo, frost_white, vein * 0.55);
+		roughness = clamp(0.10 + (1.0 - facet) * 0.18 + vein * 0.14, 0.06, 0.42);
+		metallic = 0.08;
+		bump_scale = vec3(36.0);
+		bump_strength = 0.20;
+	} else if (mat_id == 21 || mat_id == 22 || mat_id == 23) {
+		// AUTOMOTIVE CLEARCOAT & STAINLESS TANKER CHROME: Glossy low-roughness metallic micro-flake finish
+		float flake = noise3(gp * 68.0 + vec3(2.1, 5.3, 8.7));
+		albedo *= (0.95 + flake * 0.10);
+		roughness = clamp(roughness - 0.04 + flake * 0.05, 0.10, 0.34);
+		bump_scale = vec3(48.0);
+		bump_strength = 0.05;
+	} else if (mat_id == 24) {
+		// RUBBER TIRE: Deep matte vulcanized tread ridges
+		float tread = sin((gp.x + gp.y + gp.z) * 52.0) * 0.5 + 0.5;
+		albedo *= mix(0.82, 1.12, tread * 0.55 + n_fine * 0.45);
+		roughness = clamp(0.90 + (1.0 - tread) * 0.08, 0.80, 0.98);
+		bump_scale = vec3(44.0);
+		bump_strength = 0.26;
 	} else {
 		// CONCRETE / STEEL / ASPHALT / SHEET METAL: Crisp architectural micro-grain
 		float grain_signed = ((n_fine * 0.55 + n_micro * 0.25 * grain_fade + n_macro * 0.20) - 0.5) * 2.0;

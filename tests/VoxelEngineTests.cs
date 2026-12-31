@@ -1774,5 +1774,156 @@ public static class VoxelEngineTests
 
             return $"brickCut={brickCut} (topDetached={detachedTopVoxels}, scorched={brickScorched}), woodIgnited={woodIgnited.Count}, glassSeeds={glassSeeds.Count}, steelDamaged={steelDamaged}->severed={steelSevered}, 100% rewind";
         });
+
+        // 53. Superweapons: Orbital Ion Cannon, Cryo Freeze Ray/Bomb (glass-like CryoIce cascade), Guided Missile & Carpet Airstrike
+        runner.Run(Suite, "SuperWeapons_OrbitalIon_CryoFreezeGlassCascade_GuidedMissileSteeringAndRewind", () =>
+        {
+            // Verify pure deterministic superweapon formulas
+            Assert.True(DestructionSandbox.Tools.SuperWeaponMath.EvaluateIonChargeProgress(0.39f) > 0.45f, "Ion charge ramp halfway");
+            Assert.True(DestructionSandbox.Tools.SuperWeaponMath.EvaluateIonBeamRadius(0.6f) >= 2.0f, "Ion beam peak radius");
+            Assert.Equal(0f, DestructionSandbox.Tools.SuperWeaponMath.EvaluateIonBeamRadius(2.0f), "Ion beam cleanly extinguished after duration");
+
+            Vector3 steered = DestructionSandbox.Tools.SuperWeaponMath.SteerMissileVelocity(
+                new Vector3(0f, 20f, 0f),
+                new Vector3(26.5f, 0f, 0f),
+                new Vector3(0f, 0f, 0f),
+                dt: 0.1f);
+            Assert.True(steered.Y < -3.0f, $"Guided missile must curve downward toward ground target (vy={steered.Y:F2})");
+            Vector3[] salvo = DestructionSandbox.Tools.SuperWeaponMath.ComputeAirstrikeSalvoTargets(Vector3.Zero, Vector3.UnitX);
+            Assert.Equal(3, salvo.Length, "Carpet airstrike salvo launches 3 missiles");
+            Assert.True(Vector3.Distance(salvo[0], salvo[2]) > 6.5f, "Carpet airstrike salvo spreads across strike corridor");
+
+            var world = new VoxelWorldCore();
+            // Build a StructuralSteel + Concrete column at x=0..16, y=0..24, z=0..8 (unbreakable by normal light tools!)
+            for (int vx = 0; vx < 16; vx++)
+            {
+                for (int vy = 0; vy < 24; vy++)
+                {
+                    for (int vz = 0; vz < 8; vz++)
+                    {
+                        VoxelMaterial m = (vy % 4 == 0) ? VoxelMaterial.StructuralSteel : VoxelMaterial.Concrete;
+                        world.SetVoxel(new VoxelCoord(vx, vy, vz), VoxelCell.Create(m, 0, 128, 1));
+                    }
+                }
+            }
+            // Build a Brick wall at x=40..56, y=0..14, z=0..2 for CryoFreeze -> brittle CryoIce glass-shatter cascade test
+            for (int vx = 40; vx < 56; vx++)
+            {
+                for (int vy = 0; vy < 14; vy++)
+                {
+                    for (int vz = 0; vz < 2; vz++)
+                    {
+                        world.SetVoxel(new VoxelCoord(vx, vy, vz), VoxelCell.Create(VoxelMaterial.Brick, (ushort)(100 + vx / 4 + vy * 10), 120, 2));
+                    }
+                }
+            }
+
+            int initSolid = world.SolidVoxelCount;
+
+            // 1) Orbital Ion Cannon vaporizes straight through StructuralSteel & Concrete down to y=0!
+            int ionVaporized = VoxelDestructionSolver.ApplyOrbitalIonColumn(
+                world,
+                new Vector3(1.0f, 0f, 0.5f),
+                coreRadiusMeters: 0.75f,
+                simTime: 1.0f,
+                out int rimScorched);
+            Assert.Greater(ionVaporized, 800, $"Orbital Ion column must vaporize steel & concrete all the way down (got {ionVaporized})");
+            Assert.Greater(rimScorched, 100, $"Orbital Ion rim must scorch surrounding column (got {rimScorched})");
+            Assert.False(world.GetVoxel(new VoxelCoord(8, 0, 4)).IsSolid, "Orbital Ion beam must punch cleanly to ground level y=0");
+            Assert.False(world.GetVoxel(new VoxelCoord(8, 20, 4)).IsSolid, "Orbital Ion beam must punch cleanly through roof y=20");
+
+            // 2) Cryo Freeze converts tough Brick wall into brittle CryoIce that shatters in connected waves like Glass!
+            int frozenCount = VoxelDestructionSolver.ApplyCryoFreeze(
+                world,
+                new Vector3(6.0f, 0.9f, 0.125f),
+                radiusMeters: 1.45f,
+                simTime: 1.5f,
+                out _);
+            Assert.Greater(frozenCount, 240, $"CryoFreeze must freeze brick wall into CryoIce (got {frozenCount})");
+            Assert.Equal(VoxelMaterial.CryoIce, world.GetVoxel(new VoxelCoord(48, 7, 1)).Material, "Center voxel must be CryoIce");
+
+            var blastClusters = new List<DetachedVoxelCluster>();
+            var brokenIceSeeds = new List<VoxelCoord>();
+            int cryoBroken = VoxelDestructionSolver.ApplyBlast(
+                world,
+                new Vector3(6.0f, 0.9f, 0.125f),
+                radiusMeters: 0.55f,
+                peakPressureKpa: 55f, // Gentle tap — would NEVER break normal Brick, but shatters CryoIce like Glass!
+                impulseStrength: 6f,
+                simTime: 2.0f,
+                blastClusters,
+                outBrokenGlassCoords: brokenIceSeeds);
+            Assert.Greater(cryoBroken, 12, $"Gentle 55 kPa tap must shatter brittle CryoIce (got {cryoBroken})");
+            Assert.Greater(brokenIceSeeds.Count, 8, $"Shattered CryoIce must emit connected glass/ice cascade seeds (got {brokenIceSeeds.Count})");
+
+            var cascadeWaves = new List<List<VoxelCoord>>();
+            int rippled = VoxelDestructionSolver.CollectConnectedGlassCascadeWaves(world, brokenIceSeeds.ToArray(), cascadeWaves, maxVoxels: 512, maxWaves: 5);
+            Assert.Greater(rippled, 32, $"Connected CryoIce ripple cascade must propagate across the remaining frozen wall (got {rippled})");
+            int waveShattered = 0;
+            for (int w = 0; w < cascadeWaves.Count; w++)
+                waveShattered += VoxelDestructionSolver.ShatterGlassWave(world, cascadeWaves[w], new Vector3(6.0f, 0.9f, 0.125f), Vector3.UnitZ, 6f, 2.1f + w * 0.05f, blastClusters);
+            Assert.Equal(rippled, waveShattered, "Every rippled CryoIce voxel must shatter cleanly in ShatterGlassWave");
+            Assert.Greater(cryoBroken + waveShattered, 220, $"Direct tap + ripple cascade must shatter the entire frozen CryoIce wall (total={cryoBroken + waveShattered})");
+
+            // 3) Lossless Time Rewind restores 100% of Orbital Ion + CryoFreeze + Shattered CryoIce!
+            world.CommitAtTime(0.5f);
+            Assert.Equal(initSolid, world.SolidVoxelCount, "Time Rewind must restore 100% of Orbital Ion & CryoIce voxels");
+            Assert.Equal(VoxelMaterial.Brick, world.GetVoxel(new VoxelCoord(48, 7, 1)).Material, "Rewind must revert CryoIce back to original Brick");
+
+            return $"ionVaporized={ionVaporized} (rim={rimScorched}), cryoFrozen={frozenCount}, gentleTapBroken={cryoBroken}, iceCascade={waveShattered}, 100% rewind";
+        });
+
+        // 54. Breakable Voxel Vehicles (Sedan, Pickup, Fuel Tanker): 0 floating voxels, 45° diagonal wedge wheels, fuel cores & rewind
+        runner.Run(Suite, "VoxelVehicles_SedanPickupFuelTanker_ZeroFloating_DiagonalWheelWedges_AndRewind", () =>
+        {
+            string[] kinds = ["sedan", "pickup", "tanker"];
+            float[] yaws = [0f, 90f, 180f];
+            var summary = new List<string>(3);
+
+            for (int i = 0; i < kinds.Length; i++)
+            {
+                var world = new VoxelWorldCore();
+                var res = VoxelVehicleBuilder.StampVehicle(world, kinds[i], new Vector3(0f, 0f, 0f), yawDeg: yaws[i], buildingId: (ushort)(910 + i));
+                Assert.Greater(res.VoxelsPlaced, 1200, $"Vehicle '{kinds[i]}' must stamp detailed micro-voxel geometry");
+
+                if (kinds[i] == "tanker")
+                    Assert.Equal(2, res.EmbeddedFuelCoreWorldPositions.Length, "Fuel Tanker must expose 2 embedded explosive fuel tank cores");
+
+                // 0 floating voxels! Every single voxel of every vehicle must be 6-neighbor grounded through its wheels!
+                var floating = new List<DetachedVoxelCluster>();
+                int detached = VoxelStructuralSolver.SolveConnectivity(world, world.DirtyChunks, 0f, floating);
+                Assert.Equal(0, detached, $"Vehicle '{kinds[i]}' (yaw={yaws[i]}°) must have ZERO floating voxels (detached={detached}, clusters={floating.Count})");
+
+                // Verify VoxelGreedyMesher emits true 45° diagonal wedge normals (non-axis-aligned!) on the vehicle wheels
+                int diagonalWedgeTris = 0;
+                int totalChunkVerts = 0;
+                foreach (var kv in world.Chunks)
+                {
+                    VoxelMeshData mesh = VoxelGreedyMesher.BuildChunkMesh(world, kv.Key);
+                    totalChunkVerts += mesh.OpaqueNormals.Length;
+                    for (int n = 0; n < mesh.OpaqueNormals.Length; n++)
+                    {
+                        Vector3 nrm = mesh.OpaqueNormals[n];
+                        float maxComp = MathF.Max(MathF.Abs(nrm.X), MathF.Max(MathF.Abs(nrm.Y), MathF.Abs(nrm.Z)));
+                        if (maxComp < 0.90f) // 45-degree diagonal bevel slope normal (~0.707, 0.707, 0)!
+                            diagonalWedgeTris++;
+                    }
+                }
+                Assert.Greater(diagonalWedgeTris, 24, $"Vehicle '{kinds[i]}' wheels must emit true 45° diagonal wedge bevel faces (got {diagonalWedgeTris} bevel verts)");
+
+                // Verify vehicle is 100% destructible & lossless rewind restores every single voxel!
+                int beforeBlast = world.SolidVoxelCount;
+                var blastOut = new List<DetachedVoxelCluster>();
+                int blasted = VoxelDestructionSolver.ApplyBlast(world, new Vector3(0f, 0.8f, 0f), 2.2f, 520f, 16f, simTime: 1.0f, blastOut);
+                Assert.Greater(blasted, 150, $"Vehicle '{kinds[i]}' must break apart under explosions (broken={blasted})");
+                world.CommitAtTime(0.5f);
+                Assert.Equal(beforeBlast, world.SolidVoxelCount, $"Time Rewind must restore 100% of '{kinds[i]}' voxels");
+
+                summary.Add($"{kinds[i]}={res.VoxelsPlaced}vox(wedgeVerts={diagonalWedgeTris},float=0)");
+            }
+
+            return string.Join(", ", summary);
+        });
     }
 }
+

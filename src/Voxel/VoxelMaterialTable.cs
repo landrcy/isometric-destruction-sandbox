@@ -279,6 +279,66 @@ public static class VoxelMaterialTable
             AltColorRgb: new Vector3(0.32f, 0.41f, 0.30f),
             Roughness: 0.90f, Metallic: 0.01f,
             HasMortarUnitSeams: true, HasGrainUnitSeams: false, AudioBankId: "concrete"));
+
+        // CRYO ICE: Flash-frozen brittle crystalline ice — shatters like glass in connected cascades!
+        Register(new VoxelMaterialProps(
+            VoxelMaterial.CryoIce, "glass", "Cryo Ice",
+            DensityKgPerM3: 920f, DurabilityHp: 16f,
+            MortarSeamThresholdKpa: 10f, InternalFractureKpa: 14f,
+            CompressionLimitKpa: 28f, CantileverSpanMeters: 0.90f,
+            Flammability: 0f, BurnTimeSec: 0f, ThermalConductivity: 0.40f,
+            BaseColorRgb: new Vector3(0.66f, 0.90f, 0.99f),
+            AltColorRgb: new Vector3(0.42f, 0.78f, 0.96f),
+            Roughness: 0.14f, Metallic: 0.08f,
+            HasMortarUnitSeams: false, HasGrainUnitSeams: false, AudioBankId: "glass"));
+
+        // CAR PAINT RED: Glossy automotive crimson clearcoat (Sedan & Tanker safety stripes)
+        Register(new VoxelMaterialProps(
+            VoxelMaterial.CarPaintRed, "steel", "Crimson Auto Body",
+            DensityKgPerM3: 1450f, DurabilityHp: 115f,
+            MortarSeamThresholdKpa: 68f, InternalFractureKpa: 138f,
+            CompressionLimitKpa: 520f, CantileverSpanMeters: 2.60f,
+            Flammability: 0.15f, BurnTimeSec: 9.0f, ThermalConductivity: 0.65f,
+            BaseColorRgb: new Vector3(0.76f, 0.12f, 0.12f),
+            AltColorRgb: new Vector3(0.56f, 0.07f, 0.08f),
+            Roughness: 0.20f, Metallic: 0.48f,
+            HasMortarUnitSeams: false, HasGrainUnitSeams: false, AudioBankId: "steel"));
+
+        // CAR PAINT BLUE: Metallic deep cobalt automotive body (Pickup Truck)
+        Register(new VoxelMaterialProps(
+            VoxelMaterial.CarPaintBlue, "steel", "Cobalt Auto Body",
+            DensityKgPerM3: 1520f, DurabilityHp: 135f,
+            MortarSeamThresholdKpa: 82f, InternalFractureKpa: 158f,
+            CompressionLimitKpa: 580f, CantileverSpanMeters: 2.75f,
+            Flammability: 0.12f, BurnTimeSec: 9.5f, ThermalConductivity: 0.65f,
+            BaseColorRgb: new Vector3(0.11f, 0.30f, 0.60f),
+            AltColorRgb: new Vector3(0.08f, 0.21f, 0.44f),
+            Roughness: 0.22f, Metallic: 0.52f,
+            HasMortarUnitSeams: false, HasGrainUnitSeams: false, AudioBankId: "steel"));
+
+        // CAR PAINT WHITE / CHROME: Pearl-white semi cab & gleaming brushed stainless tanker body
+        Register(new VoxelMaterialProps(
+            VoxelMaterial.CarPaintWhite, "steel", "Chrome / White Auto",
+            DensityKgPerM3: 1850f, DurabilityHp: 145f,
+            MortarSeamThresholdKpa: 88f, InternalFractureKpa: 170f,
+            CompressionLimitKpa: 640f, CantileverSpanMeters: 2.85f,
+            Flammability: 0.05f, BurnTimeSec: 12.0f, ThermalConductivity: 0.72f,
+            BaseColorRgb: new Vector3(0.92f, 0.93f, 0.95f),
+            AltColorRgb: new Vector3(0.68f, 0.72f, 0.77f),
+            Roughness: 0.20f, Metallic: 0.66f,
+            HasMortarUnitSeams: false, HasGrainUnitSeams: false, AudioBankId: "steel"));
+
+        // RUBBER TIRE: Deep matte vulcanized tread rubber for diagonal beveled vehicle wheels
+        Register(new VoxelMaterialProps(
+            VoxelMaterial.RubberTire, "wood", "Rubber Tire",
+            DensityKgPerM3: 1120f, DurabilityHp: 72f,
+            MortarSeamThresholdKpa: 44f, InternalFractureKpa: 86f,
+            CompressionLimitKpa: 420f, CantileverSpanMeters: 1.60f,
+            Flammability: 0.55f, BurnTimeSec: 11.0f, ThermalConductivity: 0.25f,
+            BaseColorRgb: new Vector3(0.11f, 0.12f, 0.14f),
+            AltColorRgb: new Vector3(0.08f, 0.09f, 0.10f),
+            Roughness: 0.92f, Metallic: 0.02f,
+            HasMortarUnitSeams: false, HasGrainUnitSeams: false, AudioBankId: "concrete"));
     }
 
     private static void Register(VoxelMaterialProps props)
@@ -320,6 +380,11 @@ public static class VoxelMaterialTable
         VoxelMaterial.LeafFoliage => new Vector3(0.32f, 0.54f, 0.22f),
         VoxelMaterial.MossyStone => new Vector3(0.56f, 0.60f, 0.52f),
         VoxelMaterial.Glass => new Vector3(0.76f, 0.86f, 0.92f),
+        VoxelMaterial.CryoIce => new Vector3(0.74f, 0.94f, 1.00f),
+        VoxelMaterial.CarPaintRed => new Vector3(0.78f, 0.22f, 0.20f),
+        VoxelMaterial.CarPaintBlue => new Vector3(0.24f, 0.42f, 0.72f),
+        VoxelMaterial.CarPaintWhite => new Vector3(0.84f, 0.86f, 0.90f),
+        VoxelMaterial.RubberTire => new Vector3(0.18f, 0.18f, 0.20f),
         VoxelMaterial.StructuralSteel or VoxelMaterial.RebarSteel or VoxelMaterial.SheetMetal => new Vector3(0.42f, 0.45f, 0.50f),
         VoxelMaterial.Asphalt or VoxelMaterial.RoofShingle => new Vector3(0.32f, 0.33f, 0.36f),
         _ => new Vector3(0.76f, 0.74f, 0.70f)

@@ -43,7 +43,10 @@ public enum ToolKind
     Dynamite = 9,
     AntimatterBomb = 10,
     Molotov = 11,
-    PlasmaSaw = 12
+    PlasmaSaw = 12,
+    OrbitalIon = 13,
+    CryoFreeze = 14,
+    GuidedMissile = 15
 }
 
 public enum WaterMode

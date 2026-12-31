@@ -213,7 +213,7 @@ public static class VoxelDestructionSolver
                                 ref readonly VoxelMaterialProps props = ref VoxelMaterialTable.Get(cell.Material);
                                 float noise = 1.0f + HashNoiseSigned(coord) * 0.16f;
 
-                                if (cell.Material == VoxelMaterial.Glass)
+                                if (cell.Material is VoxelMaterial.Glass or VoxelMaterial.CryoIce)
                                 {
                                     if (dist > glassRadius) continue;
                                     float uGlass = dist / glassRadius;
@@ -376,7 +376,7 @@ public static class VoxelDestructionSolver
                 if (removedCoords.Contains(s.Coord)) continue;
 
                 VoxelCell current = world.GetVoxel(s.Coord);
-                if (current.Material != VoxelMaterial.Glass) continue;
+                if (current.Material != VoxelMaterial.Glass && current.Material != VoxelMaterial.CryoIce) continue;
 
                 if (current.UnitId != 0)
                 {
@@ -396,8 +396,8 @@ public static class VoxelDestructionSolver
                 }
                 else
                 {
-                    // Flood-fill contiguous un-tagged glass pane up to 96 voxels.
-                    CollectContiguousMaterial(world, s.Coord, VoxelMaterial.Glass, unitScratch, maxCount: 96);
+                    // Flood-fill contiguous un-tagged glass or CryoIce patch up to 96 voxels.
+                    CollectContiguousMaterial(world, s.Coord, current.Material, unitScratch, maxCount: 96);
                     for (int g = 0; g < unitScratch.Count; g++)
                     {
                         VoxelCoord gc = unitScratch[g];
@@ -916,12 +916,13 @@ public static class VoxelDestructionSolver
         for (int i = 0; i < seedOrigins.Length; i++)
         {
             VoxelCoord seed = seedOrigins[i];
-            if (world.GetVoxel(seed).Material == VoxelMaterial.Glass && visited.Add(seed))
+            VoxelMaterial sm = world.GetVoxel(seed).Material;
+            if ((sm == VoxelMaterial.Glass || sm == VoxelMaterial.CryoIce) && visited.Add(seed))
             {
                 queue.Enqueue((seed, 0));
             }
 
-            // Expand 26-connected neighbors immediately around broken glass seeds (already set to Air)
+            // Expand 26-connected neighbors immediately around broken glass/cryo-ice seeds (already set to Air)
             for (int dz = -1; dz <= 1; dz++)
             {
                 for (int dy = -1; dy <= 1; dy++)
@@ -930,7 +931,8 @@ public static class VoxelDestructionSolver
                     {
                         if (dx == 0 && dy == 0 && dz == 0) continue;
                         VoxelCoord n = new(seed.X + dx, seed.Y + dy, seed.Z + dz);
-                        if (world.GetVoxel(n).Material == VoxelMaterial.Glass && visited.Add(n))
+                        VoxelMaterial nm = world.GetVoxel(n).Material;
+                        if ((nm == VoxelMaterial.Glass || nm == VoxelMaterial.CryoIce) && visited.Add(n))
                         {
                             queue.Enqueue((n, 1));
                         }
@@ -947,7 +949,8 @@ public static class VoxelDestructionSolver
                 if (midMat is VoxelMaterial.SheetMetal or VoxelMaterial.StructuralSteel)
                 {
                     VoxelCoord far = mid + dir;
-                    if (world.GetVoxel(far).Material == VoxelMaterial.Glass && visited.Add(far))
+                    VoxelMaterial fm = world.GetVoxel(far).Material;
+                    if ((fm == VoxelMaterial.Glass || fm == VoxelMaterial.CryoIce) && visited.Add(far))
                     {
                         queue.Enqueue((far, 3));
                     }
@@ -968,7 +971,7 @@ public static class VoxelDestructionSolver
             if (discovered.Count >= maxVoxels)
                 break;
 
-            // 26-connected directly touching glass voxels
+            // 26-connected directly touching glass/cryo-ice voxels
             for (int dz = -1; dz <= 1; dz++)
             {
                 for (int dy = -1; dy <= 1; dy++)
@@ -977,7 +980,8 @@ public static class VoxelDestructionSolver
                     {
                         if (dx == 0 && dy == 0 && dz == 0) continue;
                         VoxelCoord next = new(curr.X + dx, curr.Y + dy, curr.Z + dz);
-                        if (!visited.Contains(next) && world.GetVoxel(next).Material == VoxelMaterial.Glass)
+                        VoxelMaterial nm = world.GetVoxel(next).Material;
+                        if (!visited.Contains(next) && (nm == VoxelMaterial.Glass || nm == VoxelMaterial.CryoIce))
                         {
                             visited.Add(next);
                             queue.Enqueue((next, dist + 1));
@@ -995,7 +999,8 @@ public static class VoxelDestructionSolver
                 if (midMat is VoxelMaterial.SheetMetal or VoxelMaterial.StructuralSteel)
                 {
                     VoxelCoord far = mid + dir;
-                    if (!visited.Contains(far) && world.GetVoxel(far).Material == VoxelMaterial.Glass)
+                    VoxelMaterial fm = world.GetVoxel(far).Material;
+                    if (!visited.Contains(far) && (fm == VoxelMaterial.Glass || fm == VoxelMaterial.CryoIce))
                     {
                         visited.Add(far);
                         queue.Enqueue((far, dist + 3));
@@ -1055,7 +1060,7 @@ public static class VoxelDestructionSolver
         {
             VoxelCoord c = waveCoords[i];
             VoxelCell cell = world.GetVoxel(c);
-            if (cell.Material != VoxelMaterial.Glass)
+            if (cell.Material != VoxelMaterial.Glass && cell.Material != VoxelMaterial.CryoIce)
                 continue;
 
             world.SetVoxel(c, VoxelCell.Air, recordMutation: true, simTime);
@@ -2587,6 +2592,202 @@ public static class VoxelDestructionSolver
             {
                 bestCount = matHistogram[m];
                 dominantCutMaterial = (VoxelMaterial)m;
+            }
+        }
+
+        return vaporized;
+    }
+
+    /// <summary>
+    /// Flash-freezes solid voxels inside <paramref name="radiusMeters"/> into brittle crystalline
+    /// <see cref="VoxelMaterial.CryoIce"/> (extinguishing fire &amp; clearing char/heat) so any subsequent
+    /// blast, impact, anvil, or tap shatters the frozen section like glass! 100% lossless rewind via recordMutation.
+    /// </summary>
+    public static int ApplyCryoFreeze(
+        VoxelWorldCore world,
+        Vector3 worldCenter,
+        float radiusMeters,
+        float simTime,
+        out int extinguishedBurningVoxels)
+    {
+        extinguishedBurningVoxels = 0;
+        if (radiusMeters <= 0.08f) return 0;
+
+        float rSq = radiusMeters * radiusMeters;
+        int minVx = Math.Max(VoxelConstants.MinVoxelX, (int)MathF.Floor((worldCenter.X - radiusMeters) * VoxelConstants.InvVoxelSize));
+        int maxVx = Math.Min(VoxelConstants.MaxVoxelX, (int)MathF.Ceiling((worldCenter.X + radiusMeters) * VoxelConstants.InvVoxelSize));
+        int minVy = Math.Max(VoxelConstants.MinVoxelY, (int)MathF.Floor((worldCenter.Y - radiusMeters) * VoxelConstants.InvVoxelSize));
+        int maxVy = Math.Min(VoxelConstants.MaxVoxelY, (int)MathF.Ceiling((worldCenter.Y + radiusMeters) * VoxelConstants.InvVoxelSize));
+        int minVz = Math.Max(VoxelConstants.MinVoxelZ, (int)MathF.Floor((worldCenter.Z - radiusMeters) * VoxelConstants.InvVoxelSize));
+        int maxVz = Math.Min(VoxelConstants.MaxVoxelZ, (int)MathF.Ceiling((worldCenter.Z + radiusMeters) * VoxelConstants.InvVoxelSize));
+
+        int minCx = minVx >> VoxelConstants.ChunkShift;
+        int maxCx = maxVx >> VoxelConstants.ChunkShift;
+        int minCy = minVy >> VoxelConstants.ChunkShift;
+        int maxCy = maxVy >> VoxelConstants.ChunkShift;
+        int minCz = minVz >> VoxelConstants.ChunkShift;
+        int maxCz = maxVz >> VoxelConstants.ChunkShift;
+
+        int frozen = 0;
+        for (int cz = minCz; cz <= maxCz; cz++)
+        {
+            for (int cy = minCy; cy <= maxCy; cy++)
+            {
+                for (int cx = minCx; cx <= maxCx; cx++)
+                {
+                    if (!world.TryGetChunk(new ChunkCoord(cx, cy, cz), out VoxelChunk chunk) || chunk.SolidCount <= 0)
+                        continue;
+
+                    int baseX = cx << VoxelConstants.ChunkShift;
+                    int baseY = cy << VoxelConstants.ChunkShift;
+                    int baseZ = cz << VoxelConstants.ChunkShift;
+                    int lxStart = Math.Max(0, minVx - baseX);
+                    int lxEnd = Math.Min(VoxelConstants.ChunkMask, maxVx - baseX);
+                    int lyStart = Math.Max(chunk.MinLocalY, minVy - baseY);
+                    int lyEnd = Math.Min(chunk.MaxLocalY, maxVy - baseY);
+                    int lzStart = Math.Max(0, minVz - baseZ);
+                    int lzEnd = Math.Min(VoxelConstants.ChunkMask, maxVz - baseZ);
+                    if (lyStart > lyEnd) continue;
+
+                    VoxelCell[] cells = chunk.Cells;
+                    for (int lz = lzStart; lz <= lzEnd; lz++)
+                    {
+                        int vz = baseZ + lz;
+                        int zBase = lz << (VoxelConstants.ChunkShift * 2);
+                        for (int ly = lyStart; ly <= lyEnd; ly++)
+                        {
+                            int vy = baseY + ly;
+                            int yBase = zBase | (ly << VoxelConstants.ChunkShift);
+                            for (int lx = lxStart; lx <= lxEnd; lx++)
+                            {
+                                VoxelCell cell = cells[yBase | lx];
+                                if (!cell.IsSolid || cell.Material == VoxelMaterial.CryoIce) continue;
+
+                                var coord = new VoxelCoord(baseX + lx, vy, vz);
+                                Vector3 pos = VoxelConstants.VoxelCenterToWorld(coord);
+                                float dSq = Vector3.DistanceSquared(worldCenter, pos);
+                                // Organic frost fringe at the outer 15% of the dome
+                                float fringe = 1.0f + HashNoiseSigned(coord) * 0.14f;
+                                if (dSq > rSq * fringe * fringe) continue;
+
+                                if (cell.IsBurning) extinguishedBurningVoxels++;
+                                byte iceShade = (byte)(60 + (HashUInt(coord) % 165));
+                                VoxelCell frozenCell = VoxelCell.Create(
+                                    VoxelMaterial.CryoIce,
+                                    unitId: 0,
+                                    colorVar: iceShade,
+                                    buildingId: cell.BuildingId);
+                                world.SetVoxel(coord, frozenCell, recordMutation: true, simTime);
+                                frozen++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return frozen;
+    }
+
+    /// <summary>
+    /// Orbital Ion Cannon sky-to-ground vertical beam strike: punches cleanly from sky height straight down
+    /// to ground level (y=0), vaporizing EVERY material inside <paramref name="coreRadiusMeters"/> (including
+    /// StructuralSteel &amp; Reinforced Concrete!), scorching the molten rim, and collecting brittle glass/ice seeds.
+    /// </summary>
+    public static int ApplyOrbitalIonColumn(
+        VoxelWorldCore world,
+        Vector3 targetGroundPos,
+        float coreRadiusMeters,
+        float simTime,
+        out int rimScorchedCount,
+        List<VoxelCoord>? outBrokenGlassCoords = null,
+        List<VoxelCoord>? outIgnitedCoords = null)
+    {
+        rimScorchedCount = 0;
+        if (coreRadiusMeters <= 0.25f) return 0;
+
+        float outerRim = coreRadiusMeters + 0.65f;
+        float coreSq = coreRadiusMeters * coreRadiusMeters;
+        float rimSq = outerRim * outerRim;
+
+        int minVx = Math.Max(VoxelConstants.MinVoxelX, (int)MathF.Floor((targetGroundPos.X - outerRim) * VoxelConstants.InvVoxelSize));
+        int maxVx = Math.Min(VoxelConstants.MaxVoxelX, (int)MathF.Ceiling((targetGroundPos.X + outerRim) * VoxelConstants.InvVoxelSize));
+        int minVz = Math.Max(VoxelConstants.MinVoxelZ, (int)MathF.Floor((targetGroundPos.Z - outerRim) * VoxelConstants.InvVoxelSize));
+        int maxVz = Math.Min(VoxelConstants.MaxVoxelZ, (int)MathF.Ceiling((targetGroundPos.Z + outerRim) * VoxelConstants.InvVoxelSize));
+
+        int minCx = minVx >> VoxelConstants.ChunkShift;
+        int maxCx = maxVx >> VoxelConstants.ChunkShift;
+        int minCz = minVz >> VoxelConstants.ChunkShift;
+        int maxCz = maxVz >> VoxelConstants.ChunkShift;
+
+        int vaporized = 0;
+        for (int cz = minCz; cz <= maxCz; cz++)
+        {
+            for (int cx = minCx; cx <= maxCx; cx++)
+            {
+                for (int cy = 0; cy <= (VoxelConstants.MaxVoxelY >> VoxelConstants.ChunkShift); cy++)
+                {
+                    if (!world.TryGetChunk(new ChunkCoord(cx, cy, cz), out VoxelChunk chunk) || chunk.SolidCount <= 0)
+                        continue;
+
+                    int baseX = cx << VoxelConstants.ChunkShift;
+                    int baseY = cy << VoxelConstants.ChunkShift;
+                    int baseZ = cz << VoxelConstants.ChunkShift;
+                    int lxStart = Math.Max(0, minVx - baseX);
+                    int lxEnd = Math.Min(VoxelConstants.ChunkMask, maxVx - baseX);
+                    int lyStart = chunk.MinLocalY;
+                    int lyEnd = chunk.MaxLocalY;
+                    int lzStart = Math.Max(0, minVz - baseZ);
+                    int lzEnd = Math.Min(VoxelConstants.ChunkMask, maxVz - baseZ);
+                    if (lyStart > lyEnd) continue;
+
+                    VoxelCell[] cells = chunk.Cells;
+                    for (int lz = lzStart; lz <= lzEnd; lz++)
+                    {
+                        int vz = baseZ + lz;
+                        float dz = (vz + 0.5f) * VoxelConstants.VoxelSize - targetGroundPos.Z;
+                        int zBase = lz << (VoxelConstants.ChunkShift * 2);
+                        for (int lx = lxStart; lx <= lxEnd; lx++)
+                        {
+                            int vx = baseX + lx;
+                            float dx = (vx + 0.5f) * VoxelConstants.VoxelSize - targetGroundPos.X;
+                            float horizSq = dx * dx + dz * dz;
+                            if (horizSq > rimSq) continue;
+
+                            for (int ly = lyStart; ly <= lyEnd; ly++)
+                            {
+                                VoxelCell cell = cells[zBase | (ly << VoxelConstants.ChunkShift) | lx];
+                                if (!cell.IsSolid) continue;
+
+                                var coord = new VoxelCoord(vx, baseY + ly, vz);
+                                float jitter = 1.0f + HashNoiseSigned(coord) * 0.12f;
+                                if (horizSq <= coreSq * jitter * jitter)
+                                {
+                                    if (cell.Material is VoxelMaterial.Glass or VoxelMaterial.CryoIce)
+                                        outBrokenGlassCoords?.Add(coord);
+                                    world.SetVoxel(coord, VoxelCell.Air, recordMutation: true, simTime);
+                                    vaporized++;
+                                }
+                                else
+                                {
+                                    // Superheated molten rim scorches masonry/steel and ignites wood/foliage
+                                    VoxelCell scorched = cell;
+                                    bool flam = VoxelMaterialTable.Get(cell.Material).Flammability > 0.25f;
+                                    scorched.SootLevel = 3;
+                                    scorched.CharLevel = (int)Math.Max(scorched.CharLevel, flam ? 12 : 6);
+                                    scorched.Heat = 255;
+                                    if (flam && !scorched.IsBurning)
+                                    {
+                                        scorched.IsBurning = true;
+                                        outIgnitedCoords?.Add(coord);
+                                    }
+                                    world.SetVoxel(coord, scorched, recordMutation: true, simTime);
+                                    rimScorchedCount++;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 

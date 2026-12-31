@@ -345,6 +345,23 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             RunWeightAndPressureSolve();
         }
 
+        // Park reference-replicated breakable voxel vehicles naturally on open streets & lanes (0 overlap, 0 floating!)
+        if (map == SandboxMapKind.StudioCity)
+        {
+            StampVoxelVehicle("sedan", new Vector3(0.0f, 0f, 11.0f), yawDeg: 0f, spawnEmbeddedFuelCores: true);
+            StampVoxelVehicle("pickup", new Vector3(0.5f, 0f, 15.0f), yawDeg: 180f, spawnEmbeddedFuelCores: true);
+            StampVoxelVehicle("tanker", new Vector3(1.0f, 0f, -5.5f), yawDeg: 0f, spawnEmbeddedFuelCores: true);
+        }
+        else if (map == SandboxMapKind.ForestValley)
+        {
+            StampVoxelVehicle("pickup", new Vector3(10.0f, 0.5f, 4.5f), yawDeg: 180f, spawnEmbeddedFuelCores: true);
+        }
+        else if (map == SandboxMapKind.GlassSkyscraper)
+        {
+            StampVoxelVehicle("sedan", new Vector3(11.5f, 0f, 8.0f), yawDeg: 90f, spawnEmbeddedFuelCores: true);
+            StampVoxelVehicle("tanker", new Vector3(2.0f, 0f, 13.5f), yawDeg: 0f, spawnEmbeddedFuelCores: true);
+        }
+
         // Synchronously build ALL initial chunks so the entire map is meshed & collidable immediately
         RebuildDirtyChunks(maxBudget: int.MaxValue);
         OccupancyDirty = true;
@@ -1056,6 +1073,185 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         }
 
         return vaporized + debrisHit;
+    }
+
+    public int ApplyCryoFreeze(Vector3 worldCenter, float radiusMeters, out int extinguishedCount)
+    {
+        extinguishedCount = 0;
+        if (IsRewindingNow() || radiusMeters <= 0.08f)
+            return 0;
+
+        int frozen = VoxelDestructionSolver.ApplyCryoFreeze(
+            World,
+            ToNum(worldCenter),
+            radiusMeters,
+            _simTime,
+            out extinguishedCount);
+
+        // Extinguish active fire & cool thermal puddles inside the freeze zone!
+        Fire.ExtinguishArea(World, ToNum(worldCenter), radiusMeters * 1.15f, coolingStrength: 3.5f, _simTime);
+        SandboxServices.Instance?.ElementalFire?.ApplyWaterCooling(worldCenter, radiusMeters * 1.35f, coolingStrength: 3.5f);
+
+        // Emit crisp glacial mist / crystalline frost burst
+        var frostColor = new Color(0.76f, 0.94f, 1.0f, 1.0f);
+        SandboxServices.Instance?.ElementalFire?.SpawnFractureDustParticles(
+            worldCenter,
+            Vector3.Up,
+            frostColor,
+            count: Math.Clamp(6 + frozen / 22, 6, 18),
+            spreadRadius: MathF.Max(0.45f, radiusMeters * 0.72f),
+            speedScale: 0.65f);
+
+        // Also chill nearby loose dynamic islands so they turn brittle on next impact!
+        float affectSq = (radiusMeters + 0.6f) * (radiusMeters + 0.6f);
+        for (int i = 0; i < _islands.Count; i++)
+        {
+            VoxelIslandBody island = _islands[i];
+            if (!GodotObject.IsInstanceValid(island) || island.IsQueuedForDeletion() || !island.IsActiveInWorld)
+                continue;
+            if (island.GlobalPosition.DistanceSquaredTo(worldCenter) <= affectSq)
+            {
+                island.LinearVelocity *= 0.86f;
+                island.AngularVelocity *= 0.86f;
+            }
+        }
+
+        if (frozen > 0 || World.DirtyChunks.Count > 0)
+        {
+            RebuildDirtyChunks(28);
+            OccupancyDirty = true;
+        }
+
+        return frozen;
+    }
+
+    public int ApplyOrbitalIonStrike(Vector3 targetGroundPos, float coreRadiusMeters, bool solveConnectivityNow = true)
+    {
+        if (IsRewindingNow() || coreRadiusMeters <= 0.25f)
+            return 0;
+
+        _brokenGlassScratch.Clear();
+        var ignitedCoords = new List<VoxelCoord>(48);
+
+        int vaporized = VoxelDestructionSolver.ApplyOrbitalIonColumn(
+            World,
+            ToNum(targetGroundPos),
+            coreRadiusMeters,
+            _simTime,
+            out _,
+            outBrokenGlassCoords: _brokenGlassScratch,
+            outIgnitedCoords: ignitedCoords);
+
+        if (_brokenGlassScratch.Count > 0)
+        {
+            QueueConnectedGlassCascade(_brokenGlassScratch, targetGroundPos + Vector3.Up * 2.5f, Vector3.Up, impulseSpeed: 7.5f);
+        }
+
+        if (ignitedCoords.Count > 0)
+        {
+            Fire.IgniteArea(World, ToNum(targetGroundPos + Vector3.Up * 1.0f), coreRadiusMeters + 1.2f, heatIntensity: 3.0f, _simTime);
+            SandboxServices.Instance?.ElementalFire?.IgniteAt(targetGroundPos + Vector3.Up * 0.4f, radius: coreRadiusMeters + 1.4f, heatAmount: 2.2f);
+        }
+
+        // Vaporize / fling dynamic islands inside & near the sky-to-ground ion column!
+        float colOuter = coreRadiusMeters + 2.8f;
+        float colOuterSq = colOuter * colOuter;
+        float colCoreSq = (coreRadiusMeters + 0.35f) * (coreRadiusMeters + 0.35f);
+        for (int i = 0; i < _islands.Count; i++)
+        {
+            VoxelIslandBody island = _islands[i];
+            if (!GodotObject.IsInstanceValid(island) || island.IsQueuedForDeletion() || !island.IsActiveInWorld)
+                continue;
+
+            Vector3 diff = island.GlobalPosition - targetGroundPos;
+            float horizSq = diff.X * diff.X + diff.Z * diff.Z;
+            if (horizSq <= colCoreSq)
+            {
+                island.MarkRetiredBySplit(_simTime);
+            }
+            else if (horizSq <= colOuterSq)
+            {
+                Vector3 pushDir = new Vector3(diff.X, 0.35f, diff.Z);
+                pushDir = pushDir.LengthSquared() > 1e-4f ? pushDir.Normalized() : Vector3.Up;
+                ApplySafeCentralImpulse(island, pushDir * MathF.Min(island.Mass * 14.0f, 380f));
+            }
+        }
+
+        // Detonate barrels, fuel tankers & C4 along the orbital column!
+        Vector3 blastCenter = targetGroundPos + Vector3.Up * 1.4f;
+        SandboxServices.Instance?.Props?.ApplyBlastToProps(new BlastEvent(
+            ToNum(blastCenter),
+            coreRadiusMeters + 2.4f,
+            Impulse: 34f,
+            StructuralDamage: 1200f,
+            FireSplashRadius: coreRadiusMeters + 1.8f));
+        DestructionSandbox.Tools.ToolController.Instance?.C4?.ApplyExternalForce(
+            blastCenter, coreRadiusMeters + 2.6f, forceStrength: 450f);
+
+        SandboxServices.Instance?.ElementalFire?.SpawnGroundScorch(targetGroundPos, coreRadiusMeters + 1.25f);
+
+        if (vaporized > 0 || World.DirtyChunks.Count > 0)
+        {
+            if (solveConnectivityNow && vaporized > 0)
+            {
+                _detachScratch.Clear();
+                VoxelStructuralSolver.SolveConnectivity(
+                    World,
+                    World.DirtyChunks,
+                    _simTime,
+                    _detachScratch,
+                    recentVoidCenter: ToNum(targetGroundPos + Vector3.Up * 1.5f));
+                if (_detachScratch.Count > 0)
+                    SpawnIslandsFromClusters(_detachScratch);
+                RunWeightAndPressureSolve();
+            }
+
+            RebuildDirtyChunks(36);
+            OccupancyDirty = true;
+        }
+
+        return vaporized;
+    }
+
+    public int StampVoxelVehicle(string vehicleKind, Vector3 worldPos, float yawDeg, bool spawnEmbeddedFuelCores = true)
+    {
+        if (IsRewindingNow())
+            return 0;
+
+        bool record = _simTime > 0.05f;
+        VoxelVehicleBuilder.VehicleStampResult res = VoxelVehicleBuilder.StampVehicle(
+            World,
+            vehicleKind,
+            ToNum(worldPos),
+            yawDeg,
+            buildingId: (ushort)(900 + ((Math.Abs((int)MathF.Round(worldPos.X * 3f + worldPos.Z * 7f))) % 80)),
+            recordMutation: record,
+            simTime: _simTime);
+
+        if (res.VoxelsPlaced > 0)
+        {
+            RebuildDirtyChunks(48);
+            OccupancyDirty = true;
+            _pressureSolveRequested = true;
+        }
+
+        // For the Fuel Tanker Semi-Truck, embed live pressurized FuelTank explosive cores inside the stainless cylinder
+        // so slicing/shooting/blasting the tank triggers a colossal chain-reaction fireball!
+        if (spawnEmbeddedFuelCores && res.EmbeddedFuelCoreWorldPositions.Length > 0 && SandboxServices.Instance?.Props != null)
+        {
+            for (int i = 0; i < res.EmbeddedFuelCoreWorldPositions.Length; i++)
+            {
+                Vector3 corePos = ToGd(res.EmbeddedFuelCoreWorldPositions[i]);
+                Node3D prop = SandboxServices.Instance.Props.SpawnProp("fuel_tank", corePos, yawDeg);
+                if (prop is RigidBody3D rb)
+                {
+                    rb.Freeze = true; // Nested snugly inside the hollow steel tank until breached or blasted!
+                    rb.Visible = false;
+                }
+            }
+        }
+
+        return res.VoxelsPlaced;
     }
 
     public bool IsStaticVoxelSolidAt(Vector3 worldPos)

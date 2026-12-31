@@ -32,6 +32,9 @@ public partial class ToolController : Node3D
     private AntimatterTool _antimatterTool = null!;
     private MolotovTool _molotovTool = null!;
     private PlasmaSawTool _plasmaSawTool = null!;
+    private OrbitalIonTool _orbitalIonTool = null!;
+    private CryoFreezeTool _cryoFreezeTool = null!;
+    private GuidedMissileTool _guidedMissileTool = null!;
 
     private IDemolitionTool? _activeHandler;
     private PropManager? _boundPropManager;
@@ -45,6 +48,9 @@ public partial class ToolController : Node3D
     public AntimatterTool Antimatter => _antimatterTool;
     public MolotovTool Molotov => _molotovTool;
     public PlasmaSawTool PlasmaSaw => _plasmaSawTool;
+    public OrbitalIonTool OrbitalIon => _orbitalIonTool;
+    public CryoFreezeTool CryoFreeze => _cryoFreezeTool;
+    public GuidedMissileTool GuidedMissile => _guidedMissileTool;
     public int ArmedC4Count => (_c4Tool?.ArmedCount ?? 0) + (_barrelTool?.PlacedBarrelCount ?? 0);
     public event Action<int>? ArmedC4CountChanged;
 
@@ -68,6 +74,9 @@ public partial class ToolController : Node3D
         _antimatterTool = new AntimatterTool();
         _molotovTool = new MolotovTool();
         _plasmaSawTool = new PlasmaSawTool();
+        _orbitalIonTool = new OrbitalIonTool();
+        _cryoFreezeTool = new CryoFreezeTool();
+        _guidedMissileTool = new GuidedMissileTool();
 
         RegisterTool(_cannonTool);
         RegisterTool(_c4Tool);
@@ -82,6 +91,9 @@ public partial class ToolController : Node3D
         RegisterTool(_antimatterTool);
         RegisterTool(_molotovTool);
         RegisterTool(_plasmaSawTool);
+        RegisterTool(_orbitalIonTool);
+        RegisterTool(_cryoFreezeTool);
+        RegisterTool(_guidedMissileTool);
 
         _c4Tool.ArmedCountChanged += OnC4CountChanged;
         _barrelTool.PlacedBarrelCountChanged += OnC4CountChanged;
@@ -189,6 +201,9 @@ public partial class ToolController : Node3D
         _dynamiteTool?.ClearAllSticks();
         _antimatterTool?.ClearAllActive();
         _molotovTool?.ClearAllBottles();
+        _orbitalIonTool?.ClearAllStrikes();
+        _cryoFreezeTool?.ClearAllCryo();
+        _guidedMissileTool?.ClearAllMissiles();
     }
 
     /// <summary>
@@ -310,6 +325,9 @@ public partial class ToolController : Node3D
                 Key.Key8 => ToolKind.RemoteC4,
                 Key.Key9 => ToolKind.Molotov,
                 Key.Key0 => ToolKind.PlasmaSaw,
+                Key.I => ToolKind.OrbitalIon,
+                Key.C => ToolKind.CryoFreeze,
+                Key.M => ToolKind.GuidedMissile,
                 _ => null
             };
             if (hotkeyTool.HasValue)
@@ -341,8 +359,11 @@ public partial class ToolController : Node3D
 
         float dt = (float)delta;
 
-        // Always tick planted C4 LEDs and staggered detonation timers regardless of active mode
+        // Always tick planted C4 LEDs and active superweapons regardless of active mode/tool
         _c4Tool.TickPlantedCharges(dt);
+        _orbitalIonTool.TickActiveStrikes(dt);
+        _cryoFreezeTool.TickActiveCryo(dt);
+        _guidedMissileTool.TickActiveMissiles(dt);
 
         var services = SandboxServices.Instance;
         if (services == null || services.ActiveMode != SandboxMode.Tool || _activeHandler == null)
@@ -353,7 +374,10 @@ public partial class ToolController : Node3D
             && !(_activeHandler is DynamiteTool dyn && dyn.IsScriptedOverride)
             && !(_activeHandler is AntimatterTool am && am.IsScriptedOverride)
             && !(_activeHandler is MolotovTool mol && mol.IsScriptedOverride)
-            && !(_activeHandler is PlasmaSawTool ps && ps.IsScriptedOverride))
+            && !(_activeHandler is PlasmaSawTool ps && ps.IsScriptedOverride)
+            && !(_activeHandler is OrbitalIonTool ion && ion.IsScriptedOverride)
+            && !(_activeHandler is CryoFreezeTool cryo && cryo.IsScriptedOverride)
+            && !(_activeHandler is GuidedMissileTool mis && mis.IsScriptedOverride))
         {
             _activeHandler.ClearActiveState();
             return;

@@ -93,7 +93,12 @@ public enum VoxelMaterial : byte
     DirtSoil = 16,        // Stratified earthen subsoil with pebbles (100% breakable craters)
     TreeBark = 17,        // Deeply furrowed wooden tree trunks & branches (flammable, chops/topples cleanly)
     LeafFoliage = 18,     // Lightweight dappled leafy tree canopies (flammable, organic foliage shading)
-    MossyStone = 19       // Weathered castle & rural fieldstone masonry with moss crevices
+    MossyStone = 19,      // Weathered castle & rural fieldstone masonry with moss crevices
+    CryoIce = 20,         // Flash-frozen brittle crystalline ice — shatters like glass in connected cascades!
+    CarPaintRed = 21,     // Glossy automotive crimson clearcoat (Red Sport Sedan & Fuel Tanker hazard stripes)
+    CarPaintBlue = 22,    // Glossy metallic cobalt blue automotive clearcoat (Crew-Cab Pickup Truck)
+    CarPaintWhite = 23,   // Pearl-white cab paint & gleaming stainless-steel chrome (Tanker trailer, grilles & rims)
+    RubberTire = 24       // Vulcanized matte tire rubber (supports 45° diagonal beveled wheel wedges via ColorVar 241..248)
 }
 
 public enum SandboxMapKind : byte

@@ -1004,94 +1004,131 @@ public partial class MinimalSandboxHud : CanvasLayer
 
     private Control BuildToolsRow()
     {
-        var row = new HBoxContainer();
-        row.AddThemeConstantOverride("separation", 5);
+        var outer = new VBoxContainer();
+        outer.AddThemeConstantOverride("separation", 4);
 
-        (ToolKind Tool, string Label, string Tip, Color Swatch)[] tools =
+        var row1 = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
+        row1.AddThemeConstantOverride("separation", 4);
+        var row2 = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
+        row2.AddThemeConstantOverride("separation", 4);
+
+        (ToolKind Tool, string Label, string Tip, Color Swatch, int RowIdx)[] tools =
         [
             (
                 ToolKind.ExplosiveBarrel,
                 "[1] Barrel",
                 "Left-click to place physical explosive barrels · Right-click or G to detonate chain reactions",
-                UiThemeFactory.AccentVermilion
+                UiThemeFactory.AccentVermilion,
+                0
             ),
             (
                 ToolKind.SpawnFire,
                 "[2] Fire",
                 "Click or hold-drag to ignite voxels, spawn burning fuel puddles, and cook off barrels",
-                UiThemeFactory.AccentAmber
+                UiThemeFactory.AccentAmber,
+                0
             ),
             (
                 ToolKind.MetalAnvil,
                 "[3] Anvil",
                 "Left-click to drop a heavy forged cast-iron anvil from overhead · R or Right-click cycles weight",
-                new Color(0.54f, 0.59f, 0.65f, 1.0f)
+                new Color(0.54f, 0.59f, 0.65f, 1.0f),
+                0
             ),
             (
                 ToolKind.WaterTool,
                 "[4] Water",
                 "Left-click to spray Fire Hose or unleash Flood Dump (extinguishes fire into steam) · Right-click toggles Hose / Flood",
-                new Color(0.24f, 0.78f, 0.96f, 1.0f)
+                new Color(0.24f, 0.78f, 0.96f, 1.0f),
+                0
             ),
             (
                 ToolKind.GodHand,
                 "[5] God Hand",
                 "Left-drag chunks/props to lift & slam (R/F height) · Hold-drag buildings to rip & carry · Right-click empty-handed for Telekinetic Shockwave Punch",
-                new Color(0.14f, 0.85f, 0.96f, 1.0f)
+                new Color(0.14f, 0.85f, 0.96f, 1.0f),
+                0
             ),
             (
                 ToolKind.Dynamite,
                 "[6] Dynamite",
                 "Left-click to throw a bouncing dynamite stick (2s sparking fuse, strong compact explosion) · Right-click for gentle close lob",
-                new Color(0.86f, 0.20f, 0.14f, 1.0f)
+                new Color(0.86f, 0.20f, 0.14f, 1.0f),
+                0
             ),
             (
                 ToolKind.AntimatterBomb,
                 "[7] Antimatter",
                 "Left-click to drop a WorldBox-style Antimatter Bomb (deletes everything in a black-violet vortex) · Right-click for instant singularity · R cycles radius",
-                new Color(0.58f, 0.14f, 0.98f, 1.0f)
+                new Color(0.58f, 0.14f, 0.98f, 1.0f),
+                0
             ),
             (
                 ToolKind.RemoteC4,
                 "[8] C4",
                 "Left-click to attach C4 to any wall, floor, or object (2x stronger than TNT, up to 15 active) · Right-click or G to detonate · Also explodes on force or nearby blasts",
-                new Color(0.62f, 0.72f, 0.30f, 1.0f)
+                new Color(0.62f, 0.72f, 0.30f, 1.0f),
+                1
             ),
             (
                 ToolKind.Molotov,
                 "[9] Molotov",
                 "Left-click to throw a flaming Molotov Cocktail (shatters on impact, splashes persistent burning fuel & drips down walls) · Right-click for close lob",
-                new Color(1.00f, 0.44f, 0.08f, 1.0f)
+                new Color(1.00f, 0.44f, 0.08f, 1.0f),
+                1
             ),
             (
                 ToolKind.PlasmaSaw,
                 "[0] Plasma",
                 "Left-drag to slice clean superheated plasma kerfs through wood, brick, concrete, glass & steel · Right-drag for straight Laser Plane Slice · R toggles kerf width",
-                new Color(0.10f, 0.92f, 1.00f, 1.0f)
+                new Color(0.10f, 0.92f, 1.00f, 1.0f),
+                1
+            ),
+            (
+                ToolKind.OrbitalIon,
+                "[I] Ion",
+                "Left-click to call a sky-to-ground Orbital Ion Cannon strike that vaporizes steel, concrete & skyscrapers · Right-drag to sweep beam",
+                new Color(0.32f, 0.88f, 1.00f, 1.0f),
+                1
+            ),
+            (
+                ToolKind.CryoFreeze,
+                "[C] Cryo",
+                "Left-drag Freeze Ray or Right-click Cryo Bomb to flash-freeze structures & vehicles into brittle CryoIce that shatters like glass",
+                new Color(0.66f, 0.95f, 1.00f, 1.0f),
+                1
+            ),
+            (
+                ToolKind.GuidedMissile,
+                "[M] Missile",
+                "Left-click to launch a steerable Guided Cruise Missile following your cursor · Right-click for 3-missile Carpet Airstrike salvo",
+                new Color(1.00f, 0.38f, 0.14f, 1.0f),
+                1
             )
         ];
 
-        foreach (var (tool, label, tip, swatch) in tools)
+        foreach (var (tool, label, tip, swatch, rowIdx) in tools)
         {
             var t = tool;
-            var btn = UiThemeFactory.CreatePillButton(label, true, tip, 11, 8, 5);
-            btn.Icon = UiThemeFactory.BuildSwatchTexture(swatch, 9);
+            var targetRow = rowIdx == 0 ? row1 : row2;
+            var btn = UiThemeFactory.CreatePillButton(label, true, tip, 11, 7, 4);
+            btn.Icon = UiThemeFactory.BuildSwatchTexture(swatch, 8);
             btn.Pressed += () => Services?.SetTool(t);
             _toolButtons[t] = btn;
-            row.AddChild(btn);
+            targetRow.AddChild(btn);
 
             if (t == ToolKind.ExplosiveBarrel)
             {
-                _detonateInlineBtn = UiThemeFactory.CreatePillButton("Detonate (G)", false, "Detonate placed explosives (G)", 11, 9, 5);
+                _detonateInlineBtn = UiThemeFactory.CreatePillButton("Detonate (G)", false, "Detonate placed explosives (G)", 10, 8, 4);
                 UiThemeFactory.ApplyAccentButtonStyle(
                     _detonateInlineBtn,
                     UiThemeFactory.AccentVermilion,
                     UiThemeFactory.AccentVermilionHover,
                     Colors.White,
-                    6, 9, 5);
+                    6, 8, 4);
                 _detonateInlineBtn.Visible = false;
                 _detonateInlineBtn.Pressed += TriggerDetonateC4;
-                row.AddChild(_detonateInlineBtn);
+                targetRow.AddChild(_detonateInlineBtn);
             }
 
             if (t == ToolKind.MetalAnvil)
@@ -1117,7 +1154,7 @@ public partial class MinimalSandboxHud : CanvasLayer
                     _anvilTierGroup.AddChild(tierBtn);
                 }
 
-                row.AddChild(_anvilTierGroup);
+                targetRow.AddChild(_anvilTierGroup);
             }
 
             if (t == ToolKind.WaterTool)
@@ -1142,7 +1179,7 @@ public partial class MinimalSandboxHud : CanvasLayer
                     _waterModeGroup.AddChild(wBtn);
                 }
 
-                row.AddChild(_waterModeGroup);
+                targetRow.AddChild(_waterModeGroup);
             }
 
             if (t == ToolKind.RemoteC4)
@@ -1159,11 +1196,13 @@ public partial class MinimalSandboxHud : CanvasLayer
                 _c4CountBadge.Pressed += () => ToolController.Instance?.C4?.DetonateAll();
                 _c4CountGroup.AddChild(_c4CountBadge);
 
-                row.AddChild(_c4CountGroup);
+                targetRow.AddChild(_c4CountGroup);
             }
         }
 
-        return row;
+        outer.AddChild(row1);
+        outer.AddChild(row2);
+        return outer;
     }
 
     private void BuildPrebuiltPopovers()
@@ -1341,6 +1380,9 @@ public partial class MinimalSandboxHud : CanvasLayer
             ("[8] C4", "LMB Attach (max 15) · RMB / G Detonate"),
             ("[9] Molotov", "Throw Molotov (Shatter + Fire) · RMB Lob"),
             ("[0] Plasma", "LMB Plasma Saw · RMB Laser Slice · R Kerf"),
+            ("[I] Ion", "LMB Orbital Ion Cannon · RMB Beam Sweep"),
+            ("[C] Cryo", "LMB Freeze Ray · RMB Cryo Bomb (Glass Ice)"),
+            ("[M] Missile", "LMB Guided Missile · RMB Carpet Airstrike"),
             ("G", "Detonate All C4 & Barrels"),
             ("Hold Ctrl+Z", "Time Rewind (15s)"),
             ("Space / [ ]", "Slow-Mo Toggle / Cycle (0.1x–1.0x)"),
@@ -1639,6 +1681,28 @@ public partial class MinimalSandboxHud : CanvasLayer
             };
             _propButtons[pid] = btn;
             _propsContainer.AddChild(btn);
+        }
+
+        _propsContainer.AddChild(UiThemeFactory.CreateHairlineVDivider(18f));
+        (string Id, string Label, string Tip, Color Swatch)[] vehicles =
+        [
+            ("vehicle_sedan", "Sedan", "Stamp 100% breakable Red Sport Sedan with 45° diagonal wedge wheels (R rotates 90°)", new Color(0.84f, 0.14f, 0.14f)),
+            ("vehicle_pickup", "Pickup", "Stamp 100% breakable Blue Crew-Cab Pickup Truck with 45° diagonal wedge off-road wheels (R rotates 90°)", new Color(0.16f, 0.36f, 0.78f)),
+            ("vehicle_tanker", "Fuel Tanker", "Stamp 100% breakable Chrome & Red Fuel Tanker Semi-Truck with 10 wedge wheels & live explosive fuel cores!", new Color(0.92f, 0.94f, 0.96f))
+        ];
+        foreach (var (vid, vlabel, vtip, vswatch) in vehicles)
+        {
+            string idCopy = vid;
+            var vbtn = UiThemeFactory.CreatePillButton(vlabel, true, vtip, 11, 9, 5);
+            vbtn.Icon = UiThemeFactory.BuildSwatchTexture(vswatch, 10);
+            vbtn.Pressed += () =>
+            {
+                svc.SelectedPropId = idCopy;
+                svc.SetMode(SandboxMode.PropPlace);
+                UpdatePropSelectionVisuals();
+            };
+            _propButtons[idCopy] = vbtn;
+            _propsContainer.AddChild(vbtn);
         }
 
         UpdatePropSelectionVisuals();
