@@ -79,8 +79,8 @@ public partial class SandboxBootstrapper
                 services.SetTool(ToolKind.LaserBomb);
                 laser.ClearActiveState();
                 SetShowcaseBanner(
-                    "NEW TOOL: [L] LASER BOMB (RED PLASMA + FREEZE VARIANTS)",
-                    "12-Spigot Sphere · 2.0s Charge -> 2.0s Spinning Plasma-Saw Lasers · 5 Walls · 5 Minis · Hero Building");
+                    "TOOL [L] LASER BOMB · STEADY MULTI-TONE BLOOMING LASERS",
+                    "12-Spigot Sphere · Stays Still · 2.0s Charge -> 2.0s Infinite-Range Lasers (Blocked by Solids)");
             }
             float t = SmoothStep01(lf / 31.0f);
             services.Camera?.FocusOn(
@@ -90,7 +90,7 @@ public partial class SandboxBootstrapper
         }
 
         // 32..159 (5.33s): Throw Red Laser Bomb #1 right in front of the 5 Material Walls (Glass, Wood, Brick, Concrete, Steel)
-        // Shows close-up of the 12-spigot orb during 2.0s arming + targeting sightlines -> 2.0s full red Plasma-Saw laser slice!
+        // Shows close-up of the 12-spigot orb during 2.0s arming + targeting sightlines -> 2.0s steady red Plasma-Saw laser burst!
         if (lf <= 159)
         {
             Vector3 dropA = new Vector3((woodWall.X + wallRowCenter.X) * 0.5f, 0.36f, wallRowCenter.Z + 2.15f);
@@ -99,8 +99,8 @@ public partial class SandboxBootstrapper
             if (lf == 32)
             {
                 SetShowcaseBanner(
-                    "RED LASER BOMB (LEFT-CLICK) · 2.0s ARMING -> 2.0s PLASMA LASERS",
-                    "12 Protruding Radial Spigots Lock Targets Across Glass, Wood, Brick, Concrete & Steel Walls");
+                    "RED LASER BOMB (LEFT-CLICK) · STEADY 2.0s ARM -> 2.0s BLOOM LASERS",
+                    "Locks Still · 12 Multi-Tone Plasma Lasers Shoot to Infinity & Stop Flush on Solid Walls");
             }
             if (lf >= 34 && lf <= 43)
                 laser.SetScriptedAimPreview(dropA + new Vector3(-3.5f, 4.2f, 5.2f), dropA, Vector3.Up, LaserBombVariant.RedPlasma);
@@ -111,7 +111,7 @@ public partial class SandboxBootstrapper
                 laser.ThrowLaserBomb(dropB + new Vector3(3.5f, 4.2f, 5.2f), dropB, LaserBombVariant.RedPlasma, shortLob: false);
             }
 
-            // Zoom in tight during arming (frames 60..92) so the 12-spigot orb silhouette reads crystal-clear, then pull out for the 2.0s red laser sweep!
+            // Zoom in tight during arming (frames 60..92) so the 12-spigot orb silhouette reads crystal-clear, then pull out for the 2.0s red laser burst!
             if (lf < 92)
             {
                 float z = SmoothStep01((lf - 44) / 36.0f);
@@ -139,7 +139,7 @@ public partial class SandboxBootstrapper
             {
                 SetShowcaseBanner(
                     "RED LASER BOMB × 5 MINI-STRUCTURES & 2-STORY HERO BUILDING",
-                    "Spinning Red Plasma Lasers Slice Straight Through Brick, Concrete, Pure Steel & Hero Building Piers");
+                    "Steady Multi-Tone Red Lasers Bore Through Brick, Concrete, Steel & Hero Building Without Passing Through Intact Solids");
             }
 
             float panT = SmoothStep01((lf - 160) / 22.0f);
@@ -163,7 +163,7 @@ public partial class SandboxBootstrapper
         {
             SetShowcaseBanner(
                 "RED LASER BOMB AFTERMATH",
-                "Clean Plasma-Saw Kerfs Through Glass, Ignited Wood, Brick, Concrete, Steel & Hero Building");
+                "Clean Plasma-Saw Bore Cuts Through Glass, Ignited Wood, Brick, Concrete, Steel & Hero Building");
         }
         float outT = SmoothStep01((lf - 288) / 71.0f);
         services.Camera?.FocusOn(
@@ -199,7 +199,7 @@ public partial class SandboxBootstrapper
                 laser.ClearActiveState();
                 SetShowcaseBanner(
                     "FREEZE LASER BOMB VARIANT (RIGHT-CLICK)",
-                    "Frosted 12-Spigot Sphere · 2.0s Charge -> 2.0s Spinning Cryo Lasers Turn Walls Into Brittle CryoIce");
+                    "Locks Still · 12 Multi-Tone Glacial Lasers Shoot to Infinity & Stop Flush on Solid Walls");
             }
             if (lf >= 10 && lf <= 19)
                 laser.SetScriptedAimPreview(dropA + new Vector3(-3.5f, 4.2f, 5.2f), dropA, Vector3.Up, LaserBombVariant.CryoFreeze);
@@ -237,7 +237,7 @@ public partial class SandboxBootstrapper
             {
                 SetShowcaseBanner(
                     "FREEZE LASER BOMB × 5 MINI-STRUCTURES & HERO BUILDING",
-                    "12 Glacial Lasers Paint Sweeping Bands of Sparkling CryoIce Across Brick, Concrete, Steel & Hero Facade");
+                    "Steady Blooming Cryo Beams Stop Cleanly on Solid Surfaces & Flash-Freeze CryoIce");
             }
 
             float panT = SmoothStep01((lf - 136) / 20.0f);

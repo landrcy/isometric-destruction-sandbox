@@ -43,7 +43,9 @@ public partial class LaserBombBody : RigidBody3D
     private readonly MeshInstance3D[] _beamOuters = new MeshInstance3D[LaserBombMath.SpigotCount];
     private readonly MeshInstance3D[] _beamCores = new MeshInstance3D[LaserBombMath.SpigotCount];
     private readonly MeshInstance3D[] _hitFlares = new MeshInstance3D[LaserBombMath.SpigotCount];
+    private readonly MeshInstance3D[] _hitFlareCores = new MeshInstance3D[LaserBombMath.SpigotCount];
     private readonly ShaderMaterial?[] _beamShaderMats = new ShaderMaterial?[LaserBombMath.SpigotCount];
+    private readonly ShaderMaterial?[] _beamCoreShaderMats = new ShaderMaterial?[LaserBombMath.SpigotCount];
 
     private Action<Vector3, Vector3, bool>? _onSpawnBeamSpark;
     private Shader? _beamShader;
@@ -55,9 +57,12 @@ public partial class LaserBombBody : RigidBody3D
     private float _audioCooldown;
     private bool _wasRewinding;
     private bool _registeredWithRewind;
-    private bool _firingAnchorCaptured;
-    private Vector3 _firingBasePos;
-    private float _firingBaseYaw;
+    private bool _lockAnchorCaptured;
+    private bool _firingIgnited;
+    private Vector3 _lockStartPos;
+    private Basis _lockStartBasis = Basis.Identity;
+    private Vector3 _lockedFiringPos;
+    private Basis _lockedFiringBasis = Basis.Identity;
     private readonly Random _rng = new();
 
     public void Initialize(
@@ -337,59 +342,114 @@ public partial class LaserBombBody : RigidBody3D
             TopRadius = 1.0f,
             BottomRadius = 1.0f,
             Height = 1.0f,
-            RadialSegments = 14,
+            RadialSegments = 16,
             Rings = 2,
             CapTop = false,
             CapBottom = false
         };
 
-        var coreMat = new StandardMaterial3D
+        var fallbackCoreMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            AlbedoColor = isFreeze ? new Color(0.32f, 0.94f, 1.0f) : new Color(1.0f, 0.18f, 0.10f),
+            AlbedoColor = isFreeze ? new Color(0.86f, 0.99f, 1.0f) : new Color(1.0f, 0.88f, 0.72f),
             EmissionEnabled = true,
-            Emission = isFreeze ? new Color(0.16f, 0.86f, 1.0f) : new Color(1.0f, 0.08f, 0.04f),
-            EmissionEnergyMultiplier = isFreeze ? 2.2f : 2.4f
+            Emission = isFreeze ? new Color(0.24f, 0.92f, 1.0f) : new Color(1.0f, 0.24f, 0.06f),
+            EmissionEnergyMultiplier = 3.4f
         };
 
-        // Alpha-mix (non-additive) outer sheath prevents daylight concrete from blowing out beams to pure white,
-        // so Red Lasers read unmistakably blazing crimson-red and Freeze Lasers read unmistakably electric cyan-blue!
-        var outerMat = new StandardMaterial3D
+        var fallbackOuterMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
             BlendMode = BaseMaterial3D.BlendModeEnum.Mix,
-            AlbedoColor = isFreeze ? new Color(0.04f, 0.64f, 1.0f, 0.44f) : new Color(0.96f, 0.04f, 0.04f, 0.46f),
+            AlbedoColor = isFreeze ? new Color(0.06f, 0.54f, 1.0f, 0.36f) : new Color(0.92f, 0.04f, 0.12f, 0.38f),
             EmissionEnabled = true,
-            Emission = isFreeze ? new Color(0.06f, 0.72f, 1.0f) : new Color(1.0f, 0.06f, 0.04f),
-            EmissionEnergyMultiplier = 1.9f,
+            Emission = isFreeze ? new Color(0.06f, 0.68f, 1.0f) : new Color(1.0f, 0.08f, 0.08f),
+            EmissionEnergyMultiplier = 2.4f,
             CullMode = BaseMaterial3D.CullModeEnum.Disabled,
             DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled
         };
 
-        var flareMesh = new SphereMesh { Radius = 0.24f, Height = 0.48f, RadialSegments = 10, Rings = 6 };
-        var flareMat = new StandardMaterial3D
+        // 2-layer multi-tone impact flare: wide glowing crimson/sapphire bloom + incandescent white-gold / ice-white core
+        var flareHaloMesh = new SphereMesh { Radius = 0.36f, Height = 0.72f, RadialSegments = 12, Rings = 8 };
+        var flareHaloMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
             BlendMode = BaseMaterial3D.BlendModeEnum.Mix,
-            AlbedoColor = isFreeze ? new Color(0.24f, 0.88f, 1.0f, 0.78f) : new Color(1.0f, 0.16f, 0.06f, 0.82f),
+            AlbedoColor = isFreeze ? new Color(0.08f, 0.66f, 1.0f, 0.46f) : new Color(1.0f, 0.14f, 0.05f, 0.48f),
             EmissionEnabled = true,
-            Emission = isFreeze ? new Color(0.18f, 0.86f, 1.0f) : new Color(1.0f, 0.14f, 0.04f),
-            EmissionEnergyMultiplier = 2.8f,
+            Emission = isFreeze ? new Color(0.10f, 0.78f, 1.0f) : new Color(1.0f, 0.20f, 0.04f),
+            EmissionEnergyMultiplier = 2.9f,
             DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled
         };
 
+        var flareCoreMesh = new SphereMesh { Radius = 0.14f, Height = 0.28f, RadialSegments = 10, Rings = 6 };
+        var flareCoreMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            AlbedoColor = isFreeze ? new Color(0.94f, 1.0f, 1.0f) : new Color(1.0f, 0.94f, 0.78f),
+            EmissionEnabled = true,
+            Emission = isFreeze ? new Color(0.84f, 0.99f, 1.0f) : new Color(1.0f, 0.76f, 0.34f),
+            EmissionEnergyMultiplier = 4.6f
+        };
+
+        // Multi-tone 4-stop color palettes (NEVER flat 1-color!)
+        Color coreCol = isFreeze ? new Color(0.95f, 1.0f, 1.0f) : new Color(1.0f, 0.95f, 0.80f);
+        Color innerCol = isFreeze ? new Color(0.24f, 0.95f, 1.0f) : new Color(1.0f, 0.38f, 0.04f);
+        Color midCol = isFreeze ? new Color(0.04f, 0.64f, 1.0f) : new Color(1.0f, 0.06f, 0.05f);
+        Color outerCol = isFreeze ? new Color(0.08f, 0.18f, 0.96f) : new Color(0.60f, 0.01f, 0.18f);
+
         for (int i = 0; i < LaserBombMath.SpigotCount; i++)
         {
-            _beamShaderMats[i] = null;
+            Material outerMat = fallbackOuterMat;
+            Material coreMat = fallbackCoreMat;
+
+            if (_beamShader != null)
+            {
+                var shHalo = new ShaderMaterial { Shader = _beamShader };
+                shHalo.SetShaderParameter("core_color", coreCol);
+                shHalo.SetShaderParameter("inner_color", innerCol);
+                shHalo.SetShaderParameter("mid_color", midCol);
+                shHalo.SetShaderParameter("outer_color", outerCol);
+                shHalo.SetShaderParameter("halo_mode", 1.0f);
+                shHalo.SetShaderParameter("edge_power", 2.6f);
+                shHalo.SetShaderParameter("core_power", 5.5f);
+                shHalo.SetShaderParameter("scroll_speed", isFreeze ? 18.0f : 26.0f);
+                shHalo.SetShaderParameter("intensity", isFreeze ? 2.4f : 2.6f);
+                shHalo.SetShaderParameter("opacity_scale", 0.54f);
+                shHalo.SetShaderParameter("beam_length", 12.0f);
+                _beamShaderMats[i] = shHalo;
+                outerMat = shHalo;
+
+                var shCore = new ShaderMaterial { Shader = _beamShader };
+                shCore.SetShaderParameter("core_color", coreCol);
+                shCore.SetShaderParameter("inner_color", innerCol);
+                shCore.SetShaderParameter("mid_color", midCol);
+                shCore.SetShaderParameter("outer_color", outerCol);
+                shCore.SetShaderParameter("halo_mode", 0.0f);
+                shCore.SetShaderParameter("edge_power", 1.9f);
+                shCore.SetShaderParameter("core_power", 6.2f);
+                shCore.SetShaderParameter("scroll_speed", isFreeze ? 22.0f : 30.0f);
+                shCore.SetShaderParameter("intensity", isFreeze ? 3.2f : 3.5f);
+                shCore.SetShaderParameter("opacity_scale", 0.96f);
+                shCore.SetShaderParameter("beam_length", 12.0f);
+                _beamCoreShaderMats[i] = shCore;
+                coreMat = shCore;
+            }
+            else
+            {
+                _beamShaderMats[i] = null;
+                _beamCoreShaderMats[i] = null;
+            }
 
             var outer = new MeshInstance3D
             {
-                Name = $"BeamOuter_{i:D2}",
+                Name = $"BeamBloomHalo_{i:D2}",
                 Mesh = beamCyl,
                 MaterialOverride = outerMat,
                 CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                ExtraCullMargin = 180.0f,
                 Visible = false
             };
             _beamWorldRoot.AddChild(outer);
@@ -397,10 +457,11 @@ public partial class LaserBombBody : RigidBody3D
 
             var core = new MeshInstance3D
             {
-                Name = $"BeamCore_{i:D2}",
+                Name = $"BeamPlasmaCore_{i:D2}",
                 Mesh = beamCyl,
                 MaterialOverride = coreMat,
                 CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                ExtraCullMargin = 180.0f,
                 Visible = false
             };
             _beamWorldRoot.AddChild(core);
@@ -408,14 +469,25 @@ public partial class LaserBombBody : RigidBody3D
 
             var flare = new MeshInstance3D
             {
-                Name = $"BeamFlare_{i:D2}",
-                Mesh = flareMesh,
-                MaterialOverride = flareMat,
+                Name = $"BeamFlareHalo_{i:D2}",
+                Mesh = flareHaloMesh,
+                MaterialOverride = flareHaloMat,
                 CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
                 Visible = false
             };
             _beamWorldRoot.AddChild(flare);
             _hitFlares[i] = flare;
+
+            var flareCore = new MeshInstance3D
+            {
+                Name = $"BeamFlareCore_{i:D2}",
+                Mesh = flareCoreMesh,
+                MaterialOverride = flareCoreMat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                Visible = false
+            };
+            _beamWorldRoot.AddChild(flareCore);
+            _hitFlareCores[i] = flareCore;
         }
     }
 
@@ -513,15 +585,17 @@ public partial class LaserBombBody : RigidBody3D
             SandboxServices.Instance?.Audio?.PlayUiClick(pitch);
         }
 
-        // Final 0.75 seconds: project crisp thin laser-sight targeting beams out of all 12 spigots!
+        // Final 0.75 seconds: smoothly level & lock completely STILL, then project steady targeting sightlines!
         float remainingArm = ArmDurationSec - _elapsedSec;
         if (remainingArm <= 0.75f)
         {
-            float sightAlpha = Math.Clamp(1.0f - remainingArm / 0.75f, 0.15f, 1.0f);
+            EnsureSteadyLockPose(remainingArm);
+
+            float sightAlpha = Math.Clamp(1.0f - remainingArm / 0.75f, 0.20f, 1.0f);
             RenderBeamsAtCurrentPose(
-                outerRadius: 0.032f * sightAlpha,
-                coreRadius: 0.015f,
-                intensity: 0.45f + 0.45f * pulse,
+                outerRadius: 0.065f * sightAlpha,
+                coreRadius: 0.022f,
+                intensity: 0.55f + 0.35f * pulse,
                 applyVoxelDamage: false,
                 tickDt: dt);
         }
@@ -531,46 +605,61 @@ public partial class LaserBombBody : RigidBody3D
         }
     }
 
+    private void EnsureSteadyLockPose(float remainingArmSec)
+    {
+        if (!_lockAnchorCaptured)
+        {
+            _lockAnchorCaptured = true;
+            _lockStartPos = GlobalPosition;
+            _lockStartBasis = GlobalTransform.Basis.Orthonormalized();
+            float keepYaw = GlobalRotation.Y;
+            _lockedFiringBasis = new Basis(Vector3.Up, keepYaw).Orthonormalized();
+            _lockedFiringPos = _lockStartPos + new Vector3(0f, LaserBombMath.FiringHoverLiftMeters, 0f);
+            Freeze = true;
+            LinearVelocity = Vector3.Zero;
+            AngularVelocity = Vector3.Zero;
+        }
+
+        // Smoothly glide into level hover during the first 0.22s of lock-on, then stay 100% motionless!
+        float lockElapsed = MathF.Max(0f, 0.75f - remainingArmSec);
+        float t = Math.Clamp(lockElapsed / 0.22f, 0f, 1f);
+        float smooth = t * t * (3f - 2f * t);
+        Vector3 pos = _lockStartPos.Lerp(_lockedFiringPos, smooth);
+        Basis basis = _lockStartBasis.GetRotationQuaternion().Slerp(_lockedFiringBasis.GetRotationQuaternion(), smooth) is Quaternion q
+            ? new Basis(q).Orthonormalized()
+            : _lockedFiringBasis;
+        GlobalTransform = new Transform3D(basis, pos);
+    }
+
     private void UpdateFiringPhase(float dt, float phaseProgress, float beamIntensity)
     {
         float fireElapsed = _elapsedSec - ArmDurationSec;
 
-        // Smoothly lock & hover slightly above resting surface so equatorial spigots sweep cleanly!
-        if (!_firingAnchorCaptured)
+        if (!_lockAnchorCaptured)
+            EnsureSteadyLockPose(0f);
+
+        // Stay 100% STILL throughout the entire 2.0-second laser firing burst (zero spin, zero wobble!)
+        GlobalTransform = new Transform3D(_lockedFiringBasis, _lockedFiringPos);
+
+        if (!_firingIgnited)
         {
-            _firingAnchorCaptured = true;
-            _firingBasePos = GlobalPosition;
-            _firingBaseYaw = GlobalRotation.Y;
-            Freeze = true;
-            LinearVelocity = Vector3.Zero;
-            AngularVelocity = Vector3.Zero;
+            _firingIgnited = true;
             _cutTickAccum = CutTickIntervalSec; // immediate cut/freeze on first firing frame!
 
-            // Ignition punch audio & micro-trauma
             var services = SandboxServices.Instance;
             services?.Camera?.AddTrauma(0.18f);
             services?.Audio?.PlayImpact(new ImpactAudioEvent(
                 Variant == LaserBombVariant.CryoFreeze ? "glass" : "steel",
-                PropPhysicsUtil.ToSys(_firingBasePos),
+                PropPhysicsUtil.ToSys(_lockedFiringPos),
                 Variant == LaserBombVariant.CryoFreeze ? 62f : 94f,
                 true));
         }
 
-        // Smoothly rise to hover height in the first 0.22s of firing and hold steady while spinning
-        float liftT = Math.Clamp(fireElapsed / 0.22f, 0f, 1f);
-        float smoothLift = liftT * liftT * (3f - 2f * liftT);
-        float hoverBob = MathF.Sin(fireElapsed * 14.0f) * 0.03f;
-        Vector3 targetPos = _firingBasePos + new Vector3(0f, LaserBombMath.FiringHoverLiftMeters * smoothLift + hoverBob, 0f);
-
-        var (spinYaw, spinPitch) = LaserBombMath.ComputeFiringRotation(fireElapsed);
-        Basis spinBasis = new Basis(Vector3.Up, _firingBaseYaw + spinYaw) * new Basis(Vector3.Right, spinPitch);
-        GlobalTransform = new Transform3D(spinBasis.Orthonormalized(), targetPos);
-
         // Blazing core emission while all 12 lasers fire at full power
-        float shimmer = 0.90f + 0.16f * MathF.Sin(fireElapsed * 56.0f);
-        _accentMat.EmissionEnergyMultiplier = 9.2f * shimmer;
-        _lensMat.EmissionEnergyMultiplier = 13.5f * shimmer;
-        _coreLight.LightEnergy = 7.4f * beamIntensity * shimmer;
+        float shimmer = 0.92f + 0.14f * MathF.Sin(fireElapsed * 52.0f);
+        _accentMat.EmissionEnergyMultiplier = 9.5f * shimmer;
+        _lensMat.EmissionEnergyMultiplier = 14.0f * shimmer;
+        _coreLight.LightEnergy = 7.6f * beamIntensity * shimmer;
 
         _cutTickAccum += dt;
         bool doVoxelTick = _cutTickAccum >= CutTickIntervalSec;
@@ -578,8 +667,9 @@ public partial class LaserBombBody : RigidBody3D
         if (doVoxelTick)
             _cutTickAccum = 0f;
 
-        float outerR = (Variant == LaserBombVariant.CryoFreeze ? 0.135f : 0.145f) * (0.94f + 0.08f * MathF.Sin(fireElapsed * 48f)) * beamIntensity;
-        float coreR = (Variant == LaserBombVariant.CryoFreeze ? 0.044f : 0.050f) * beamIntensity;
+        // Multi-tone blooming laser dimensions: vivid plasma core (0.092m) inside wide soft bloom aura (0.28m)
+        float outerR = (Variant == LaserBombVariant.CryoFreeze ? 0.27f : 0.29f) * (0.95f + 0.06f * MathF.Sin(fireElapsed * 44f)) * beamIntensity;
+        float coreR = (Variant == LaserBombVariant.CryoFreeze ? 0.088f : 0.095f) * beamIntensity;
 
         RenderBeamsAtCurrentPose(
             outerRadius: outerR,
@@ -599,8 +689,8 @@ public partial class LaserBombBody : RigidBody3D
         if (fade > 0.05f)
         {
             RenderBeamsAtCurrentPose(
-                outerRadius: 0.11f * fade,
-                coreRadius: 0.036f * fade,
+                outerRadius: 0.22f * fade,
+                coreRadius: 0.072f * fade,
                 intensity: fade,
                 applyVoxelDamage: false,
                 tickDt: dt);
@@ -620,6 +710,7 @@ public partial class LaserBombBody : RigidBody3D
     {
         var services = SandboxServices.Instance;
         IVoxelSandboxEngine? voxel = services?.Structural as IVoxelSandboxEngine;
+        PhysicsDirectSpaceState3D? spaceState = GetWorld3D()?.DirectSpaceState;
         bool isFreeze = Variant == LaserBombVariant.CryoFreeze;
 
         Transform3D xform = GlobalTransform;
@@ -631,12 +722,19 @@ public partial class LaserBombBody : RigidBody3D
         Vector3 lastHitPos = center;
         VoxelMaterial lastDomMat = VoxelMaterial.Concrete;
 
-        // First pass: raycast all 12 spigots so we know which hit is last (batch connectivity solve once per tick!)
+        // First pass: raycast all 12 spigots up to 160m (effectively infinite) and STOP STRICTLY at the closest
+        // solid hit across BOTH static voxels (3D DDA) AND dynamic/static Jolt physics bodies + floor!
         Span<bool> hasVoxelHit = stackalloc bool[LaserBombMath.SpigotCount];
+        Span<bool> hasSolidHit = stackalloc bool[LaserBombMath.SpigotCount];
         Span<Vector3> tips = stackalloc Vector3[LaserBombMath.SpigotCount];
         Span<Vector3> dirs = stackalloc Vector3[LaserBombMath.SpigotCount];
         Span<Vector3> ends = stackalloc Vector3[LaserBombMath.SpigotCount];
         Span<Vector3> normals = stackalloc Vector3[LaserBombMath.SpigotCount];
+        var hitBodies = new Node?[LaserBombMath.SpigotCount];
+
+        Godot.Collections.Array<Rid>? excludeSelf = null;
+        if (spaceState != null)
+            excludeSelf = new Godot.Collections.Array<Rid> { GetRid() };
 
         int lastVoxelHitIdx = -1;
         for (int i = 0; i < LaserBombMath.SpigotCount; i++)
@@ -648,31 +746,74 @@ public partial class LaserBombBody : RigidBody3D
             tips[i] = tip;
             dirs[i] = worldDir;
 
-            float maxLen = LaserBombMath.LaserRangeMeters;
-            // Clamp against baseplate ground plane y = 0.02 if pointing downward
-            if (worldDir.Y < -0.02f && tip.Y > 0.03f)
+            float bestDist = LaserBombMath.LaserRangeMeters;
+            Vector3 bestEnd = tip + worldDir * bestDist;
+            Vector3 bestNorm = -worldDir;
+            bool isVoxel = false;
+            bool isSolid = false;
+
+            // 1) Clamp against baseplate ground plane y = 0.02 if pointing downward
+            if (worldDir.Y < -0.005f && tip.Y > 0.03f)
             {
                 float tFloor = (0.02f - tip.Y) / worldDir.Y;
-                if (tFloor > 0.05f && tFloor < maxLen)
-                    maxLen = tFloor;
+                if (tFloor > 0.04f && tFloor < bestDist)
+                {
+                    bestDist = tFloor;
+                    bestEnd = tip + worldDir * tFloor;
+                    bestNorm = Vector3.Up;
+                    isSolid = true;
+                }
             }
 
-            if (voxel != null && voxel.TryRaycastStaticVoxel(tip, worldDir, maxLen, out Vector3 hitPos, out Vector3 hitNormal, out _))
+            // 2) Exact 3D DDA raycast against static voxels (walls, buildings, vehicles, terrain)
+            if (voxel != null && voxel.TryRaycastStaticVoxel(tip, worldDir, bestDist, out Vector3 vHitPos, out Vector3 vHitNormal, out _))
             {
-                hasVoxelHit[i] = true;
-                ends[i] = hitPos;
-                normals[i] = hitNormal;
+                float d = tip.DistanceTo(vHitPos);
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    bestEnd = vHitPos;
+                    bestNorm = vHitNormal;
+                    isVoxel = true;
+                    isSolid = true;
+                }
+            }
+
+            // 3) Jolt physics raycast against ALL solid world layers (catches dynamic detached slabs, barrels, props, floor!)
+            if (spaceState != null && bestDist > 0.06f)
+            {
+                var query = PhysicsRayQueryParameters3D.Create(tip, tip + worldDir * bestDist, PhysicsLayers.SolidWorld, excludeSelf);
+                query.CollideWithAreas = false;
+                query.CollideWithBodies = true;
+                var hit = spaceState.IntersectRay(query);
+                if (hit.Count > 0)
+                {
+                    Vector3 pHit = (Vector3)hit["position"];
+                    Vector3 pNorm = (Vector3)hit["normal"];
+                    float d = tip.DistanceTo(pHit);
+                    // Only override static voxel hit if physics solid (e.g., fallen dynamic chunk or prop) is strictly closer!
+                    if (d + 0.02f < bestDist)
+                    {
+                        bestDist = d;
+                        bestEnd = pHit;
+                        bestNorm = pNorm.LengthSquared() > 1e-4f ? pNorm.Normalized() : -worldDir;
+                        isSolid = true;
+                        isVoxel = false;
+                        if (hit.ContainsKey("collider") && hit["collider"].Obj is Node colNode)
+                            hitBodies[i] = colNode;
+                    }
+                }
+            }
+
+            hasVoxelHit[i] = isVoxel;
+            hasSolidHit[i] = isSolid;
+            ends[i] = bestEnd;
+            normals[i] = bestNorm;
+            if (isVoxel)
                 lastVoxelHitIdx = i;
-            }
-            else
-            {
-                hasVoxelHit[i] = false;
-                ends[i] = tip + worldDir * maxLen;
-                normals[i] = -worldDir;
-            }
         }
 
-        // Second pass: align all 12 volumetric shader beams with ScaledLocal + apply Plasma-Saw cuts or Cryo-Freeze!
+        // Second pass: align all 12 multi-tone blooming beams with ScaledLocal + apply Plasma-Saw cuts or Cryo-Freeze!
         for (int i = 0; i < LaserBombMath.SpigotCount; i++)
         {
             Vector3 tip = tips[i];
@@ -680,11 +821,12 @@ public partial class LaserBombBody : RigidBody3D
             Vector3 dir = dirs[i];
             float len = tip.DistanceTo(end);
 
-            if (len < 0.06f)
+            if (len < 0.05f)
             {
                 _beamOuters[i].Visible = false;
                 _beamCores[i].Visible = false;
                 _hitFlares[i].Visible = false;
+                _hitFlareCores[i].Visible = false;
                 continue;
             }
 
@@ -699,62 +841,90 @@ public partial class LaserBombBody : RigidBody3D
                 cylAim.ScaledLocal(new Vector3(outerRadius, len, outerRadius)),
                 beamMid);
             if (_beamShaderMats[i] != null)
-                _beamShaderMats[i]!.SetShaderParameter("intensity", (isFreeze ? 3.8f : 4.4f) * intensity);
+            {
+                _beamShaderMats[i]!.SetShaderParameter("beam_length", len);
+                _beamShaderMats[i]!.SetShaderParameter("intensity", (isFreeze ? 2.4f : 2.7f) * intensity);
+            }
 
             _beamCores[i].Visible = true;
             _beamCores[i].GlobalTransform = new Transform3D(
                 cylAim.ScaledLocal(new Vector3(coreRadius, len, coreRadius)),
                 beamMid);
-
-            // Show glowing contact flare whenever a laser strikes a solid voxel or the floor
-            bool showFlare = hasVoxelHit[i] || (end.Y <= 0.05f && dir.Y < -0.02f);
-            _hitFlares[i].Visible = showFlare && intensity > 0.25f;
-            if (_hitFlares[i].Visible)
+            if (_beamCoreShaderMats[i] != null)
             {
-                float fs = (isFreeze ? 0.95f : 1.05f) * intensity * (0.88f + 0.22f * MathF.Sin(_elapsedSec * 46f + i));
-                _hitFlares[i].GlobalPosition = end + normals[i] * 0.06f;
-                _hitFlares[i].Scale = Vector3.One * MathF.Max(0.05f, fs);
+                _beamCoreShaderMats[i]!.SetShaderParameter("beam_length", len);
+                _beamCoreShaderMats[i]!.SetShaderParameter("intensity", (isFreeze ? 3.2f : 3.6f) * intensity);
             }
 
-            if (applyVoxelDamage && hasVoxelHit[i] && voxel != null)
+            // Show blazing 2-tone contact bloom flare whenever a laser stops on ANY solid object or floor
+            bool showFlare = hasSolidHit[i] && intensity > 0.25f;
+            _hitFlares[i].Visible = showFlare;
+            _hitFlareCores[i].Visible = showFlare;
+            if (showFlare)
+            {
+                float pulse = 0.88f + 0.22f * MathF.Sin(_elapsedSec * 46f + i);
+                float fs = (isFreeze ? 1.05f : 1.15f) * intensity * pulse;
+                Vector3 flarePos = end + normals[i] * 0.05f;
+                _hitFlares[i].GlobalPosition = flarePos;
+                _hitFlares[i].Scale = Vector3.One * MathF.Max(0.05f, fs);
+                _hitFlareCores[i].GlobalPosition = flarePos;
+                _hitFlareCores[i].Scale = Vector3.One * MathF.Max(0.05f, fs * 0.92f);
+            }
+
+            if (applyVoxelDamage && hasSolidHit[i])
             {
                 hitCount++;
                 lastHitPos = end;
                 bool solveNow = (i == lastVoxelHitIdx);
 
-                if (isFreeze)
+                if (hasVoxelHit[i] && voxel != null)
                 {
-                    int frozen = voxel.ApplyCryoFreeze(end, LaserBombMath.FreezeLaserRadiusMeters, out _);
-                    totalModified += frozen;
+                    if (isFreeze)
+                    {
+                        int frozen = voxel.ApplyCryoFreeze(end, LaserBombMath.FreezeLaserRadiusMeters, out _);
+                        totalModified += frozen;
 
-                    // Spray shimmering frost crystals off frozen laser contact points
+                        for (int k = 0; k < 2; k++)
+                            _onSpawnBeamSpark?.Invoke(end + normals[i] * 0.06f, normals[i], true);
+                    }
+                    else
+                    {
+                        Vector3 segStart = end - dir * 0.08f;
+                        Vector3 segEnd = end + dir * LaserBombMath.RedLaserPlungeDepthMeters;
+                        float energy = LaserBombMath.RedLaserPowerPerSec * MathF.Max(0.03f, tickDt);
+
+                        int cut = voxel.ApplyPlasmaSawCut(
+                            segStart,
+                            segEnd,
+                            LaserBombMath.RedLaserKerfRadiusMeters,
+                            energy,
+                            out VoxelMaterial domMat,
+                            out int damaged,
+                            solveConnectivityNow: solveNow);
+
+                        totalModified += cut;
+                        if (domMat != VoxelMaterial.Air)
+                            lastDomMat = domMat;
+
+                        if (cut > 0 || damaged > 0)
+                        {
+                            for (int k = 0; k < 3; k++)
+                                _onSpawnBeamSpark?.Invoke(end + normals[i] * 0.06f, normals[i], false);
+                        }
+                    }
+                }
+                else if (!isFreeze && hitBodies[i] != null)
+                {
+                    // Red Plasma laser also cuts/heats blocking dynamic chunks and explosive barrels!
+                    ToolController.Instance?.ApplyToolDebrisImpact(hitBodies[i], end, 0.55f, damage: 45f, impulseForce: 8f);
+                    services?.Props?.ApplyHeatToProps(end, 0.95f, heat: 3.4f);
+                    for (int k = 0; k < 2; k++)
+                        _onSpawnBeamSpark?.Invoke(end + normals[i] * 0.06f, normals[i], false);
+                }
+                else if (isFreeze && hitBodies[i] != null)
+                {
                     for (int k = 0; k < 2; k++)
                         _onSpawnBeamSpark?.Invoke(end + normals[i] * 0.06f, normals[i], true);
-                }
-                else
-                {
-                    Vector3 segStart = end - dir * 0.10f;
-                    Vector3 segEnd = end + dir * LaserBombMath.RedLaserPlungeDepthMeters;
-                    float energy = LaserBombMath.RedLaserPowerPerSec * MathF.Max(0.03f, tickDt);
-
-                    int cut = voxel.ApplyPlasmaSawCut(
-                        segStart,
-                        segEnd,
-                        LaserBombMath.RedLaserKerfRadiusMeters,
-                        energy,
-                        out VoxelMaterial domMat,
-                        out int damaged,
-                        solveConnectivityNow: solveNow);
-
-                    totalModified += cut;
-                    if (domMat != VoxelMaterial.Air)
-                        lastDomMat = domMat;
-
-                    if (cut > 0 || damaged > 0)
-                    {
-                        for (int k = 0; k < 3; k++)
-                            _onSpawnBeamSpark?.Invoke(end + normals[i] * 0.06f, normals[i], false);
-                    }
                 }
             }
         }
@@ -786,6 +956,7 @@ public partial class LaserBombBody : RigidBody3D
             if (_beamOuters[i] != null) _beamOuters[i].Visible = false;
             if (_beamCores[i] != null) _beamCores[i].Visible = false;
             if (_hitFlares[i] != null) _hitFlares[i].Visible = false;
+            if (_hitFlareCores[i] != null) _hitFlareCores[i].Visible = false;
         }
     }
 
@@ -823,7 +994,8 @@ public partial class LaserBombBody : RigidBody3D
             HiddenForRewind = true;
             IsRetired = false;
             RetiredAtSimTime = -1f;
-            _firingAnchorCaptured = false;
+            _lockAnchorCaptured = false;
+            _firingIgnited = false;
             HideAllBeams();
             Visible = false;
             Freeze = true;
@@ -866,14 +1038,15 @@ public partial class LaserBombBody : RigidBody3D
 
         if (phase == LaserBombPhase.Arming)
         {
-            _firingAnchorCaptured = false;
+            _lockAnchorCaptured = false;
+            _firingIgnited = false;
             Freeze = false;
             HideAllBeams();
         }
         else if (phase == LaserBombPhase.Firing)
         {
             Freeze = true;
-            RenderBeamsAtCurrentPose(0.135f * beamIntensity, 0.044f * beamIntensity, beamIntensity, applyVoxelDamage: false, tickDt: 0.016f);
+            RenderBeamsAtCurrentPose(0.27f * beamIntensity, 0.090f * beamIntensity, beamIntensity, applyVoxelDamage: false, tickDt: 0.016f);
         }
         else
         {

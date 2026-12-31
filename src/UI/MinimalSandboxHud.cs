@@ -1108,7 +1108,7 @@ public partial class MinimalSandboxHud : CanvasLayer
             (
                 ToolKind.LaserBomb,
                 "[L] Laser",
-                "Left-click to throw Red Laser Bomb (2s charge -> 2s 12-spigot red Plasma-Saw lasers) · Right-click for Freeze Laser Bomb variant (freezes everything hit into CryoIce) · R toggles throw/lob",
+                "Left-click to throw Red Laser Bomb (2s charge -> stays still & fires 12 infinite-range blooming red Plasma-Saw lasers for 2s) · Right-click for Freeze Laser Bomb variant · R toggles throw/lob",
                 new Color(1.00f, 0.16f, 0.14f, 1.0f),
                 1
             )

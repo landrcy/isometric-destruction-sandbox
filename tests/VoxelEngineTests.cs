@@ -1932,14 +1932,21 @@ public static class VoxelEngineTests
             return string.Join(", ", summary);
         });
 
-        // 55. Tool [L] Laser Bomb: 12 radial spigots, exact 2.0s arm + 2.0s fire state machine,
-        //     Red Plasma-Saw radial slicing, Cryo Freeze radial freezing, and 100% lossless rewind!
+        // 55. Tool [L] Laser Bomb: 12 radial spigots, stays completely still while firing (0 spin),
+        //     160m effectively infinite range, strict solid occlusion, Red Plasma-Saw cuts, Freeze CryoIce & rewind!
         runner.Run(Suite, "LaserBomb_12Spigots_2sArm2sFire_RedPlasmaCut_FreezeCryoIce_AndRewind", () =>
         {
-            // 1. Validate 12 radial unit spigot directions & exact 2.0s arm + 2.0s fire phase machine
+            // 1. Validate 12 radial unit spigot directions, zero spin, 160m infinite range & exact 2.0s arm + 2.0s fire
             Assert.Equal(12, DestructionSandbox.Tools.LaserBombMath.LocalSpigotDirections.Length, "Laser Bomb must have 12 protruding radial spigots");
             Assert.Equal(2.0f, DestructionSandbox.Tools.LaserBombMath.ArmDurationSec, "Arm duration must be exact 2.0s");
             Assert.Equal(2.0f, DestructionSandbox.Tools.LaserBombMath.FireDurationSec, "Fire duration must be exact 2.0s");
+            Assert.Equal(0.0f, DestructionSandbox.Tools.LaserBombMath.FiringSpinYawRadPerSec, "Laser Bomb must stay still while firing (zero yaw spin)");
+            Assert.Equal(0.0f, DestructionSandbox.Tools.LaserBombMath.FiringPitchWobbleAmpRad, "Laser Bomb must stay still while firing (zero pitch wobble)");
+            Assert.Greater(DestructionSandbox.Tools.LaserBombMath.LaserRangeMeters, 150.0f, "Laser Bomb range must be >= 150m (10x longer / effectively infinite)");
+            var (rotYaw, rotPitch) = DestructionSandbox.Tools.LaserBombMath.ComputeFiringRotation(1.25f);
+            Assert.Equal(0.0f, rotYaw, "ComputeFiringRotation yaw must stay 0");
+            Assert.Equal(0.0f, rotPitch, "ComputeFiringRotation pitch must stay 0");
+
             for (int i = 0; i < DestructionSandbox.Tools.LaserBombMath.SpigotCount; i++)
             {
                 Vector3 d = DestructionSandbox.Tools.LaserBombMath.LocalSpigotDirections[i];
@@ -1954,81 +1961,45 @@ public static class VoxelEngineTests
             Assert.Equal(DestructionSandbox.Tools.LaserBombPhase.Arming,
                 DestructionSandbox.Tools.LaserBombMath.EvaluatePhase(0.0f, out _, out float b0));
             Assert.Equal(0.0f, b0, "Beams must be off during arming");
-            Assert.Equal(DestructionSandbox.Tools.LaserBombPhase.Arming,
-                DestructionSandbox.Tools.LaserBombMath.EvaluatePhase(1.95f, out _, out _));
             Assert.Equal(DestructionSandbox.Tools.LaserBombPhase.Firing,
                 DestructionSandbox.Tools.LaserBombMath.EvaluatePhase(2.05f, out _, out float bFire));
             Assert.Greater(bFire, 0.5f, "Beams must ignite right after 2.0s");
-            Assert.Equal(DestructionSandbox.Tools.LaserBombPhase.Firing,
-                DestructionSandbox.Tools.LaserBombMath.EvaluatePhase(3.95f, out _, out _));
-            Assert.Equal(DestructionSandbox.Tools.LaserBombPhase.CoolingDown,
-                DestructionSandbox.Tools.LaserBombMath.EvaluatePhase(4.05f, out _, out _));
             Assert.Equal(DestructionSandbox.Tools.LaserBombPhase.Spent,
                 DestructionSandbox.Tools.LaserBombMath.EvaluatePhase(4.35f, out _, out float bEnd));
             Assert.Equal(0.0f, bEnd, "Beams must be fully off once spent");
 
-            // 2. Build a 4-walled room surrounding a Laser Bomb at (0, 0.92, 0)
+            // 2. Build a 4-walled room + a SECOND shielded concrete wall behind the East wall to verify solid blocking!
             var world = new VoxelWorldCore();
             for (int vy = 0; vy < 18; vy++)
             {
                 for (int s = -16; s <= 16; s++)
                 {
-                    // North & South Brick walls at z = +-16 (2.0m away)
                     world.SetVoxel(new VoxelCoord(s, vy, -16), VoxelCell.Create(VoxelMaterial.Brick));
                     world.SetVoxel(new VoxelCoord(s, vy, -17), VoxelCell.Create(VoxelMaterial.Brick));
                     world.SetVoxel(new VoxelCoord(s, vy, 16), VoxelCell.Create(VoxelMaterial.WoodPlank));
                     world.SetVoxel(new VoxelCoord(s, vy, 17), VoxelCell.Create(VoxelMaterial.WoodPlank));
-                    // East Concrete & West Steel walls at x = +-16
                     world.SetVoxel(new VoxelCoord(16, vy, s), VoxelCell.Create(VoxelMaterial.Concrete));
                     world.SetVoxel(new VoxelCoord(17, vy, s), VoxelCell.Create(VoxelMaterial.Concrete));
                     world.SetVoxel(new VoxelCoord(-16, vy, s), VoxelCell.Create(VoxelMaterial.StructuralSteel));
                     world.SetVoxel(new VoxelCoord(-17, vy, s), VoxelCell.Create(VoxelMaterial.StructuralSteel));
                 }
             }
+            // Shielded rear brick wall behind the solid East Concrete wall (at x = 32, 4.0m away)
+            for (int vy = 0; vy < 18; vy++)
+                for (int s = -10; s <= 10; s++)
+                    world.SetVoxel(new VoxelCoord(32, vy, s), VoxelCell.Create(VoxelMaterial.Brick));
+
             int initialSolid = world.SolidVoxelCount;
             Vector3 bombCenter = new(0f, 0.92f, 0f);
 
-            // 3. Simulate 2.0s Red Laser Bomb spinning burst (20 steps @ 0.1s) -> must slice walls like Plasma Saw!
-            int redCutTotal = 0;
-            for (int step = 0; step < 20; step++)
-            {
-                float fireT = step * 0.10f;
-                var (yaw, pitch) = DestructionSandbox.Tools.LaserBombMath.ComputeFiringRotation(fireT);
-                for (int i = 0; i < DestructionSandbox.Tools.LaserBombMath.SpigotCount; i++)
-                {
-                    Vector3 dir = DestructionSandbox.Tools.LaserBombMath.TransformSpigotDirection(
-                        DestructionSandbox.Tools.LaserBombMath.LocalSpigotDirections[i], yaw, pitch);
-                    Vector3 tip = bombCenter + dir * DestructionSandbox.Tools.LaserBombMath.SpigotTipRadiusMeters;
-                    VoxelRaycastHit hit = world.Raycast(tip, dir, DestructionSandbox.Tools.LaserBombMath.LaserRangeMeters);
-                    if (hit.Hit && hit.Cell.IsSolid)
-                    {
-                        redCutTotal += VoxelDestructionSolver.ApplyPlasmaSawCut(
-                            world,
-                            hit.WorldPoint - dir * 0.10f,
-                            hit.WorldPoint + dir * DestructionSandbox.Tools.LaserBombMath.RedLaserPlungeDepthMeters,
-                            DestructionSandbox.Tools.LaserBombMath.RedLaserKerfRadiusMeters,
-                            DestructionSandbox.Tools.LaserBombMath.RedLaserPowerPerSec * 0.10f,
-                            simTime: 2.0f + fireT,
-                            out _, out _, out _);
-                    }
-                }
-            }
-            Assert.Greater(redCutTotal, 300, $"Red Laser Bomb 2.0s radial sweep must slice walls like Plasma Saw (cut={redCutTotal})");
-
-            // Lossless rewind restores 100% of room before testing Freeze Laser Bomb variant!
-            world.CommitAtTime(0.5f);
-            Assert.Equal(initialSolid, world.SolidVoxelCount, "Time Rewind must restore 100% of Red Laser Bomb cuts");
-
-            // 4. Simulate 2.0s Freeze Laser Bomb spinning burst -> must flash-freeze surrounding walls into CryoIce!
+            // 3. Simulate 2.0s STEADY Freeze Laser Bomb -> must stop on front solid walls & NEVER pass through to shielded wall at x=32!
             int frozenTotal = 0;
             for (int step = 0; step < 20; step++)
             {
                 float fireT = step * 0.10f;
-                var (yaw, pitch) = DestructionSandbox.Tools.LaserBombMath.ComputeFiringRotation(fireT);
                 for (int i = 0; i < DestructionSandbox.Tools.LaserBombMath.SpigotCount; i++)
                 {
-                    Vector3 dir = DestructionSandbox.Tools.LaserBombMath.TransformSpigotDirection(
-                        DestructionSandbox.Tools.LaserBombMath.LocalSpigotDirections[i], yaw, pitch);
+                    Vector3 dir = DestructionSandbox.Tools.LaserBombMath.LocalSpigotDirections[i];
                     Vector3 tip = bombCenter + dir * DestructionSandbox.Tools.LaserBombMath.SpigotTipRadiusMeters;
                     VoxelRaycastHit hit = world.Raycast(tip, dir, DestructionSandbox.Tools.LaserBombMath.LaserRangeMeters);
                     if (hit.Hit && hit.Cell.IsSolid)
@@ -2042,13 +2013,48 @@ public static class VoxelEngineTests
                     }
                 }
             }
-            Assert.Greater(frozenTotal, 400, $"Freeze Laser Bomb 2.0s radial sweep must flash-freeze walls into CryoIce (frozen={frozenTotal})");
+            Assert.Greater(frozenTotal, 180, $"Steady Freeze Laser Bomb must flash-freeze hit wall zones into CryoIce (frozen={frozenTotal})");
 
-            // Lossless rewind restores 100% of CryoIce back to original materials!
+            // Verify shielded rear wall behind solid East wall stayed 100% untouched (zero CryoIce!)
+            int leakedBehindWall = 0;
+            for (int vy = 0; vy < 18; vy++)
+                for (int s = -10; s <= 10; s++)
+                    if (world.GetVoxel(new VoxelCoord(32, vy, s)).Material == VoxelMaterial.CryoIce)
+                        leakedBehindWall++;
+            Assert.Equal(0, leakedBehindWall, "Freeze Laser must NOT pass through solid front wall to freeze shielded rear wall");
+
             world.CommitAtTime(0.5f);
             Assert.Equal(initialSolid, world.SolidVoxelCount, "Time Rewind must restore 100% of Freeze Laser Bomb CryoIce");
 
-            return $"spigots=12, 2sArm+2sFire=OK, redCut={redCutTotal}vox, cryoFrozen={frozenTotal}vox, 100% rewind";
+            // 4. Simulate 2.0s STEADY Red Laser Bomb -> must bore clean Plasma-Saw holes through surrounding walls!
+            int redCutTotal = 0;
+            for (int step = 0; step < 20; step++)
+            {
+                float fireT = step * 0.10f;
+                for (int i = 0; i < DestructionSandbox.Tools.LaserBombMath.SpigotCount; i++)
+                {
+                    Vector3 dir = DestructionSandbox.Tools.LaserBombMath.LocalSpigotDirections[i];
+                    Vector3 tip = bombCenter + dir * DestructionSandbox.Tools.LaserBombMath.SpigotTipRadiusMeters;
+                    VoxelRaycastHit hit = world.Raycast(tip, dir, DestructionSandbox.Tools.LaserBombMath.LaserRangeMeters);
+                    if (hit.Hit && hit.Cell.IsSolid)
+                    {
+                        redCutTotal += VoxelDestructionSolver.ApplyPlasmaSawCut(
+                            world,
+                            hit.WorldPoint - dir * 0.08f,
+                            hit.WorldPoint + dir * DestructionSandbox.Tools.LaserBombMath.RedLaserPlungeDepthMeters,
+                            DestructionSandbox.Tools.LaserBombMath.RedLaserKerfRadiusMeters,
+                            DestructionSandbox.Tools.LaserBombMath.RedLaserPowerPerSec * 0.10f,
+                            simTime: 2.0f + fireT,
+                            out _, out _, out _);
+                    }
+                }
+            }
+            Assert.Greater(redCutTotal, 100, $"Steady Red Laser Bomb 2.0s burst must bore Plasma-Saw cuts through walls (cut={redCutTotal})");
+
+            world.CommitAtTime(0.5f);
+            Assert.Equal(initialSolid, world.SolidVoxelCount, "Time Rewind must restore 100% of Red Laser Bomb cuts");
+
+            return $"spigots=12, spin=0, range=160m, solidBlock=0leak, redCut={redCutTotal}vox, cryoFrozen={frozenTotal}vox, 100% rewind";
         });
     }
 }

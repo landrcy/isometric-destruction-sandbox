@@ -86,7 +86,7 @@ public partial class LaserBombTool : Node3D, IDemolitionTool
         _bombsContainer = new Node3D { Name = "ActiveLaserBombs" };
         AddChild(_bombsContainer);
 
-        _beamShader = ResourceLoader.Load<Shader>("res://assets/shaders/orbital_ion_beam.gdshader");
+        _beamShader = ResourceLoader.Load<Shader>("res://assets/shaders/laser_bomb_beam.gdshader");
 
         // Shared GPU-instanced molten spark & frost crystal pool across all active Laser Bombs
         var sparkMesh = new BoxMesh { Size = new Vector3(0.055f, 0.055f, 0.24f) };

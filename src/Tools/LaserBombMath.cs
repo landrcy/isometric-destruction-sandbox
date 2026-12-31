@@ -47,38 +47,38 @@ public static class LaserBombMath
     /// <summary>Distance from sphere center to each spigot's optical firing tip (m).</summary>
     public const float SpigotTipRadiusMeters = SphereRadiusMeters + SpigotProtrusionMeters;
 
-    /// <summary>Maximum reach of each radial laser beam (m).</summary>
-    public const float LaserRangeMeters = 15.5f;
+    /// <summary>Effectively infinite laser reach (160m across the entire arena) unless blocked by solid geometry.</summary>
+    public const float LaserRangeMeters = 160.0f;
 
-    /// <summary>Hover stabilization lift above resting floor while firing (m) so equatorial beams clear the ground.</summary>
+    /// <summary>Hover stabilization lift above resting floor before locking still (m) so equatorial beams clear the ground.</summary>
     public const float FiringHoverLiftMeters = 0.56f;
 
-    /// <summary>Smooth yaw rotation rate during the 2.0s firing phase so lasers carve sweeping Plasma-Saw / Cryo bands.</summary>
-    public const float FiringSpinYawRadPerSec = 1.65f;
+    /// <summary>Zero spin while firing: the Laser Bomb stays completely still with rock-steady locked beams.</summary>
+    public const float FiringSpinYawRadPerSec = 0.0f;
 
-    /// <summary>Subtle pitch wobble amplitude (rad) during firing for 3D slicing coverage.</summary>
-    public const float FiringPitchWobbleAmpRad = 0.14f;
+    /// <summary>Zero pitch wobble while firing so all 12 lasers remain completely steady.</summary>
+    public const float FiringPitchWobbleAmpRad = 0.0f;
 
     /// <summary>Red Laser Bomb kerf radius per beam (matches Plasma Saw surgical kerf).</summary>
-    public const float RedLaserKerfRadiusMeters = 0.22f;
+    public const float RedLaserKerfRadiusMeters = 0.24f;
 
     /// <summary>Red Laser Bomb thermal ablation power per second per beam (cuts Brick, Wood, Concrete, Glass, Steel).</summary>
-    public const float RedLaserPowerPerSec = 1950.0f;
+    public const float RedLaserPowerPerSec = 2100.0f;
 
-    /// <summary>Red Laser Bomb plunge depth beyond first contact voxel so thin & thick walls slice cleanly.</summary>
-    public const float RedLaserPlungeDepthMeters = 0.55f;
+    /// <summary>Red Laser Bomb plunge depth beyond first contact voxel (tight so beam never ghosts behind intact walls).</summary>
+    public const float RedLaserPlungeDepthMeters = 0.36f;
 
     /// <summary>Freeze Laser Bomb freeze radius at each laser hit point (turns structures into glass-brittle CryoIce).</summary>
-    public const float FreezeLaserRadiusMeters = 0.52f;
+    public const float FreezeLaserRadiusMeters = 0.68f;
 
     /// <summary>Number of radial emitter spigots protruding from the sphere.</summary>
     public const int SpigotCount = 12;
 
     /// <summary>
     /// 12 balanced 3D radial spigot unit directions protruding from the bomb sphere:
-    /// - 6 equatorial spigots (60° spacing, +5° tilt so they sweep horizontally across walls & vehicles)
-    /// - 4 upper-mid spigots (90° spacing, +36° elevation for upper walls, columns & ceilings)
-    /// - 2 crown spigots (180° spacing, +66° elevation for roofs & second-story floors)
+    /// - 6 equatorial spigots (60° spacing, +4° tilt so steady beams strike walls, columns &amp; vehicles)
+    /// - 4 upper-mid spigots (90° spacing, +32° elevation for upper walls, roofs &amp; second stories)
+    /// - 2 crown spigots (180° spacing, +62° elevation for high ceilings &amp; skyward spectacle)
     /// </summary>
     public static readonly Vector3[] LocalSpigotDirections = BuildSpigotDirections();
 
@@ -87,8 +87,8 @@ public static class LaserBombMath
         var dirs = new Vector3[SpigotCount];
         int idx = 0;
 
-        // 6 equatorial spigots (+5 deg upward tilt)
-        float eqElev = 5.0f * MathF.PI / 180.0f;
+        // 6 equatorial spigots (+4 deg upward tilt)
+        float eqElev = 4.0f * MathF.PI / 180.0f;
         float eqCos = MathF.Cos(eqElev);
         float eqSin = MathF.Sin(eqElev);
         for (int i = 0; i < 6; i++)
@@ -97,8 +97,8 @@ public static class LaserBombMath
             dirs[idx++] = Vector3.Normalize(new Vector3(MathF.Cos(yaw) * eqCos, eqSin, MathF.Sin(yaw) * eqCos));
         }
 
-        // 4 upper-mid spigots (+36 deg elevation, 45 deg offset from equator)
-        float midElev = 36.0f * MathF.PI / 180.0f;
+        // 4 upper-mid spigots (+32 deg elevation, 45 deg offset from equator)
+        float midElev = 32.0f * MathF.PI / 180.0f;
         float midCos = MathF.Cos(midElev);
         float midSin = MathF.Sin(midElev);
         for (int i = 0; i < 4; i++)
@@ -107,8 +107,8 @@ public static class LaserBombMath
             dirs[idx++] = Vector3.Normalize(new Vector3(MathF.Cos(yaw) * midCos, midSin, MathF.Sin(yaw) * midCos));
         }
 
-        // 2 high-crown spigots (+66 deg elevation)
-        float topElev = 66.0f * MathF.PI / 180.0f;
+        // 2 high-crown spigots (+62 deg elevation)
+        float topElev = 62.0f * MathF.PI / 180.0f;
         float topCos = MathF.Cos(topElev);
         float topSin = MathF.Sin(topElev);
         for (int i = 0; i < 2; i++)
@@ -165,7 +165,7 @@ public static class LaserBombMath
     }
 
     /// <summary>
-    /// Computes the world-space rotation angles (yaw, pitch) of the bomb during its 2.0s firing sweep.
+    /// Computes the world-space rotation offsets (yaw, pitch) during firing — completely still (0, 0).
     /// </summary>
     public static (float YawRad, float PitchRad) ComputeFiringRotation(float fireElapsedSec)
     {
