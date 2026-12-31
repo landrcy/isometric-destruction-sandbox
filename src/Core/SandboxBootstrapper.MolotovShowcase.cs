@@ -54,10 +54,11 @@ public partial class SandboxBootstrapper
         IPropManager? props = services.Props;
         if (props != null && _singleWeaponLayout != null)
         {
+            string heroPropId = activeTool == ToolKind.ShockwaveGrenade ? "drop_weight" : "explosive_barrel";
             for (int i = 0; i < _singleWeaponLayout.HeroBarrelPositions.Length && i < _heroBarrels.Length; i++)
             {
                 NumVec3 p = _singleWeaponLayout.HeroBarrelPositions[i];
-                _heroBarrels[i] = props.SpawnProp("explosive_barrel", new Vector3(p.X, p.Y, p.Z), rotDeg: 22f * i) as ExplosiveBarrelBody;
+                _heroBarrels[i] = props.SpawnProp(heroPropId, new Vector3(p.X, p.Y, p.Z), rotDeg: 22f * i) as ExplosiveBarrelBody;
             }
         }
 

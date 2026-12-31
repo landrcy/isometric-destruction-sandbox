@@ -126,6 +126,15 @@ public interface IVoxelSandboxEngine : IStructuralEngine
     /// <summary>Stamps a 100% breakable reference-replicated voxel vehicle ("sedan", "pickup", or "tanker") with 45° diagonal wedge wheels and returns embedded explosive fuel-core positions (for fuel tanker).</summary>
     int StampVoxelVehicle(string vehicleKind, Vector3 worldPos, float yawDeg, bool spawnEmbeddedFuelCores = true);
 
+    /// <summary>Pure-kinetic zero-smoke Shockwave Grenade pulse: shatters glass, breaks structures cleanly with zero smoke/fire/soot, and flings every fractured &amp; existing dynamic chunk rapidly outward.</summary>
+    int ApplyShockwaveImpulse(
+        Vector3 worldOrigin,
+        float breakRadiusMeters,
+        float pressureKpa,
+        float forceRadiusMeters,
+        float peakLaunchSpeedMps,
+        out int pushedDynamicBodies);
+
     /// <summary>Returns true if the static voxel at worldPos is currently solid (used by attached C4 charges).</summary>
     bool IsStaticVoxelSolidAt(Vector3 worldPos);
 

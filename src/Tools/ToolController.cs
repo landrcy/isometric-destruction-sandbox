@@ -36,6 +36,7 @@ public partial class ToolController : Node3D
     private CryoFreezeTool _cryoFreezeTool = null!;
     private GuidedMissileTool _guidedMissileTool = null!;
     private LaserBombTool _laserBombTool = null!;
+    private ShockwaveGrenadeTool _shockwaveGrenadeTool = null!;
 
     private IDemolitionTool? _activeHandler;
     private PropManager? _boundPropManager;
@@ -53,6 +54,7 @@ public partial class ToolController : Node3D
     public CryoFreezeTool CryoFreeze => _cryoFreezeTool;
     public GuidedMissileTool GuidedMissile => _guidedMissileTool;
     public LaserBombTool LaserBomb => _laserBombTool;
+    public ShockwaveGrenadeTool ShockwaveGrenade => _shockwaveGrenadeTool;
     public int ArmedC4Count => (_c4Tool?.ArmedCount ?? 0) + (_barrelTool?.PlacedBarrelCount ?? 0);
     public event Action<int>? ArmedC4CountChanged;
 
@@ -80,6 +82,7 @@ public partial class ToolController : Node3D
         _cryoFreezeTool = new CryoFreezeTool();
         _guidedMissileTool = new GuidedMissileTool();
         _laserBombTool = new LaserBombTool();
+        _shockwaveGrenadeTool = new ShockwaveGrenadeTool();
 
         RegisterTool(_cannonTool);
         RegisterTool(_c4Tool);
@@ -98,6 +101,7 @@ public partial class ToolController : Node3D
         RegisterTool(_cryoFreezeTool);
         RegisterTool(_guidedMissileTool);
         RegisterTool(_laserBombTool);
+        RegisterTool(_shockwaveGrenadeTool);
 
         _c4Tool.ArmedCountChanged += OnC4CountChanged;
         _barrelTool.PlacedBarrelCountChanged += OnC4CountChanged;
@@ -209,6 +213,7 @@ public partial class ToolController : Node3D
         _cryoFreezeTool?.ClearAllCryo();
         _guidedMissileTool?.ClearAllMissiles();
         _laserBombTool?.ClearAllBombs();
+        _shockwaveGrenadeTool?.ClearAllGrenades();
     }
 
     /// <summary>
@@ -334,6 +339,7 @@ public partial class ToolController : Node3D
                 Key.C => ToolKind.CryoFreeze,
                 Key.M => ToolKind.GuidedMissile,
                 Key.L => ToolKind.LaserBomb,
+                Key.K => ToolKind.ShockwaveGrenade,
                 _ => null
             };
             if (hotkeyTool.HasValue)
@@ -371,6 +377,7 @@ public partial class ToolController : Node3D
         _cryoFreezeTool.TickActiveCryo(dt);
         _guidedMissileTool.TickActiveMissiles(dt);
         _laserBombTool.TickActiveBombs(dt);
+        _shockwaveGrenadeTool.TickActiveShockwaves(dt);
 
         var services = SandboxServices.Instance;
         if (services == null || services.ActiveMode != SandboxMode.Tool || _activeHandler == null)
@@ -385,7 +392,8 @@ public partial class ToolController : Node3D
             && !(_activeHandler is OrbitalIonTool ion && ion.IsScriptedOverride)
             && !(_activeHandler is CryoFreezeTool cryo && cryo.IsScriptedOverride)
             && !(_activeHandler is GuidedMissileTool mis && mis.IsScriptedOverride)
-            && !(_activeHandler is LaserBombTool lb && lb.IsScriptedOverride))
+            && !(_activeHandler is LaserBombTool lb && lb.IsScriptedOverride)
+            && !(_activeHandler is ShockwaveGrenadeTool sg && sg.IsScriptedOverride))
         {
             _activeHandler.ClearActiveState();
             return;

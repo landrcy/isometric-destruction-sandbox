@@ -1111,6 +1111,13 @@ public partial class MinimalSandboxHud : CanvasLayer
                 "Left-click to throw Red Laser Bomb (2s charge -> stays still & fires 12 infinite-range blooming red Plasma-Saw lasers for 2s) · Right-click for Freeze Laser Bomb variant · R toggles throw/lob",
                 new Color(1.00f, 0.16f, 0.14f, 1.0f),
                 1
+            ),
+            (
+                ToolKind.ShockwaveGrenade,
+                "[K] Shock",
+                "Left-click to throw Shockwave Grenade (1.2s fuse, zero smoke — crisp flash + instant supersonic wave that forces everything around it away!) · Right-click for instant impact detonation · R toggles throw/lob",
+                new Color(0.84f, 0.96f, 1.00f, 1.0f),
+                1
             )
         ];
 

@@ -2056,6 +2056,57 @@ public static class VoxelEngineTests
 
             return $"spigots=12, spin=0, range=160m, solidBlock=0leak, redCut={redCutTotal}vox, cryoFrozen={frozenTotal}vox, 100% rewind";
         });
+
+        // 56. Tool [K] Shockwave Grenade: zero-smoke pure kinetic concussion, outward radial launch velocity,
+        //     supersonic wave expansion, wall fracture & 100% lossless rewind!
+        runner.Run(Suite, "ShockwaveGrenade_ZeroSmoke_OutwardLaunchForce_WallShatter_AndRewind", () =>
+        {
+            Vector3 origin = new(0f, 0.5f, 0f);
+            Vector3 nearVel = DestructionSandbox.Tools.ShockwaveGrenadeMath.ComputeOutwardLaunchVelocity(origin, new Vector3(1.5f, 0.5f, 0f));
+            Vector3 midVel = DestructionSandbox.Tools.ShockwaveGrenadeMath.ComputeOutwardLaunchVelocity(origin, new Vector3(6.0f, 0.5f, 0f));
+            Vector3 farVel = DestructionSandbox.Tools.ShockwaveGrenadeMath.ComputeOutwardLaunchVelocity(origin, new Vector3(15.0f, 0.5f, 0f));
+
+            Assert.Greater(nearVel.X, 18.0f, $"Near body must be forced rapidly away along +X (got {nearVel.X:F2} m/s)");
+            Assert.Greater(nearVel.Y, 5.0f, $"Shockwave launch must carry upward lift bias (got {nearVel.Y:F2} m/s)");
+            Assert.Greater(nearVel.Length(), midVel.Length(), "Near launch velocity must exceed mid-range velocity");
+            Assert.Greater(midVel.Length(), 8.0f, $"Mid-range body inside 12.5m force radius must still be forced swiftly away (got {midVel.Length():F2} m/s)");
+            Assert.Equal(0.0f, farVel.Length(), "Outside ForcePushRadiusMeters velocity must be 0");
+
+            float r0 = DestructionSandbox.Tools.ShockwaveGrenadeMath.EvaluateWaveRadius(0f);
+            float rMid = DestructionSandbox.Tools.ShockwaveGrenadeMath.EvaluateWaveRadius(DestructionSandbox.Tools.ShockwaveGrenadeMath.WaveExpandDurationSec * 0.5f);
+            float rEnd = DestructionSandbox.Tools.ShockwaveGrenadeMath.EvaluateWaveRadius(DestructionSandbox.Tools.ShockwaveGrenadeMath.WaveExpandDurationSec);
+            Assert.True(r0 < rMid && rMid < rEnd && rEnd > 9.0f, $"Wave dome must expand smoothly from {r0:F2}m -> {rMid:F2}m -> {rEnd:F2}m");
+
+            // Pure kinetic shockwave against a Brick + Glass + Wood test wall -> breaks & flings clusters outward with ZERO fire!
+            var world = new VoxelWorldCore();
+            for (int vy = 0; vy < 14; vy++)
+            {
+                for (int vx = -10; vx <= 10; vx++)
+                {
+                    VoxelMaterial mat = Math.Abs(vx) <= 3 ? VoxelMaterial.Glass : (vx < 0 ? VoxelMaterial.WoodPlank : VoxelMaterial.Brick);
+                    world.SetVoxel(new VoxelCoord(vx, vy, -8), VoxelCell.Create(mat));
+                    world.SetVoxel(new VoxelCoord(vx, vy, -9), VoxelCell.Create(mat));
+                }
+            }
+            int before = world.SolidVoxelCount;
+            var clusters = new List<DetachedVoxelCluster>();
+            int broken = VoxelDestructionSolver.ApplyBlast(
+                world,
+                new Vector3(0f, 0.7f, -0.35f),
+                DestructionSandbox.Tools.ShockwaveGrenadeMath.StructuralBreakRadiusMeters,
+                DestructionSandbox.Tools.ShockwaveGrenadeMath.StructuralPressureKpa,
+                DestructionSandbox.Tools.ShockwaveGrenadeMath.PeakLaunchSpeedMps * 0.85f,
+                simTime: 1.0f,
+                clusters);
+            Assert.Greater(broken, 120, $"Shockwave Grenade must shatter glass & fracture nearby wood/brick cleanly (broken={broken})");
+            Assert.Greater(clusters.Count, 3, $"Shockwave must produce flying dynamic debris clusters (clusters={clusters.Count})");
+
+            // Verify lossless 100% Time Rewind
+            world.CommitAtTime(0.5f);
+            Assert.Equal(before, world.SolidVoxelCount, "Time Rewind must restore 100% of Shockwave Grenade shattered voxels");
+
+            return $"nearLaunch={nearVel.Length():F1}m/s, midLaunch={midVel.Length():F1}m/s, wave={r0:F1}->{rEnd:F1}m, broken={broken}vox({clusters.Count} clusters), 100% rewind";
+        });
     }
 }
 

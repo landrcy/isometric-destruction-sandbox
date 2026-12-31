@@ -47,7 +47,8 @@ public enum ToolKind
     OrbitalIon = 13,
     CryoFreeze = 14,
     GuidedMissile = 15,
-    LaserBomb = 16
+    LaserBomb = 16,
+    ShockwaveGrenade = 17
 }
 
 public enum WaterMode

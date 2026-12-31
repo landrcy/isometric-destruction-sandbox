@@ -1289,6 +1289,113 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         return true;
     }
 
+    public int ApplyShockwaveImpulse(
+        Vector3 worldOrigin,
+        float breakRadiusMeters,
+        float pressureKpa,
+        float forceRadiusMeters,
+        float peakLaunchSpeedMps,
+        out int pushedDynamicBodies)
+    {
+        pushedDynamicBodies = 0;
+        if (IsRewindingNow())
+            return 0;
+
+        NumVec3 origin = ToNum(worldOrigin);
+        _clusterScratch.Clear();
+        _brokenGlassScratch.Clear();
+
+        // 1. Pure kinetic concussion fracture (NO smoke plume, NO fire, NO soot!)
+        int brokenVoxels = VoxelDestructionSolver.ApplyBlast(
+            World,
+            origin,
+            MathF.Max(0.5f, breakRadiusMeters),
+            MathF.Max(50f, pressureKpa),
+            MathF.Max(8f, peakLaunchSpeedMps * 0.85f),
+            _simTime,
+            _clusterScratch,
+            outBrokenGlassCoords: _brokenGlassScratch);
+
+        // Connected glass ripple cascade flinging shattered panes swiftly outward
+        if (_brokenGlassScratch.Count > 0)
+            QueueConnectedGlassCascade(_brokenGlassScratch, worldOrigin, Vector3.Up, impulseSpeed: MathF.Min(22.0f, peakLaunchSpeedMps * 0.55f));
+
+        // 2. Boost every newly fractured cluster with crisp immediate outward shockwave launch velocity!
+        for (int i = 0; i < _clusterScratch.Count; i++)
+        {
+            DetachedVoxelCluster c = _clusterScratch[i];
+            NumVec3 launch = DestructionSandbox.Tools.ShockwaveGrenadeMath.ComputeOutwardLaunchVelocity(
+                origin, c.WorldOrigin, forceRadiusMeters, peakLaunchSpeedMps);
+            c.InitialLinearVelocity = launch;
+            NumVec3 radial = c.WorldOrigin - origin;
+            NumVec3 spinAxis = NumVec3.Cross(NumVec3.UnitY, radial.LengthSquared() > 1e-4f ? NumVec3.Normalize(radial) : NumVec3.UnitX);
+            c.InitialAngularVelocity = (spinAxis.LengthSquared() > 1e-4f ? NumVec3.Normalize(spinAxis) : NumVec3.UnitX) * 6.5f;
+        }
+
+        if (brokenVoxels > 0 || World.DirtyChunks.Count > 0)
+        {
+            _detachScratch.Clear();
+            VoxelStructuralSolver.SolveConnectivity(
+                World,
+                World.DirtyChunks,
+                _simTime,
+                _detachScratch,
+                recentVoidCenter: origin);
+
+            // Launch any newly detached unsupported overhangs swiftly away too!
+            for (int i = 0; i < _detachScratch.Count; i++)
+            {
+                DetachedVoxelCluster dc = _detachScratch[i];
+                NumVec3 launch = DestructionSandbox.Tools.ShockwaveGrenadeMath.ComputeOutwardLaunchVelocity(
+                    origin, dc.WorldOrigin, forceRadiusMeters, peakLaunchSpeedMps * 0.72f);
+                dc.InitialLinearVelocity += launch;
+                NumVec3 radial = dc.WorldOrigin - origin;
+                NumVec3 spinAxis = NumVec3.Cross(NumVec3.UnitY, radial.LengthSquared() > 1e-4f ? NumVec3.Normalize(radial) : NumVec3.UnitX);
+                dc.InitialAngularVelocity += (spinAxis.LengthSquared() > 1e-4f ? NumVec3.Normalize(spinAxis) : NumVec3.UnitX) * 4.5f;
+            }
+
+            RebuildDirtyChunks(ImmediateImpactChunkBudget);
+            OccupancyDirty = true;
+
+            if (_clusterScratch.Count > 0)
+                SpawnIslandsFromClusters(_clusterScratch);
+            if (_detachScratch.Count > 0)
+                SpawnIslandsFromClusters(_detachScratch);
+
+            RunWeightAndPressureSolve();
+        }
+
+        // 3. Force ALL existing dynamic voxel chunks & debris swiftly outward away from the flash!
+        float forceR = MathF.Max(1.0f, forceRadiusMeters);
+        for (int i = 0; i < _islands.Count; i++)
+        {
+            VoxelIslandBody island = _islands[i];
+            if (!GodotObject.IsInstanceValid(island) || island.IsQueuedForDeletion() || !island.IsActiveInWorld)
+                continue;
+
+            NumVec3 launch = DestructionSandbox.Tools.ShockwaveGrenadeMath.ComputeOutwardLaunchVelocity(
+                origin, ToNum(island.GlobalPosition), forceR, peakLaunchSpeedMps);
+            if (launch.LengthSquared() <= 0.04f)
+                continue;
+
+            island.Sleeping = false;
+            Vector3 launchGd = ToGd(launch);
+            // Direct velocity impulse scales cleanly regardless of chunk mass so heavy slabs AND small bricks both fly away swiftly!
+            island.ApplyCentralImpulse(launchGd * island.Mass * 0.92f);
+
+            Vector3 radial = island.GlobalPosition - worldOrigin;
+            Vector3 spinAxis = Vector3.Up.Cross(radial.LengthSquared() > 1e-4f ? radial.Normalized() : Vector3.Right);
+            if (spinAxis.LengthSquared() > 1e-4f)
+                island.ApplyTorqueImpulse(spinAxis.Normalized() * (island.Mass * 1.85f));
+            pushedDynamicBodies++;
+        }
+
+        // 4. Supersonic shockwave blows out nearby fire cleanly (ZERO smoke/soot!)
+        Fire.ExtinguishArea(World, origin, breakRadiusMeters * 1.35f, coolingStrength: 4.5f, _simTime);
+
+        return brokenVoxels;
+    }
+
     public RigidBody3D? FindNearestDynamicIsland(Vector3 worldPos, float maxDistanceMeters = 0.85f)
     {
         float bestDist = MathF.Max(0.05f, maxDistanceMeters);
