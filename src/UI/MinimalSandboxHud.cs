@@ -1094,14 +1094,14 @@ public partial class MinimalSandboxHud : CanvasLayer
             (
                 ToolKind.CryoFreeze,
                 "[C] Cryo",
-                "Left-drag Freeze Ray or Right-click Cryo Bomb to flash-freeze structures & vehicles into brittle CryoIce that shatters like glass",
+                "Left-drag Cryo Freeze Laser straight to your mouse (like Plasma Saw, freezes whatever it hits into glass-brittle CryoIce) · Right-drag Freeze Line Sweep (or tap Cryo Bomb) · R toggles width",
                 new Color(0.66f, 0.95f, 1.00f, 1.0f),
                 1
             ),
             (
                 ToolKind.GuidedMissile,
                 "[M] Missile",
-                "Left-click to launch a steerable Guided Cruise Missile following your cursor · Right-click for 3-missile Carpet Airstrike salvo",
+                "Left-click to launch a steerable Guided Cruise Missile · Right-click for 4× Stronger Heavy 3-Missile Carpet Airstrike salvo",
                 new Color(1.00f, 0.38f, 0.14f, 1.0f),
                 1
             )

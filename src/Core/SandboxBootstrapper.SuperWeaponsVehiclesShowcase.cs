@@ -133,33 +133,34 @@ public partial class SandboxBootstrapper
             return;
         }
 
-        // 120..191 (3.0s): [C] Cryo Freeze Ray sweeps Red Sedan & Brick Wall + Cryo Bomb hits Brick Mini-Structure!
+        // 120..191 (3.0s): [C] Cryo Freeze Laser (like Plasma Saw!) sweeps Red Sedan & Brick Wall!
         if (lf <= 191)
         {
             if (lf == 120)
             {
                 SetShowcaseBanner(
-                    "TOOL [C] FREEZE RAY & CRYO BOMB",
-                    "Flash-Freezing Vehicles & Masonry Into Brittle Crystalline CryoIce That Shatters Like Glass");
+                    "TOOL [C] CRYO FREEZE LASER",
+                    "Laser Straight to Your Mouse (Like Plasma Saw) · Freezes Whatever It Hits Into Glass-Brittle CryoIce");
             }
             float t = SmoothStep01((lf - 120) / 18.0f);
             services.Camera?.FocusOn(new Vector3(Mathf.Lerp(9.5f, -8.5f, t), 1.6f, Mathf.Lerp(21.5f, 18.5f, t)), Mathf.Lerp(15.5f, 18.0f, t));
 
-            if (lf >= 132 && lf <= 176)
+            if (lf >= 132 && lf <= 172)
             {
-                float u = (lf - 132) / 44.0f;
-                Vector3 target = new Vector3(Mathf.Lerp(-12.2f, -8.5f, u), 0.9f, 21.5f);
-                Vector3 beamOrigin = target + new Vector3(-2.5f, 3.8f, 4.5f);
-                cryo.SetScriptedFreezeBeam(beamOrigin, target);
+                float u = (lf - 132) / 40.0f;
+                Vector3 target = new Vector3(Mathf.Lerp(-12.2f, -8.4f, u), 0.9f, 21.5f);
+                Vector3 beamOrigin = target + new Vector3(-2.4f, 3.2f, 3.4f);
+                cryo.SetScriptedFreezeBeam(beamOrigin, target, wideBeam: true);
             }
-            if (lf == 160)
-            {
-                Vector3 brickWall = ToGdVec(layout.BrickWallCenter);
-                cryo.ThrowCryoBomb(brickWall + new Vector3(-5.0f, 5.5f, 5.0f), brickWall + new Vector3(0f, 0.8f, 0.2f));
-            }
-            if (lf == 177)
+            if (lf == 173)
             {
                 cryo.StopScriptedFreezeBeam();
+                Vector3 brickWall = ToGdVec(layout.BrickWallCenter);
+                cryo.StartCryoLineSweep(
+                    brickWall + new Vector3(-1.8f, 1.0f, 0.25f),
+                    brickWall + new Vector3(1.8f, 1.0f, 0.25f),
+                    Vector3.Forward,
+                    radiusMeters: 1.35f);
             }
             return;
         }
@@ -186,7 +187,7 @@ public partial class SandboxBootstrapper
     }
 
     // -------------------------------------------------------------------------
-    // Chapter 2 (288f = 12.0s): [M] Guided Missile (Walls & Minis) + Carpet Airstrike on Pickup & Fuel Tanker!
+    // Chapter 2 (288f = 12.0s): [M] Guided Missile (Walls & Minis) + 4x Stronger Heavy Carpet Airstrike on Pickup & Fuel Tanker!
     // -------------------------------------------------------------------------
     private void StepSuperWeaponsChapter2MissilesAndTanker(
         SandboxServices services,
@@ -224,12 +225,12 @@ public partial class SandboxBootstrapper
             return;
         }
 
-        // 108..287 (7.5s): 3-Missile Carpet Airstrike onto Blue Pickup & Explosive Chrome Fuel Tanker Semi-Truck!
+        // 108..287 (7.5s): 4x Stronger 3-Missile Heavy Carpet Airstrike onto Blue Pickup & Explosive Chrome Fuel Tanker Semi-Truck!
         if (lf == 108)
         {
             SetShowcaseBanner(
-                "CARPET AIRSTRIKE × EXPLOSIVE FUEL TANKER",
-                "Right-Click Launches 3-Missile Salvo -> Breaches Pressurized Fuel Tanker Into Massive Chain Fireball");
+                "4× HEAVY CARPET AIRSTRIKE × FUEL TANKER",
+                "Right-Click Unleashes 4× Stronger Bunker-Buster Salvo (3,520 kPa) -> Obliterates Vehicles & Concrete");
         }
 
         float pan = SmoothStep01((lf - 108) / 28.0f);

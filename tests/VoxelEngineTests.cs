@@ -1791,7 +1791,14 @@ public static class VoxelEngineTests
             Assert.True(steered.Y < -3.0f, $"Guided missile must curve downward toward ground target (vy={steered.Y:F2})");
             Vector3[] salvo = DestructionSandbox.Tools.SuperWeaponMath.ComputeAirstrikeSalvoTargets(Vector3.Zero, Vector3.UnitX);
             Assert.Equal(3, salvo.Length, "Carpet airstrike salvo launches 3 missiles");
-            Assert.True(Vector3.Distance(salvo[0], salvo[2]) > 6.5f, "Carpet airstrike salvo spreads across strike corridor");
+            Assert.True(Vector3.Distance(salvo[0], salvo[2]) > 8.5f, "Carpet airstrike salvo spreads across strike corridor");
+            Assert.Equal(DestructionSandbox.Tools.SuperWeaponMath.MissileBlastPressureKpa * 4.0f,
+                DestructionSandbox.Tools.SuperWeaponMath.AirstrikeBlastPressureKpa,
+                "Carpet airstrike warheads must be exactly 4x stronger than standard missile pressure");
+            Assert.True(DestructionSandbox.Tools.SuperWeaponMath.AirstrikeBlastRadiusMeters > DestructionSandbox.Tools.SuperWeaponMath.MissileBlastRadiusMeters * 1.5f,
+                "Carpet airstrike blast radius must be significantly larger than standard missile");
+            Assert.True(DestructionSandbox.Tools.SuperWeaponMath.CryoPrecisionRadiusMeters < DestructionSandbox.Tools.SuperWeaponMath.CryoWideRadiusMeters,
+                "Cryo laser precision beam must be narrower than wide beam");
 
             var world = new VoxelWorldCore();
             // Build a StructuralSteel + Concrete column at x=0..16, y=0..24, z=0..8 (unbreakable by normal light tools!)

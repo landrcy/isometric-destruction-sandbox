@@ -18,12 +18,14 @@ public static class SuperWeaponMath
     public const float IonBeamSkyHeightMeters = 42.0f;
     public const float IonSweepMaxSpeedMps = 4.2f;
 
-    // Cryo Freeze Ray / Cryo Bomb
-    public const float CryoRayRadiusMeters = 1.75f;
+    // Cryo Freeze Laser / Cryo Bomb (Plasma-Saw-style laser to cursor + optional quick RMB bomb)
+    public const float CryoPrecisionRadiusMeters = 0.62f;
+    public const float CryoWideRadiusMeters = 1.25f;
+    public const float CryoRayRadiusMeters = 0.95f;
     public const float CryoBombRadiusMeters = 3.65f;
     public const float CryoGravityMps2 = 22.0f;
 
-    // Guided Missile / Carpet Airstrike
+    // Guided Missile (LMB) & 4x Stronger Heavy Carpet Airstrike (RMB)
     public const float MissileLaunchHeightMeters = 26.0f;
     public const float MissileLaunchBackOffsetMeters = 14.0f;
     public const float MissileSpeedMps = 26.5f;
@@ -32,7 +34,11 @@ public static class SuperWeaponMath
     public const float MissileBlastPressureKpa = 880.0f;
     public const float MissileBlastImpulse = 26.0f;
     public const int AirstrikeSalvoCount = 3;
-    public const float AirstrikeSpacingMeters = 3.6f;
+    public const float AirstrikeSpacingMeters = 4.6f;
+    public const float AirstrikePowerMultiplier = 4.0f;
+    public const float AirstrikeBlastRadiusMeters = 5.50f;
+    public const float AirstrikeBlastPressureKpa = MissileBlastPressureKpa * AirstrikePowerMultiplier; // 3,520 kPa (4x stronger!)
+    public const float AirstrikeBlastImpulse = MissileBlastImpulse * 2.4f; // 62.4 impulse
 
     /// <summary>
     /// Computes normalized 0..1 Orbital Ion charge intensity (smooth ramp with peak lock flare).
