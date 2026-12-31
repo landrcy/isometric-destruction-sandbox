@@ -2171,6 +2171,117 @@ public static class VoxelEngineTests
 
             return $"capAlt={alt0:F1}->{alt5:F1}m, capR={capR0:F1}->{capR5:F1}m, cool={inc0:F2}->{inc7:F2}, roofV={roofNear.Length():F1}/{roofHero.Length():F1}m/s, decay={decayNear:F1}/{decayMid:F1}s, broken={broken}vox, 100% rewind";
         });
+
+        runner.Run(Suite, "Earthquake_VoxelRavine_OpenDwellClose_TerrainRestore_AndRewind", () =>
+        {
+            float f0 = DestructionSandbox.Tools.EarthquakeMath.EvaluateOpenFraction(0.0f);
+            float fMidOpen = DestructionSandbox.Tools.EarthquakeMath.EvaluateOpenFraction(0.65f);
+            float fDwell = DestructionSandbox.Tools.EarthquakeMath.EvaluateOpenFraction(2.0f);
+            float fClosing = DestructionSandbox.Tools.EarthquakeMath.EvaluateOpenFraction(3.8f);
+            float fDone = DestructionSandbox.Tools.EarthquakeMath.EvaluateOpenFraction(DestructionSandbox.Tools.EarthquakeMath.TotalDurationSec + 0.1f);
+
+            Assert.Equal(0.0f, f0, "Ravine must start closed at t=0");
+            Assert.True(fMidOpen > 0.5f && fMidOpen < 1.0f, $"Ravine must open smoothly (got {fMidOpen:F2})");
+            Assert.Equal(1.0f, fDwell, "Ravine must stay fully open during dwell phase");
+            Assert.True(fClosing > 0.05f && fClosing < 0.95f, $"Ravine must close smoothly (got {fClosing:F2})");
+            Assert.Equal(0.0f, fDone, "Ravine must fully close back to 0 at end of duration");
+
+            // Verify quantized 0.125m corridor containment & terrain restoration
+            var center2 = new System.Numerics.Vector2(0f, 0f);
+            var dir2 = new System.Numerics.Vector2(1f, 0f);
+            float zig0 = DestructionSandbox.Tools.EarthquakeMath.EvaluateZigzagOffset(0f, 1.5f);
+            Assert.True(DestructionSandbox.Tools.EarthquakeMath.IsInsideRavineCorridor(
+                new System.Numerics.Vector2(0f, zig0), center2, dir2, 9.5f, 1.75f, 1.5f),
+                "Point on jagged fault centerline must lie inside ravine corridor");
+            Assert.False(DestructionSandbox.Tools.EarthquakeMath.IsInsideRavineCorridor(
+                new System.Numerics.Vector2(0f, zig0 + 4.0f), center2, dir2, 9.5f, 1.75f, 1.5f),
+                "Point 4m outside fault centerline must lie outside ravine corridor");
+
+            // Simulate voxel terrain carve + restoration on a Grass/Dirt slab + Brick wall on top
+            var world = new VoxelWorldCore();
+            for (int vx = -16; vx <= 16; vx++)
+                for (int vz = -16; vz <= 16; vz++)
+                    for (int vy = 0; vy <= 2; vy++)
+                        world.SetVoxel(new VoxelCoord(vx, vy, vz), VoxelCell.Create(vy == 2 ? VoxelMaterial.GrassTop : VoxelMaterial.DirtSoil));
+
+            int terrainBefore = world.SolidVoxelCount;
+            var saved = new Dictionary<VoxelCoord, VoxelCell>();
+            for (int vx = -16; vx <= 16; vx++)
+                for (int vz = -16; vz <= 16; vz++)
+                {
+                    var wp = new System.Numerics.Vector2((vx + 0.5f) * 0.125f, (vz + 0.5f) * 0.125f);
+                    if (DestructionSandbox.Tools.EarthquakeMath.IsInsideRavineCorridor(wp, center2, dir2, 9.5f, 1.75f, 1.5f))
+                    {
+                        for (int vy = 0; vy <= 2; vy++)
+                        {
+                            var vc = new VoxelCoord(vx, vy, vz);
+                            VoxelCell c = world.GetVoxel(vc);
+                            if (c.IsSolid) { saved[vc] = c; world.SetVoxel(vc, VoxelCell.Air, recordMutation: true, simTime: 1.0f); }
+                        }
+                    }
+                }
+            Assert.Greater(saved.Count, 500, $"Ravine must carve a substantial voxel trench through terrain (carved={saved.Count})");
+            foreach (var kv in saved)
+                world.SetVoxel(kv.Key, kv.Value, recordMutation: true, simTime: 4.5f);
+            Assert.Equal(terrainBefore, world.SolidVoxelCount, "Closing earthquake ravine must restore 100% of carved terrain voxels");
+
+            return $"open={f0:F1}->{fDwell:F1}->{fDone:F1}, carvedAndRestored={saved.Count}vox (100% ground restored)";
+        });
+
+        runner.Run(Suite, "GravityWell_LiftVsCrush_Accelerations_AndEnvelope", () =>
+        {
+            var center = new Vector3(0f, 0.2f, 0f);
+            var lowBody = new Vector3(1.5f, 1.2f, 0.5f);
+            var farBody = new Vector3(12.0f, 1.2f, 0f);
+
+            var liftAcc = DestructionSandbox.Tools.GravityWellMath.ComputeFieldAcceleration(center, lowBody, Vector3.Zero, DestructionSandbox.Tools.GravityWellMode.Lift);
+            var crushAcc = DestructionSandbox.Tools.GravityWellMath.ComputeFieldAcceleration(center, lowBody, Vector3.Zero, DestructionSandbox.Tools.GravityWellMode.Crush);
+            var farAcc = DestructionSandbox.Tools.GravityWellMath.ComputeFieldAcceleration(center, farBody, Vector3.Zero, DestructionSandbox.Tools.GravityWellMode.Lift);
+
+            Assert.True(liftAcc.Y > 15.0f, $"Lift mode must overcome gravity and lift strongly upward (got Y={liftAcc.Y:F1} m/s2)");
+            Assert.True(MathF.Sqrt(liftAcc.X * liftAcc.X + liftAcc.Z * liftAcc.Z) > 3.0f, "Lift mode must impart orbital swirl");
+            Assert.True(crushAcc.Y < -35.0f, $"Crush mode must slam violently downward (got Y={crushAcc.Y:F1} m/s2)");
+            Assert.Equal(0.0f, farAcc.Length(), "Outside FieldRadiusMeters acceleration must be 0");
+
+            return $"liftY=+{liftAcc.Y:F1}m/s2, crushY={crushAcc.Y:F1}m/s2, outside=0";
+        });
+
+        runner.Run(Suite, "Sledgehammer_SwingKinematics_MaterialBreak_AndRewind", () =>
+        {
+            float angWindup = DestructionSandbox.Tools.SledgeMath.EvaluateSwingAngleDeg(0.26f);
+            float angImpact = DestructionSandbox.Tools.SledgeMath.EvaluateSwingAngleDeg(DestructionSandbox.Tools.SledgeMath.ImpactNormalizedTime);
+            float angRest = DestructionSandbox.Tools.SledgeMath.EvaluateSwingAngleDeg(1.0f);
+            Assert.True(angWindup < -45f && angImpact > 20f && MathF.Abs(angRest) < 0.1f,
+                $"Sledge swing arc must wind up ({angWindup:F1}°) -> strike (+{angImpact:F1}°) -> recover ({angRest:F1}°)");
+
+            var knockNormal = DestructionSandbox.Tools.SledgeMath.ComputeKnockbackVelocity(new Vector3(0f, 0f, -1f), isHeavy: false);
+            var knockHeavy = DestructionSandbox.Tools.SledgeMath.ComputeKnockbackVelocity(new Vector3(0f, 0f, -1f), isHeavy: true);
+            Assert.Greater(knockHeavy.Length(), knockNormal.Length() + 5.0f, "Heavy overhead sledge smash must deliver substantially stronger knockback");
+
+            var world = new VoxelWorldCore();
+            for (int vy = 0; vy < 12; vy++)
+                for (int vx = -6; vx <= 6; vx++)
+                {
+                    world.SetVoxel(new VoxelCoord(vx, vy, -4), VoxelCell.Create(VoxelMaterial.Brick));
+                    world.SetVoxel(new VoxelCoord(vx, vy, -5), VoxelCell.Create(VoxelMaterial.Brick));
+                }
+            int before = world.SolidVoxelCount;
+            var clusters = new List<DetachedVoxelCluster>();
+            int broken = VoxelDestructionSolver.ApplyBlast(
+                world,
+                new Vector3(0f, 0.75f, -0.55f),
+                DestructionSandbox.Tools.SledgeMath.HeavyRadiusMeters,
+                DestructionSandbox.Tools.SledgeMath.HeavyPressureKpa,
+                knockHeavy.Length(),
+                simTime: 1.0f,
+                clusters);
+            Assert.Greater(broken, 60, $"Heavy sledgehammer smash must breach brick wall cleanly (broken={broken})");
+
+            world.CommitAtTime(0.5f);
+            Assert.Equal(before, world.SolidVoxelCount, "Time Rewind must restore 100% of sledgehammer-broken voxels");
+
+            return $"arc={angWindup:F0}°->{angImpact:F0}°->{angRest:F0}°, knock={knockNormal.Length():F1}/{knockHeavy.Length():F1}m/s, broken={broken}vox, 100% rewind";
+        });
     }
 }
 

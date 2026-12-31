@@ -1068,14 +1068,14 @@ public partial class MinimalSandboxHud : CanvasLayer
                 "[8] C4",
                 "Left-click to attach C4 to any wall, floor, or object (2x stronger than TNT, up to 15 active) · Right-click or G to detonate · Also explodes on force or nearby blasts",
                 new Color(0.62f, 0.72f, 0.30f, 1.0f),
-                1
+                0
             ),
             (
                 ToolKind.Molotov,
                 "[9] Molotov",
                 "Left-click to throw a flaming Molotov Cocktail (shatters on impact, splashes persistent burning fuel & drips down walls) · Right-click for close lob",
                 new Color(1.00f, 0.44f, 0.08f, 1.0f),
-                1
+                0
             ),
             (
                 ToolKind.PlasmaSaw,
@@ -1122,8 +1122,29 @@ public partial class MinimalSandboxHud : CanvasLayer
             (
                 ToolKind.Nuke,
                 "Nuke",
-                "Left-click to drop Tactical Nuclear Warhead (blinding thermal flash, realistic boiling mushroom cloud with condensation skirts, supersonic Mach shockwave & progressive decay-fade to dust!) · Right-click toggles Surface/Airburst",
+                "Left-click to drop Tactical Nuclear Warhead (blinding thermal flash, realistic boiling mushroom cloud, roof blow-offs & progressive decay-fade to dust!) · Right-click toggles Surface/Airburst",
                 new Color(1.00f, 0.72f, 0.12f, 1.0f),
+                1
+            ),
+            (
+                ToolKind.Earthquake,
+                "Quake",
+                "Left-click to rip open a jagged voxel seismic ravine straight through the ground & buildings — holds open as debris falls in, then closes back & restores the ground · Right-click rotates fault angle",
+                new Color(0.84f, 0.50f, 0.20f, 1.0f),
+                1
+            ),
+            (
+                ToolKind.GravityWell,
+                "Gravity",
+                "Left-click to deploy a Gravity Well (5.4s) · Right-click toggles LIFT (Cyan anti-gravity vortex) vs CRUSH (Crimson hyper-gravity pancaker)",
+                new Color(0.20f, 0.92f, 0.96f, 1.0f),
+                1
+            ),
+            (
+                ToolKind.Sledgehammer,
+                "Sledge",
+                "Left-click (or hold) to swing a heavy 3D forged-steel Sledgehammer through brick, glass, wood & concrete · Right-click for Heavy Overhead Smash",
+                new Color(0.76f, 0.78f, 0.84f, 1.0f),
                 1
             )
         ];

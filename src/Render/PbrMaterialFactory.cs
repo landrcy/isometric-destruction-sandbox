@@ -1129,6 +1129,12 @@ uniform float u_substrate_alpha = 0.22;
 uniform float u_line_alpha = 0.78;
 uniform float u_fade_start = 82.0;
 uniform float u_fade_end = 242.0;
+uniform float u_ravine_active = 0.0;
+uniform vec2 u_ravine_center = vec2(0.0, 0.0);
+uniform vec2 u_ravine_dir = vec2(1.0, 0.0);
+uniform float u_ravine_half_len = 9.5;
+uniform float u_ravine_half_width = 0.0;
+uniform float u_ravine_seed = 0.0;
 
 varying vec3 v_world_pos;
 
@@ -1151,6 +1157,24 @@ void vertex() {
 
 void fragment() {
 	vec2 xz = v_world_pos.xz;
+	if (u_ravine_active > 0.5 && u_ravine_half_width > 0.01) {
+		vec2 vox_xz = (floor(xz * 8.0) + 0.5) * 0.125;
+		vec2 d = normalize(u_ravine_dir);
+		vec2 perp = vec2(-d.y, d.x);
+		vec2 rel = vox_xz - u_ravine_center;
+		float along = dot(rel, d);
+		float across = dot(rel, perp);
+		float norm = abs(along) / max(u_ravine_half_len, 0.1);
+		if (norm < 1.0) {
+			float taper = norm <= 0.62 ? 1.0 : (1.0 - smoothstep(0.62, 1.0, norm));
+			float half_w = floor(u_ravine_half_width * taper * 8.0 + 0.5) * 0.125;
+			float q_along = floor(along * 4.0) * 0.25;
+			float zig = floor((sin(q_along * 0.85 + u_ravine_seed) * 0.58 + sin(q_along * 2.15 - u_ravine_seed * 1.7) * 0.26) * 8.0 + 0.5) * 0.125;
+			if (half_w >= 0.06 && abs(across - zig) <= half_w) {
+				discard;
+			}
+		}
+	}
 	float radial = length(xz);
 	float d_box = max(abs(xz.x), abs(xz.y));
 

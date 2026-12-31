@@ -213,6 +213,7 @@ public partial class SandboxBootstrapper : Node3D
         string? laserBombVideoDir = ParseCliDirArg("--record-video-laserbomb");
         string? shockwaveVideoDir = ParseCliDirArg("--record-video-shockwave");
         string? nukeVideoDir = ParseCliDirArg("--record-video-nuke");
+        string? qgsVideoDir = ParseCliDirArg("--record-video-qgs");
         bool isWeaponsShowcaseLaunch = !string.IsNullOrWhiteSpace(weaponsVideoDir) || !string.IsNullOrWhiteSpace(weaponsVerifyDir);
         bool isMolotovShowcaseLaunch = !isWeaponsShowcaseLaunch && !string.IsNullOrWhiteSpace(molotovVideoDir);
         bool isGodHandArenaLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !string.IsNullOrWhiteSpace(godHandArenaVideoDir);
@@ -222,6 +223,7 @@ public partial class SandboxBootstrapper : Node3D
         bool isLaserBombLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !isPlasmaSawLaunch && !isMapsFeaturesLaunch && !isSuperWeaponsLaunch && !string.IsNullOrWhiteSpace(laserBombVideoDir);
         bool isShockwaveLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !isPlasmaSawLaunch && !isMapsFeaturesLaunch && !isSuperWeaponsLaunch && !isLaserBombLaunch && !string.IsNullOrWhiteSpace(shockwaveVideoDir);
         bool isNukeLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !isPlasmaSawLaunch && !isMapsFeaturesLaunch && !isSuperWeaponsLaunch && !isLaserBombLaunch && !isShockwaveLaunch && !string.IsNullOrWhiteSpace(nukeVideoDir);
+        bool isQgsLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !isPlasmaSawLaunch && !isMapsFeaturesLaunch && !isSuperWeaponsLaunch && !isLaserBombLaunch && !isShockwaveLaunch && !isNukeLaunch && !string.IsNullOrWhiteSpace(qgsVideoDir);
         if (isWeaponsShowcaseLaunch)
         {
             _videoWeaponsChapter = ParseCliIntArg("--weapons-chapter", 0);
@@ -266,6 +268,17 @@ public partial class SandboxBootstrapper : Node3D
         {
             _videoNukeChapter = ParseCliIntArg("--nuke-chapter", 0);
             InitializeSingleWeaponShowcaseArena(services, ToolKind.Nuke);
+        }
+        else if (isQgsLaunch)
+        {
+            _videoQgsChapter = ParseCliIntArg("--qgs-chapter", 0);
+            ToolKind initialTool = _videoQgsChapter switch
+            {
+                2 => ToolKind.GravityWell,
+                3 => ToolKind.Sledgehammer,
+                _ => ToolKind.Earthquake
+            };
+            InitializeSingleWeaponShowcaseArena(services, initialTool);
         }
         else
         {
@@ -447,6 +460,23 @@ public partial class SandboxBootstrapper : Node3D
             services.ApplyQualityTier(QualityTier.High);
             ApplySoftwareCaptureRenderBoost();
             GD.Print($"[SandboxBootstrapper] Tactical Nuke Showcase capture armed (chapter={_videoNukeChapter}, {_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
+            return;
+        }
+
+        if (isQgsLaunch)
+        {
+            _recordVideoDir = qgsVideoDir;
+            Directory.CreateDirectory(_recordVideoDir!);
+            _recordingVideo = true;
+            _videoQgsMode = true;
+            _videoTargetFrames = GetQgsChapterFrameCount(_videoQgsChapter);
+            _videoFrame = 0;
+            _videoSavedFrames = 0;
+            services.SuppressToolHoverPreviews = true;
+            services.Governor.AutoGovernorEnabled = false;
+            services.ApplyQualityTier(QualityTier.High);
+            ApplySoftwareCaptureRenderBoost();
+            GD.Print($"[SandboxBootstrapper] Quake/Gravity/Sledge Showcase capture armed (chapter={_videoQgsChapter}, {_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
             return;
         }
 
@@ -965,6 +995,10 @@ public partial class SandboxBootstrapper : Node3D
         else if (_videoNukeMode)
         {
             StepNukeVideoTimeline(services, f);
+        }
+        else if (_videoQgsMode)
+        {
+            StepQgsVideoTimeline(services, f);
         }
         else if (_videoC4Mode)
         {

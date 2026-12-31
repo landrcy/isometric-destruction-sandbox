@@ -29,6 +29,14 @@ uniform float u_holo_emission_gain : hint_range(0.2, 8.0) = 2.4;
 uniform float u_core_grid_glow : hint_range(0.0, 1.0) = 0.0;
 uniform float u_core_grid_opacity : hint_range(0.0, 1.0) = 0.34;
 
+// Seismic Earthquake Voxel Ravine cutout (exact 0.125m micro-voxel grid alignment with EarthquakeMath!)
+uniform float u_ravine_active = 0.0;
+uniform vec2 u_ravine_center = vec2(0.0, 0.0);
+uniform vec2 u_ravine_dir = vec2(1.0, 0.0);
+uniform float u_ravine_half_len = 9.5;
+uniform float u_ravine_half_width = 0.0;
+uniform float u_ravine_seed = 0.0;
+
 varying vec3 v_world_pos;
 
 float hash21(vec2 p) {
@@ -81,6 +89,30 @@ float tile_survival_margin(vec2 tile_id) {
 	return thresh - dissolve_t;
 }
 
+float eval_ravine_sdf(vec2 xz) {
+	if (u_ravine_active < 0.5 || u_ravine_half_width <= 0.01) {
+		return 99.0;
+	}
+	vec2 vox_xz = (floor(xz * 8.0) + 0.5) * 0.125;
+	vec2 d = normalize(u_ravine_dir);
+	vec2 perp = vec2(-d.y, d.x);
+	vec2 rel = vox_xz - u_ravine_center;
+	float along = dot(rel, d);
+	float across = dot(rel, perp);
+	float norm = abs(along) / max(u_ravine_half_len, 0.1);
+	if (norm >= 1.0) {
+		return 99.0;
+	}
+	float taper = norm <= 0.62 ? 1.0 : (1.0 - smoothstep(0.62, 1.0, norm));
+	float half_w = floor(u_ravine_half_width * taper * 8.0 + 0.5) * 0.125;
+	if (half_w < 0.06) {
+		return 99.0;
+	}
+	float q_along = floor(along * 4.0) * 0.25;
+	float zig = floor((sin(q_along * 0.85 + u_ravine_seed) * 0.58 + sin(q_along * 2.15 - u_ravine_seed * 1.7) * 0.26) * 8.0 + 0.5) * 0.125;
+	return abs(across - zig) - half_w;
+}
+
 void vertex() {
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
@@ -103,7 +135,8 @@ void fragment() {
 		}
 	}
 
-	float is_solid = (margin > 0.0 && sub_dissolve < 0.5) ? 1.0 : 0.0;
+	float ravine_sdf = eval_ravine_sdf(xz);
+	float is_solid = (margin > 0.0 && sub_dissolve < 0.5 && ravine_sdf > 0.0) ? 1.0 : 0.0;
 	ALPHA = is_solid;
 	ALPHA_SCISSOR_THRESHOLD = 0.5;
 
@@ -150,6 +183,12 @@ void fragment() {
 	deck_col = mix(deck_col, u_minor_tick_color.rgb, minor_1m * 0.26 * u_core_grid_opacity);
 	deck_col = mix(deck_col, u_major_grid_color.rgb, major_2m * 0.48 * u_core_grid_opacity);
 	deck_col = mix(deck_col, u_macro_grid_color.rgb, macro_8m * 0.72 * u_core_grid_opacity);
+
+	// Cracked dusty shadow bevel on the concrete lip directly bordering an open seismic ravine
+	if (ravine_sdf < 0.55) {
+		float lip = 1.0 - smoothstep(0.0, 0.55, ravine_sdf);
+		deck_col = mix(deck_col, vec3(0.26, 0.23, 0.20), lip * 0.62);
+	}
 
 	// Concentrate luminous holographic energy cleanly at the perimeter dissolve frontier (halfCore - 5m .. +6m)
 	float d_box = max(abs(xz.x), abs(xz.y));

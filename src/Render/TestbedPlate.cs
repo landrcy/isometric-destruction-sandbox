@@ -59,6 +59,8 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
     private MeshInstance3D _concreteCoreMesh = null!;
     private PlaneMesh _concreteCorePlane = null!;
     private MeshInstance3D _infiniteHoloMesh = null!;
+    private readonly CollisionShape3D[] _ravineSplitColliders = new CollisionShape3D[4];
+    private readonly BoxShape3D[] _ravineSplitShapes = new BoxShape3D[4];
 
     // Physical corner Wind Vane assembly
     private Node3D _windVaneRoot = null!;
@@ -124,6 +126,89 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
 
         SizeMeters = clamped;
         ApplyPlateGeometry(SizeMeters);
+    }
+
+    /// <summary>
+    /// Opens or closes a voxel-quantized seismic ravine cutout in both the baseplate/hologram shaders
+    /// AND the Jolt floor collider (swapping to 4 rotated perimeter slabs so debris falls into the chasm,
+    /// then restoring the single continuous solid baseplate seamlessly when closed).
+    /// </summary>
+    public void SetSeismicRavineCutout(
+        Vector3 center,
+        Vector3 faultDir,
+        float halfLen,
+        float halfWidth,
+        float seed,
+        bool active)
+    {
+        Vector2 dir2 = new Vector2(faultDir.X, faultDir.Z);
+        if (dir2.LengthSquared() < 1e-6f) dir2 = Vector2.Right;
+        dir2 = dir2.Normalized();
+
+        if (_concreteCoreMesh?.MaterialOverride is ShaderMaterial coreMat)
+        {
+            coreMat.SetShaderParameter("u_ravine_active", active ? 1.0f : 0.0f);
+            coreMat.SetShaderParameter("u_ravine_center", new Vector2(center.X, center.Z));
+            coreMat.SetShaderParameter("u_ravine_dir", dir2);
+            coreMat.SetShaderParameter("u_ravine_half_len", halfLen);
+            coreMat.SetShaderParameter("u_ravine_half_width", active ? halfWidth : 0.0f);
+            coreMat.SetShaderParameter("u_ravine_seed", seed);
+        }
+
+        if (_infiniteHoloMesh?.MaterialOverride is ShaderMaterial holoMat)
+        {
+            holoMat.SetShaderParameter("u_ravine_active", active ? 1.0f : 0.0f);
+            holoMat.SetShaderParameter("u_ravine_center", new Vector2(center.X, center.Z));
+            holoMat.SetShaderParameter("u_ravine_dir", dir2);
+            holoMat.SetShaderParameter("u_ravine_half_len", halfLen);
+            holoMat.SetShaderParameter("u_ravine_half_width", active ? halfWidth : 0.0f);
+            holoMat.SetShaderParameter("u_ravine_seed", seed);
+        }
+
+        bool openCollider = active && halfWidth > 0.22f;
+        if (_collisionShape != null)
+            _collisionShape.Disabled = openCollider;
+
+        if (!openCollider)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                if (_ravineSplitColliders[i] != null)
+                    _ravineSplitColliders[i].Disabled = true;
+            }
+            return;
+        }
+
+        // Orient 4 perimeter slab colliders cleanly around the open ravine slot!
+        Vector3 dir3 = new(dir2.X, 0f, dir2.Y);
+        Vector3 perp3 = new(-dir2.Y, 0f, dir2.X);
+        var basis = new Basis(dir3, Vector3.Up, perp3);
+
+        float slotHalfW = MathF.Max(0.28f, halfWidth * 0.88f);
+        float slotHalfL = MathF.Max(1.0f, halfLen * 0.90f);
+        const float span = 128.0f;
+        float yCenter = -SlabThickness * 0.5f;
+        Vector3 cFlat = new(center.X, yCenter, center.Z);
+
+        // 0: +perp side slab
+        _ravineSplitShapes[0].Size = new Vector3(span * 2.0f, SlabThickness, span);
+        _ravineSplitColliders[0].Transform = new Transform3D(basis, cFlat + perp3 * (slotHalfW + span * 0.5f));
+        _ravineSplitColliders[0].Disabled = false;
+
+        // 1: -perp side slab
+        _ravineSplitShapes[1].Size = new Vector3(span * 2.0f, SlabThickness, span);
+        _ravineSplitColliders[1].Transform = new Transform3D(basis, cFlat - perp3 * (slotHalfW + span * 0.5f));
+        _ravineSplitColliders[1].Disabled = false;
+
+        // 2: +dir end cap
+        _ravineSplitShapes[2].Size = new Vector3(span, SlabThickness, slotHalfW * 2.0f);
+        _ravineSplitColliders[2].Transform = new Transform3D(basis, cFlat + dir3 * (slotHalfL + span * 0.5f));
+        _ravineSplitColliders[2].Disabled = false;
+
+        // 3: -dir end cap
+        _ravineSplitShapes[3].Size = new Vector3(span, SlabThickness, slotHalfW * 2.0f);
+        _ravineSplitColliders[3].Transform = new Transform3D(basis, cFlat - dir3 * (slotHalfL + span * 0.5f));
+        _ravineSplitColliders[3].Disabled = false;
     }
 
     public void SetWindIndicator(Vector3 windVec)
@@ -359,6 +444,18 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
             Position = new Vector3(0f, -SlabThickness * 0.5f, 0f) // Top plane at exact Y = 0.0
         };
         _body.AddChild(_collisionShape);
+
+        for (int i = 0; i < 4; i++)
+        {
+            _ravineSplitShapes[i] = new BoxShape3D { Size = new Vector3(16f, SlabThickness, 16f) };
+            _ravineSplitColliders[i] = new CollisionShape3D
+            {
+                Name = $"BaseplateRavineSplit_{i}",
+                Shape = _ravineSplitShapes[i],
+                Disabled = true
+            };
+            _body.AddChild(_ravineSplitColliders[i]);
+        }
 
         // Layer A: Opaque alpha-scissored 2K cast concrete core + glowing cyan tile dissolve frontier at Y = 0.0
         _concreteCorePlane = new PlaneMesh

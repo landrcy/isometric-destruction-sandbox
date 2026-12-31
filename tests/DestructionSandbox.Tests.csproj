@@ -39,5 +39,8 @@
     <Compile Include="../src/Tools/LaserBombMath.cs" LinkBase="Engine/Tools" />
     <Compile Include="../src/Tools/ShockwaveGrenadeMath.cs" LinkBase="Engine/Tools" />
     <Compile Include="../src/Tools/NukeMath.cs" LinkBase="Engine/Tools" />
+    <Compile Include="../src/Tools/EarthquakeMath.cs" LinkBase="Engine/Tools" />
+    <Compile Include="../src/Tools/GravityWellMath.cs" LinkBase="Engine/Tools" />
+    <Compile Include="../src/Tools/SledgeMath.cs" LinkBase="Engine/Tools" />
   </ItemGroup>
 </Project>

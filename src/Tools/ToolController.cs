@@ -38,6 +38,9 @@ public partial class ToolController : Node3D
     private LaserBombTool _laserBombTool = null!;
     private ShockwaveGrenadeTool _shockwaveGrenadeTool = null!;
     private NukeTool _nukeTool = null!;
+    private EarthquakeTool _earthquakeTool = null!;
+    private GravityWellTool _gravityWellTool = null!;
+    private SledgehammerTool _sledgehammerTool = null!;
 
     private IDemolitionTool? _activeHandler;
     private PropManager? _boundPropManager;
@@ -57,6 +60,9 @@ public partial class ToolController : Node3D
     public LaserBombTool LaserBomb => _laserBombTool;
     public ShockwaveGrenadeTool ShockwaveGrenade => _shockwaveGrenadeTool;
     public NukeTool Nuke => _nukeTool;
+    public EarthquakeTool Earthquake => _earthquakeTool;
+    public GravityWellTool GravityWell => _gravityWellTool;
+    public SledgehammerTool Sledgehammer => _sledgehammerTool;
     public int ArmedC4Count => (_c4Tool?.ArmedCount ?? 0) + (_barrelTool?.PlacedBarrelCount ?? 0);
     public event Action<int>? ArmedC4CountChanged;
 
@@ -86,6 +92,9 @@ public partial class ToolController : Node3D
         _laserBombTool = new LaserBombTool();
         _shockwaveGrenadeTool = new ShockwaveGrenadeTool();
         _nukeTool = new NukeTool();
+        _earthquakeTool = new EarthquakeTool();
+        _gravityWellTool = new GravityWellTool();
+        _sledgehammerTool = new SledgehammerTool();
 
         RegisterTool(_cannonTool);
         RegisterTool(_c4Tool);
@@ -106,6 +115,9 @@ public partial class ToolController : Node3D
         RegisterTool(_laserBombTool);
         RegisterTool(_shockwaveGrenadeTool);
         RegisterTool(_nukeTool);
+        RegisterTool(_earthquakeTool);
+        RegisterTool(_gravityWellTool);
+        RegisterTool(_sledgehammerTool);
 
         _c4Tool.ArmedCountChanged += OnC4CountChanged;
         _barrelTool.PlacedBarrelCountChanged += OnC4CountChanged;
@@ -219,6 +231,8 @@ public partial class ToolController : Node3D
         _laserBombTool?.ClearAllBombs();
         _shockwaveGrenadeTool?.ClearAllGrenades();
         _nukeTool?.ClearAllNukes();
+        _earthquakeTool?.ClearAllQuakes();
+        _gravityWellTool?.ClearAllWells();
     }
 
     /// <summary>
@@ -384,6 +398,9 @@ public partial class ToolController : Node3D
         _laserBombTool.TickActiveBombs(dt);
         _shockwaveGrenadeTool.TickActiveShockwaves(dt);
         _nukeTool.TickActiveNukes(dt);
+        _earthquakeTool.TickActiveQuakes(dt);
+        _gravityWellTool.TickActiveWells(dt);
+        _sledgehammerTool.TickActiveSwings(dt);
 
         var services = SandboxServices.Instance;
         if (services == null || services.ActiveMode != SandboxMode.Tool || _activeHandler == null)
@@ -400,7 +417,10 @@ public partial class ToolController : Node3D
             && !(_activeHandler is GuidedMissileTool mis && mis.IsScriptedOverride)
             && !(_activeHandler is LaserBombTool lb && lb.IsScriptedOverride)
             && !(_activeHandler is ShockwaveGrenadeTool sg && sg.IsScriptedOverride)
-            && !(_activeHandler is NukeTool nk && nk.IsScriptedOverride))
+            && !(_activeHandler is NukeTool nk && nk.IsScriptedOverride)
+            && !(_activeHandler is EarthquakeTool eq && eq.IsScriptedOverride)
+            && !(_activeHandler is GravityWellTool gw && gw.IsScriptedOverride)
+            && !(_activeHandler is SledgehammerTool sl && sl.IsScriptedOverride))
         {
             _activeHandler.ClearActiveState();
             return;

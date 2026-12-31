@@ -49,7 +49,10 @@ public enum ToolKind
     GuidedMissile = 15,
     LaserBomb = 16,
     ShockwaveGrenade = 17,
-    Nuke = 18
+    Nuke = 18,
+    Earthquake = 19,
+    GravityWell = 20,
+    Sledgehammer = 21
 }
 
 public enum WaterMode

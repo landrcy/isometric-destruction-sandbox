@@ -153,6 +153,45 @@ public interface IVoxelSandboxEngine : IStructuralEngine
     /// <summary>Supersonic horizontal Mach-stem blast wind that shears roofs and upper stories off nearby houses and sends them flying sideways away from Ground Zero.</summary>
     int ApplyNuclearBlastWindRoofShear(Vector3 worldOrigin, float innerRadiusMeters, float outerRadiusMeters, out int blownRoofClusters);
 
+    /// <summary>Opens/widens a jagged 0.125m voxel seismic fault ravine through terrain and buildings, saving carved terrain voxels for restoration on close.</summary>
+    int ApplyEarthquakeRavineCarve(
+        Vector3 center,
+        Vector3 faultDir,
+        float halfLenMeters,
+        float currentMaxHalfWidthMeters,
+        float seed,
+        System.Collections.Generic.Dictionary<DestructionSandbox.Voxel.VoxelCoord, DestructionSandbox.Voxel.VoxelCell> savedTerrainCells,
+        out int detachedClusters);
+
+    /// <summary>Progressively closes the earthquake ravine, restoring saved terrain voxels from edges inward and pinching/crushing trapped underground chunks.</summary>
+    int ApplyEarthquakeRavineClose(
+        Vector3 center,
+        Vector3 faultDir,
+        float halfLenMeters,
+        float currentMaxHalfWidthMeters,
+        float seed,
+        System.Collections.Generic.Dictionary<DestructionSandbox.Voxel.VoxelCoord, DestructionSandbox.Voxel.VoxelCell> savedTerrainCells,
+        float closeProgress,
+        out int crushedIslands);
+
+    /// <summary>Steps a Lift (anti-gravity) or Crush (hyper-gravity) Gravity Well over dynamic voxel islands and optionally shears/crushes standing structures.</summary>
+    int ApplyGravityWellTick(
+        Vector3 wellCenter,
+        float radiusMeters,
+        bool isCrushMode,
+        float dt,
+        bool pulseStructureNow,
+        int pulseSeed,
+        out int affectedIslands);
+
+    /// <summary>Direct heavy demolition Sledgehammer strike: material-accurate brick/wood/glass/concrete impact with directional knockback and sparks.</summary>
+    int ApplySledgehammerStrike(
+        Vector3 hitPos,
+        Vector3 swingDir,
+        bool isHeavyStrike,
+        out DestructionSandbox.Voxel.VoxelMaterial hitMaterial,
+        out int brokenClusters);
+
     /// <summary>Returns true if the static voxel at worldPos is currently solid (used by attached C4 charges).</summary>
     bool IsStaticVoxelSolidAt(Vector3 worldPos);
 
@@ -275,4 +314,5 @@ public interface ITestbedPlate
     void SetWindIndicator(Vector3 windVec);
     void SetLightingMood(LightingPresetKind preset);
     void SpawnDigitizeEffect(Vector3 worldPos, float scale = 1.0f);
+    void SetSeismicRavineCutout(Vector3 center, Vector3 faultDir, float halfLen, float halfWidth, float seed, bool active);
 }

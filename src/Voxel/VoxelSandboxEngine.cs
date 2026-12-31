@@ -1877,6 +1877,592 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         return shearedVoxels;
     }
 
+    public int ApplyEarthquakeRavineCarve(
+        Vector3 center,
+        Vector3 faultDir,
+        float halfLenMeters,
+        float currentMaxHalfWidthMeters,
+        float seed,
+        Dictionary<VoxelCoord, VoxelCell> savedTerrainCells,
+        out int detachedClusters)
+    {
+        detachedClusters = 0;
+        if (IsRewindingNow() || currentMaxHalfWidthMeters <= 0.05f)
+            return 0;
+
+        System.Numerics.Vector2 c2 = new(center.X, center.Z);
+        System.Numerics.Vector2 d2 = new(faultDir.X, faultDir.Z);
+        if (d2.LengthSquared() < 1e-6f) d2 = System.Numerics.Vector2.UnitX;
+        d2 = System.Numerics.Vector2.Normalize(d2);
+        System.Numerics.Vector2 perp2 = new(-d2.Y, d2.X);
+
+        float scanR = halfLenMeters + currentMaxHalfWidthMeters + 2.4f;
+        int minVx = Math.Max(VoxelConstants.MinVoxelX, (int)MathF.Floor((center.X - scanR) * VoxelConstants.InvVoxelSize));
+        int maxVx = Math.Min(VoxelConstants.MaxVoxelX, (int)MathF.Ceiling((center.X + scanR) * VoxelConstants.InvVoxelSize));
+        int minVz = Math.Max(VoxelConstants.MinVoxelZ, (int)MathF.Floor((center.Z - scanR) * VoxelConstants.InvVoxelSize));
+        int maxVz = Math.Min(VoxelConstants.MaxVoxelZ, (int)MathF.Ceiling((center.Z + scanR) * VoxelConstants.InvVoxelSize));
+
+        int carved = 0;
+        int dustEmitted = 0;
+        var fx = SandboxServices.Instance?.ElementalFire;
+
+        for (int vx = minVx; vx <= maxVx; vx++)
+        {
+            float wx = (vx + 0.5f) * VoxelConstants.VoxelSize;
+            for (int vz = minVz; vz <= maxVz; vz++)
+            {
+                float wz = (vz + 0.5f) * VoxelConstants.VoxelSize;
+                var rel = new System.Numerics.Vector2(wx - c2.X, wz - c2.Y);
+                float along = System.Numerics.Vector2.Dot(rel, d2);
+                if (MathF.Abs(along) > halfLenMeters + 0.5f)
+                    continue;
+
+                float across = System.Numerics.Vector2.Dot(rel, perp2);
+                float halfW = DestructionSandbox.Tools.EarthquakeMath.EvaluateHalfWidthAt(along, halfLenMeters, currentMaxHalfWidthMeters);
+                float zig = DestructionSandbox.Tools.EarthquakeMath.EvaluateZigzagOffset(along, seed);
+                float distFromCenter = MathF.Abs(across - zig);
+
+                bool insideCut = halfW > 0.04f && distFromCenter <= halfW;
+                bool onTremorRim = !insideCut && halfW > 0.04f && distFromCenter <= halfW + 1.15f;
+                if (!insideCut && !onTremorRim)
+                    continue;
+
+                for (int vy = 0; vy <= 48; vy++)
+                {
+                    var vc = new VoxelCoord(vx, vy, vz);
+                    VoxelCell cell = World.GetVoxel(vc);
+                    if (!cell.IsSolid) continue;
+
+                    if (insideCut)
+                    {
+                        bool isGroundTerrain = vy <= 8 && (
+                            cell.Material == VoxelMaterial.GrassTop ||
+                            cell.Material == VoxelMaterial.DirtSoil ||
+                            cell.Material == VoxelMaterial.Stone ||
+                            cell.Material == VoxelMaterial.Asphalt ||
+                            cell.Material == VoxelMaterial.MossyStone);
+
+                        if (isGroundTerrain)
+                            savedTerrainCells.TryAdd(vc, cell);
+
+                        if (cell.Material == VoxelMaterial.Glass)
+                            _brokenGlassScratch.Add(vc);
+
+                        World.SetVoxel(vc, VoxelCell.Air, recordMutation: true, simTime: _simTime);
+                        carved++;
+
+                        if (fx != null && dustEmitted < 85 && ((vx * 29 ^ vy * 19 ^ vz * 11) & 31) == 0)
+                        {
+                            dustEmitted++;
+                            NumVec3 tint = VoxelMaterialTable.GetDustTint(cell.Material);
+                            fx.SpawnFractureDustParticles(
+                                new Vector3(wx, (vy + 0.5f) * VoxelConstants.VoxelSize, wz),
+                                Vector3.Up,
+                                new Color(tint.X, tint.Y, tint.Z, 1.0f),
+                                count: 4,
+                                spreadRadius: 0.34f,
+                                speedScale: 1.25f);
+                        }
+                    }
+                    else if (onTremorRim)
+                    {
+                        // Seismic shear shakes loose glass windows and cracks ground-level mortar/brick/wood supports on the cliff edge!
+                        if (cell.Material == VoxelMaterial.Glass && ((vx * 13 + vy * 7 + vz * 17) & 3) == 0)
+                        {
+                            _brokenGlassScratch.Add(vc);
+                            World.SetVoxel(vc, VoxelCell.Air, recordMutation: true, simTime: _simTime);
+                            carved++;
+                        }
+                        else if (vy <= 3 && cell.Material != VoxelMaterial.StructuralSteel && ((vx * 31 ^ vz * 17 ^ vy * 5) & 7) == 0)
+                        {
+                            World.SetVoxel(vc, VoxelCell.Air, recordMutation: true, simTime: _simTime);
+                            carved++;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (_brokenGlassScratch.Count > 0)
+        {
+            QueueConnectedGlassCascade(_brokenGlassScratch, center, Vector3.Up, impulseSpeed: 6.5f);
+            _brokenGlassScratch.Clear();
+        }
+
+        if (carved > 0 || World.DirtyChunks.Count > 0)
+        {
+            _detachScratch.Clear();
+            VoxelStructuralSolver.SolveConnectivity(World, World.DirtyChunks, _simTime, _detachScratch, recentVoidCenter: ToNum(center));
+
+            // Nudge detached wall & floor chunks inward & downward so they tumble dramatically INTO the voxel ravine!
+            for (int i = 0; i < _detachScratch.Count; i++)
+            {
+                DetachedVoxelCluster dc = _detachScratch[i];
+                var rel = new System.Numerics.Vector2(dc.WorldOrigin.X - c2.X, dc.WorldOrigin.Z - c2.Y);
+                float along = System.Numerics.Vector2.Dot(rel, d2);
+                float across = System.Numerics.Vector2.Dot(rel, perp2);
+                float zig = DestructionSandbox.Tools.EarthquakeMath.EvaluateZigzagOffset(along, seed);
+                float signToCenter = (across - zig) >= 0f ? -1f : 1f;
+                var pullIn = perp2 * (signToCenter * 2.8f);
+                dc.InitialLinearVelocity = new NumVec3(pullIn.X, -2.2f, pullIn.Y);
+                dc.InitialAngularVelocity = new NumVec3(d2.X * signToCenter * 2.4f, 0.35f, d2.Y * signToCenter * 2.4f);
+                detachedClusters++;
+            }
+
+            RebuildDirtyChunks(ImmediateImpactChunkBudget);
+            OccupancyDirty = true;
+
+            if (_detachScratch.Count > 0)
+                SpawnIslandsFromClusters(_detachScratch);
+
+            RunWeightAndPressureSolve();
+        }
+
+        return carved;
+    }
+
+    public int ApplyEarthquakeRavineClose(
+        Vector3 center,
+        Vector3 faultDir,
+        float halfLenMeters,
+        float currentMaxHalfWidthMeters,
+        float seed,
+        Dictionary<VoxelCoord, VoxelCell> savedTerrainCells,
+        float closeProgress,
+        out int crushedIslands)
+    {
+        crushedIslands = 0;
+        if (IsRewindingNow())
+            return 0;
+
+        System.Numerics.Vector2 c2 = new(center.X, center.Z);
+        System.Numerics.Vector2 d2 = new(faultDir.X, faultDir.Z);
+        if (d2.LengthSquared() < 1e-6f) d2 = System.Numerics.Vector2.UnitX;
+        d2 = System.Numerics.Vector2.Normalize(d2);
+        System.Numerics.Vector2 perp2 = new(-d2.Y, d2.X);
+
+        int restored = 0;
+        var fx = SandboxServices.Instance?.ElementalFire;
+
+        // 1. Progressively restore saved terrain voxels from outer closing edges inward (100% restored at closeProgress >= 0.96)
+        if (savedTerrainCells.Count > 0)
+        {
+            var toRestore = new List<VoxelCoord>();
+            bool forceAll = closeProgress >= 0.96f || currentMaxHalfWidthMeters <= 0.08f;
+            foreach (var kv in savedTerrainCells)
+            {
+                if (forceAll)
+                {
+                    toRestore.Add(kv.Key);
+                    continue;
+                }
+                var wp = new System.Numerics.Vector2(
+                    (kv.Key.X + 0.5f) * VoxelConstants.VoxelSize,
+                    (kv.Key.Z + 0.5f) * VoxelConstants.VoxelSize);
+                if (!DestructionSandbox.Tools.EarthquakeMath.IsInsideRavineCorridor(wp, c2, d2, halfLenMeters, currentMaxHalfWidthMeters, seed))
+                    toRestore.Add(kv.Key);
+            }
+
+            for (int i = 0; i < toRestore.Count; i++)
+            {
+                VoxelCoord vc = toRestore[i];
+                if (savedTerrainCells.TryGetValue(vc, out VoxelCell original))
+                {
+                    World.SetVoxel(vc, original, recordMutation: true, simTime: _simTime);
+                    savedTerrainCells.Remove(vc);
+                    restored++;
+                }
+            }
+
+            if (restored > 0)
+            {
+                RebuildDirtyChunks(ImmediateImpactChunkBudget);
+                OccupancyDirty = true;
+            }
+        }
+
+        // 2. Pinch & eject (or crush into dust) any dynamic voxel islands trapped below ground inside the closing ravine!
+        for (int i = 0; i < _islands.Count; i++)
+        {
+            VoxelIslandBody island = _islands[i];
+            if (!GodotObject.IsInstanceValid(island) || !island.IsActiveInWorld)
+                continue;
+
+            Vector3 pos = island.GlobalPosition;
+            if (pos.Y > 0.35f)
+                continue;
+
+            var rel = new System.Numerics.Vector2(pos.X - c2.X, pos.Z - c2.Y);
+            float along = System.Numerics.Vector2.Dot(rel, d2);
+            float across = System.Numerics.Vector2.Dot(rel, perp2);
+            if (MathF.Abs(along) > halfLenMeters + 1.0f || MathF.Abs(across) > DestructionSandbox.Tools.EarthquakeMath.RavineMaxHalfWidthMeters + 1.2f)
+                continue;
+
+            if (closeProgress >= 0.86f && pos.Y < 0.02f)
+            {
+                // Final tectonic pinch: crush deeply swallowed chunks into a huge upward stone/brick dust burst so nothing clips underground!
+                if (fx != null)
+                {
+                    NumVec3 tint = VoxelMaterialTable.GetDustTint(island.DominantMaterial);
+                    fx.SpawnFractureDustParticles(
+                        new Vector3(pos.X, 0.25f, pos.Z),
+                        Vector3.Up,
+                        new Color(tint.X, tint.Y, tint.Z, 1.0f),
+                        count: 10,
+                        spreadRadius: 0.45f,
+                        speedScale: 1.45f);
+                }
+                island.MarkRetiredBySplit(_simTime);
+                crushedIslands++;
+            }
+            else if (pos.Y < 0.25f)
+            {
+                // Squeeze rubble upward as the voxel canyon walls close together!
+                island.Sleeping = false;
+                Vector3 v = island.LinearVelocity;
+                island.LinearVelocity = new Vector3(v.X * 0.65f, MathF.Max(v.Y, 5.8f + closeProgress * 4.5f), v.Z * 0.65f);
+            }
+        }
+
+        return restored;
+    }
+
+    public int ApplyGravityWellTick(
+        Vector3 wellCenter,
+        float radiusMeters,
+        bool isCrushMode,
+        float dt,
+        bool pulseStructureNow,
+        int pulseSeed,
+        out int affectedIslands)
+    {
+        affectedIslands = 0;
+        if (IsRewindingNow())
+            return 0;
+
+        NumVec3 centerNum = ToNum(wellCenter);
+        var mode = isCrushMode ? DestructionSandbox.Tools.GravityWellMode.Crush : DestructionSandbox.Tools.GravityWellMode.Lift;
+
+        // 1. Accelerate every dynamic VoxelIslandBody inside the Lift / Crush envelope!
+        for (int i = 0; i < _islands.Count; i++)
+        {
+            VoxelIslandBody island = _islands[i];
+            if (!GodotObject.IsInstanceValid(island) || !island.IsActiveInWorld)
+                continue;
+
+            NumVec3 accel = DestructionSandbox.Tools.GravityWellMath.ComputeFieldAcceleration(
+                centerNum,
+                ToNum(island.GlobalPosition),
+                ToNum(island.LinearVelocity),
+                mode,
+                radiusMeters);
+
+            if (accel.LengthSquared() <= 1e-4f)
+                continue;
+
+            island.Sleeping = false;
+            Vector3 nextVel = island.LinearVelocity + ToGd(accel * dt);
+            float maxSpd = isCrushMode ? 28.0f : 16.0f;
+            if (nextVel.LengthSquared() > maxSpd * maxSpd)
+                nextVel = nextVel.Normalized() * maxSpd;
+            island.LinearVelocity = nextVel;
+
+            if (!isCrushMode)
+            {
+                // Weightless orbital tumble while levitating
+                island.AngularVelocity = island.AngularVelocity * 0.96f + new Vector3(0.4f, 1.1f, 0.3f) * dt;
+            }
+            affectedIslands++;
+        }
+
+        if (!pulseStructureNow)
+            return 0;
+
+        // 2. Periodic structural shear (Lift rips roofs/upper bricks upward; Crush pancakes standing walls straight down!)
+        float r = radiusMeters * (isCrushMode ? 0.88f : 0.84f);
+        float rSq = r * r;
+        int minVx = Math.Max(VoxelConstants.MinVoxelX, (int)MathF.Floor((wellCenter.X - r) * VoxelConstants.InvVoxelSize));
+        int maxVx = Math.Min(VoxelConstants.MaxVoxelX, (int)MathF.Ceiling((wellCenter.X + r) * VoxelConstants.InvVoxelSize));
+        int minVz = Math.Max(VoxelConstants.MinVoxelZ, (int)MathF.Floor((wellCenter.Z - r) * VoxelConstants.InvVoxelSize));
+        int maxVz = Math.Min(VoxelConstants.MaxVoxelZ, (int)MathF.Ceiling((wellCenter.Z + r) * VoxelConstants.InvVoxelSize));
+
+        int modified = 0;
+        int dustBudget = 48;
+        var fx = SandboxServices.Instance?.ElementalFire;
+
+        if (!isCrushMode)
+        {
+            // LIFT MODE: tear loose upper roof/masonry/glass chunks along horizontal lift-shear seams and float them skyward!
+            for (int vx = minVx; vx <= maxVx; vx++)
+            {
+                float wx = (vx + 0.5f) * VoxelConstants.VoxelSize;
+                float dx = wx - wellCenter.X;
+                if (dx * dx > rSq) continue;
+
+                for (int vz = minVz; vz <= maxVz; vz++)
+                {
+                    float wz = (vz + 0.5f) * VoxelConstants.VoxelSize;
+                    float dz = wz - wellCenter.Z;
+                    float dSq = dx * dx + dz * dz;
+                    if (dSq > rSq) continue;
+
+                    int topY = -1;
+                    for (int vy = 52; vy >= 3; vy--)
+                    {
+                        if (World.GetVoxel(new VoxelCoord(vx, vy, vz)).IsSolid)
+                        {
+                            topY = vy;
+                            break;
+                        }
+                    }
+                    if (topY < 4) continue;
+
+                    // Carve a crisp lift-rip seam 4..6 voxels below the top so whole roof/wall chunks lift cleanly off!
+                    int shearY = Math.Max(2, topY - 5);
+                    bool onVerticalSplit = ((vx + pulseSeed) & 7) == 0 || ((vz + pulseSeed) & 7) == 0;
+                    for (int vy = shearY; vy <= topY; vy++)
+                    {
+                        if (vy > shearY + 1 && !onVerticalSplit) continue;
+                        var vc = new VoxelCoord(vx, vy, vz);
+                        VoxelCell cell = World.GetVoxel(vc);
+                        if (!cell.IsSolid) continue;
+                        if (cell.Material == VoxelMaterial.StructuralSteel && dSq > (r * 0.45f) * (r * 0.45f)) continue;
+                        if (cell.Material == VoxelMaterial.Glass) _brokenGlassScratch.Add(vc);
+
+                        World.SetVoxel(vc, VoxelCell.Air, recordMutation: true, simTime: _simTime);
+                        modified++;
+                        if (modified >= 520) break;
+                    }
+                    if (modified >= 520) break;
+                }
+                if (modified >= 520) break;
+            }
+        }
+        else
+        {
+            // CRUSH MODE: intense top-down hyper-gravity pancaking! Crushes upper layers straight down with downward slam!
+            for (int vx = minVx; vx <= maxVx; vx++)
+            {
+                float wx = (vx + 0.5f) * VoxelConstants.VoxelSize;
+                float dx = wx - wellCenter.X;
+                if (dx * dx > rSq) continue;
+
+                for (int vz = minVz; vz <= maxVz; vz++)
+                {
+                    float wz = (vz + 0.5f) * VoxelConstants.VoxelSize;
+                    float dz = wz - wellCenter.Z;
+                    float dSq = dx * dx + dz * dz;
+                    if (dSq > rSq) continue;
+
+                    int topY = -1;
+                    for (int vy = 52; vy >= 3; vy--)
+                    {
+                        if (World.GetVoxel(new VoxelCoord(vx, vy, vz)).IsSolid)
+                        {
+                            topY = vy;
+                            break;
+                        }
+                    }
+                    if (topY < 3) continue;
+
+                    // Crush from top down AND fracture vertical load columns so structures pancake into flat rubble!
+                    int crushLow = Math.Max(2, topY - 4);
+                    bool onCrushCrack = ((vx * 5 + vz * 3 + pulseSeed) & 7) == 0;
+                    for (int vy = topY; vy >= crushLow; vy--)
+                    {
+                        var vc = new VoxelCoord(vx, vy, vz);
+                        VoxelCell cell = World.GetVoxel(vc);
+                        if (!cell.IsSolid) continue;
+                        if (cell.Material == VoxelMaterial.StructuralSteel && dSq > (r * 0.55f) * (r * 0.55f) && !onCrushCrack) continue;
+                        if (cell.Material == VoxelMaterial.Glass) _brokenGlassScratch.Add(vc);
+
+                        // Remove crush seam band so upper segments shatter & slam violently downward
+                        if (vy == crushLow || vy == crushLow + 1 || onCrushCrack)
+                        {
+                            World.SetVoxel(vc, VoxelCell.Air, recordMutation: true, simTime: _simTime);
+                            modified++;
+
+                            if (fx != null && dustBudget > 0 && ((vx ^ vy ^ vz) & 15) == 0)
+                            {
+                                dustBudget--;
+                                NumVec3 tint = VoxelMaterialTable.GetDustTint(cell.Material);
+                                Vector3 outDir = new Vector3(dx, 0.15f, dz);
+                                if (outDir.LengthSquared() < 1e-4f) outDir = Vector3.Right;
+                                fx.SpawnFractureDustParticles(
+                                    new Vector3(wx, (vy + 0.5f) * VoxelConstants.VoxelSize, wz),
+                                    outDir.Normalized(),
+                                    new Color(tint.X, tint.Y, tint.Z, 1.0f),
+                                    count: 3,
+                                    spreadRadius: 0.30f,
+                                    speedScale: 1.35f);
+                            }
+                        }
+                        if (modified >= 680) break;
+                    }
+                    if (modified >= 680) break;
+                }
+                if (modified >= 680) break;
+            }
+        }
+
+        if (_brokenGlassScratch.Count > 0)
+        {
+            QueueConnectedGlassCascade(_brokenGlassScratch, wellCenter, isCrushMode ? Vector3.Down : Vector3.Up, impulseSpeed: isCrushMode ? 12f : 7f);
+            _brokenGlassScratch.Clear();
+        }
+
+        if (modified > 0 || World.DirtyChunks.Count > 0)
+        {
+            _detachScratch.Clear();
+            VoxelStructuralSolver.SolveConnectivity(World, World.DirtyChunks, _simTime, _detachScratch, recentVoidCenter: centerNum);
+
+            for (int i = 0; i < _detachScratch.Count; i++)
+            {
+                DetachedVoxelCluster dc = _detachScratch[i];
+                if (!isCrushMode)
+                {
+                    // Launch lifted slabs upward into the spinning anti-gravity field!
+                    NumVec3 rel = dc.WorldOrigin - centerNum;
+                    NumVec3 swirl = new(-rel.Z, 0f, rel.X);
+                    if (swirl.LengthSquared() > 1e-4f) swirl = NumVec3.Normalize(swirl) * 3.5f;
+                    dc.InitialLinearVelocity = new NumVec3(swirl.X, 8.8f, swirl.Z);
+                    dc.InitialAngularVelocity = new NumVec3(0.8f, 1.9f, 0.6f);
+                }
+                else
+                {
+                    // Slam crushed roof/wall slabs violently straight downward!
+                    NumVec3 rel = dc.WorldOrigin - centerNum;
+                    NumVec3 spread = new(rel.X, 0f, rel.Z);
+                    if (spread.LengthSquared() > 1e-4f) spread = NumVec3.Normalize(spread) * 2.2f;
+                    dc.InitialLinearVelocity = new NumVec3(spread.X, -14.5f, spread.Z);
+                    dc.InitialAngularVelocity = new NumVec3(2.5f, 0.5f, -2.5f);
+                }
+            }
+
+            RebuildDirtyChunks(ImmediateImpactChunkBudget);
+            OccupancyDirty = true;
+
+            if (_detachScratch.Count > 0)
+                SpawnIslandsFromClusters(_detachScratch);
+
+            RunWeightAndPressureSolve();
+        }
+
+        return modified;
+    }
+
+    public int ApplySledgehammerStrike(
+        Vector3 hitPos,
+        Vector3 swingDir,
+        bool isHeavyStrike,
+        out VoxelMaterial hitMaterial,
+        out int brokenClusters)
+    {
+        hitMaterial = VoxelMaterial.Concrete;
+        brokenClusters = 0;
+        if (IsRewindingNow())
+            return 0;
+
+        Vector3 dir = swingDir.LengthSquared() > 1e-6f ? swingDir.Normalized() : Vector3.Forward;
+        Vector3 strikeCenter = hitPos + dir * 0.14f;
+
+        // Detect dominant struck material near hitPos for audio/sparks
+        VoxelCoord probe = VoxelConstants.WorldToVoxel(ToNum(strikeCenter));
+        VoxelCell probeCell = World.GetVoxel(probe);
+        if (probeCell.IsSolid)
+        {
+            hitMaterial = probeCell.Material;
+        }
+        else
+        {
+            for (int dy = -1; dy <= 1 && !probeCell.IsSolid; dy++)
+                for (int dx = -1; dx <= 1 && !probeCell.IsSolid; dx++)
+                    for (int dz = -1; dz <= 1 && !probeCell.IsSolid; dz++)
+                    {
+                        VoxelCell c = World.GetVoxel(new VoxelCoord(probe.X + dx, probe.Y + dy, probe.Z + dz));
+                        if (c.IsSolid) { hitMaterial = c.Material; probeCell = c; }
+                    }
+        }
+
+        float radius = isHeavyStrike ? DestructionSandbox.Tools.SledgeMath.HeavyRadiusMeters : DestructionSandbox.Tools.SledgeMath.NormalRadiusMeters;
+        float pressure = isHeavyStrike ? DestructionSandbox.Tools.SledgeMath.HeavyPressureKpa : DestructionSandbox.Tools.SledgeMath.NormalPressureKpa;
+        NumVec3 knockVel = DestructionSandbox.Tools.SledgeMath.ComputeKnockbackVelocity(ToNum(dir), isHeavyStrike);
+
+        _detachScratch.Clear();
+        _brokenGlassScratch.Clear();
+
+        int broken = VoxelDestructionSolver.ApplyBlast(
+            World,
+            ToNum(strikeCenter),
+            radius,
+            pressure,
+            knockVel.Length(),
+            _simTime,
+            _detachScratch,
+            _brokenGlassScratch);
+
+        // Bias detached chunks forward along the hammer swing direction so bricks & planks fly away from the blow!
+        for (int i = 0; i < _detachScratch.Count; i++)
+        {
+            DetachedVoxelCluster dc = _detachScratch[i];
+            dc.InitialLinearVelocity = dc.InitialLinearVelocity * 0.45f + knockVel * 0.72f;
+            dc.InitialAngularVelocity += new NumVec3(dir.Z * 5.2f, 2.2f, -dir.X * 5.2f);
+            brokenClusters++;
+        }
+
+        if (_brokenGlassScratch.Count > 0)
+        {
+            QueueConnectedGlassCascade(_brokenGlassScratch, hitPos, dir, impulseSpeed: knockVel.Length());
+            _brokenGlassScratch.Clear();
+        }
+
+        if (broken > 0 || World.DirtyChunks.Count > 0)
+        {
+            RebuildDirtyChunks(ImmediateImpactChunkBudget);
+            OccupancyDirty = true;
+
+            if (_detachScratch.Count > 0)
+                SpawnIslandsFromClusters(_detachScratch);
+
+            RunWeightAndPressureSolve();
+        }
+
+        // Also whack any existing loose VoxelIslandBody near the hammer head violently forward!
+        float whackR = radius + 0.72f;
+        float whackRSq = whackR * whackR;
+        Vector3 whackGd = ToGd(knockVel);
+        for (int i = 0; i < _islands.Count; i++)
+        {
+            VoxelIslandBody island = _islands[i];
+            if (!GodotObject.IsInstanceValid(island) || !island.IsActiveInWorld)
+                continue;
+            float dSq = island.GlobalPosition.DistanceSquaredTo(hitPos);
+            if (dSq > whackRSq)
+                continue;
+
+            float f = 1.0f - MathF.Sqrt(dSq) / whackR;
+            island.Sleeping = false;
+            island.LinearVelocity += whackGd * (0.55f + 0.65f * f);
+            island.AngularVelocity += new Vector3(dir.Z, 0.6f, -dir.X) * (5.5f * (0.4f + 0.6f * f));
+        }
+
+        // Material-tinted dust burst right at the sledgehammer impact point
+        var fx = SandboxServices.Instance?.ElementalFire;
+        if (fx != null)
+        {
+            NumVec3 tint = VoxelMaterialTable.GetDustTint(hitMaterial);
+            fx.SpawnFractureDustParticles(
+                hitPos,
+                -dir * 0.45f + Vector3.Up * 0.55f,
+                new Color(tint.X, tint.Y, tint.Z, 1.0f),
+                count: isHeavyStrike ? 22 : 12,
+                spreadRadius: isHeavyStrike ? 0.42f : 0.26f,
+                speedScale: isHeavyStrike ? 1.55f : 1.15f);
+        }
+
+        return broken;
+    }
+
     public RigidBody3D? FindNearestDynamicIsland(Vector3 worldPos, float maxDistanceMeters = 0.85f)
     {
         float bestDist = MathF.Max(0.05f, maxDistanceMeters);
