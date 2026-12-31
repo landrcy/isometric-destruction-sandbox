@@ -69,56 +69,52 @@ public partial class SandboxBootstrapper
         Vector3 woodMini = ToGdVec(layout.MiniWoodCenter);
         Vector3 concreteMini = ToGdVec(layout.MiniConcreteCenter);
 
-        // 0..27: Arena overview with [K] Shock active, zooming smoothly onto the 5 Material Walls
-        if (lf <= 27)
+        // 0..23: Arena overview with [K] Shock active, zooming smoothly onto the 5 Material Walls
+        if (lf <= 23)
         {
             if (lf == 0)
             {
                 services.SetTool(ToolKind.ShockwaveGrenade);
                 shock.ClearActiveState();
                 SetShowcaseBanner(
-                    "NEW TOOL: [K] SHOCKWAVE GRENADE",
-                    "Zero Smoke · Crisp Concussive Flash · Instantly Forces Everything Around It Away");
+                    "TOOL [K] SHOCKWAVE GRENADE · TIMED CONCUSSION FLASH",
+                    "Timed Fuse Bounce & Strobe · Blinding Zero-Smoke Flash · Controlled Outward Push");
             }
-            float t = SmoothStep01(lf / 27.0f);
+            float t = SmoothStep01(lf / 23.0f);
             services.Camera?.FocusOn(
                 new Vector3(Mathf.Lerp(0.0f, brickWall.X, t), 1.6f, Mathf.Lerp(4.0f, brickWall.Z + 1.5f, t)),
-                Mathf.Lerp(41.0f, 20.5f, t));
+                Mathf.Lerp(40.0f, 19.5f, t));
             return;
         }
 
-        // 28..143: Throw Shockwave Grenades into Row 1 (5 Material Walls: Glass, Wood, Brick, Concrete, Steel)
+        // 24..143: Throw timed bouncing Shockwave Grenades into Row 1 (5 Material Walls)
         if (lf <= 143)
         {
             Vector3 targetA = new Vector3((woodWall.X + brickWall.X) * 0.5f, 0.35f, brickWall.Z + 1.35f);
             Vector3 targetB = new Vector3((brickWall.X + concreteWall.X) * 0.5f, 0.35f, brickWall.Z + 1.35f);
 
-            if (lf == 28)
+            if (lf == 24)
             {
                 SetShowcaseBanner(
-                    "ROW 1 · ALL 5 MATERIAL WALLS · ZERO-SMOKE SHOCKWAVE FLASH",
-                    "Blinding Flash & Supersonic Pressure Wave Flings Shattered Glass, Timber & Brick Cleanly Outward");
+                    "ROW 1 · ALL 5 MATERIAL WALLS · TIMED FUSE & FLASH",
+                    "Grenade Bounces, Ticks & Strobes on the Floor — Then Unleashes a Bright Zero-Smoke Flash");
             }
 
-            if (lf >= 30 && lf <= 37)
-                shock.SetScriptedAimPreview(targetA + new Vector3(-3.0f, 4.0f, 5.0f), targetA, Vector3.Up);
-            else if (lf == 38)
+            if (lf >= 26 && lf <= 33)
+                shock.SetScriptedAimPreview(targetA + new Vector3(-2.6f, 3.6f, 4.4f), targetA, Vector3.Up);
+            else if (lf == 34)
             {
                 shock.ClearScriptedAimPreview();
-                shock.ThrowShockwaveGrenade(targetA + new Vector3(-3.0f, 4.0f, 5.0f), targetA, impactDetonate: true);
+                // 1.35s timed fuse (~32 frames -> flashes around lf=66 after bouncing & strobing on the ground!)
+                shock.ThrowShockwaveGrenade(targetA + new Vector3(-2.6f, 3.6f, 4.4f), targetA, impactDetonate: false, shortLob: true, fuseDurationSec: 2.10f);
             }
-            else if (lf == 68)
+            else if (lf == 76)
             {
-                shock.ThrowShockwaveGrenade(targetB + new Vector3(3.0f, 4.0f, 5.0f), targetB, impactDetonate: true);
+                // Second timed grenade between Brick & Concrete walls (flashes around lf=108!)
+                shock.ThrowShockwaveGrenade(targetB + new Vector3(2.4f, 3.6f, 4.4f), targetB, impactDetonate: false, shortLob: true, fuseDurationSec: 2.10f);
             }
 
-            // Second follow-up flash right inside the fresh rubble pile so viewer sees EVERY loose chunk flung violently away!
-            if (lf == 104)
-            {
-                shock.ThrowShockwaveGrenade(brickWall + new Vector3(0.0f, 4.5f, 5.2f), brickWall + new Vector3(0.0f, 0.4f, 1.0f), impactDetonate: true);
-            }
-
-            services.Camera?.FocusOn(new Vector3(brickWall.X, 1.7f, brickWall.Z + 1.0f), 22.0f);
+            services.Camera?.FocusOn(new Vector3(brickWall.X, 1.6f, brickWall.Z + 1.1f), 20.5f);
             return;
         }
 
@@ -127,23 +123,25 @@ public partial class SandboxBootstrapper
         {
             SetShowcaseBanner(
                 "ROW 2 · ALL 5 SINGLE-MATERIAL MINI-STRUCTURES",
-                "Zero Smoke · Pure Kinetic Flash Blows Open Wood & Brick Cabins & Launches Debris Across the Arena");
+                "Timed Concussion Flash Cracks Cabins & Shoves Debris Outward Without Launching It Off the Map");
         }
 
         float panT = SmoothStep01((lf - 144) / 20.0f);
         services.Camera?.FocusOn(
-            new Vector3(Mathf.Lerp(brickWall.X, brickMini.X, panT), 1.9f, Mathf.Lerp(brickWall.Z + 1.0f, brickMini.Z + 1.0f, panT)),
-            Mathf.Lerp(22.0f, 25.0f, panT));
+            new Vector3(Mathf.Lerp(brickWall.X, brickMini.X, panT), 1.8f, Mathf.Lerp(brickWall.Z + 1.1f, brickMini.Z + 1.0f, panT)),
+            Mathf.Lerp(20.5f, 23.5f, panT));
 
-        if (lf == 166)
+        if (lf == 160)
         {
-            Vector3 p = new Vector3((woodMini.X + brickMini.X) * 0.5f, 0.45f, brickMini.Z + 1.25f);
-            shock.ThrowShockwaveGrenade(p + new Vector3(-2.6f, 4.4f, 5.0f), p, impactDetonate: true);
+            Vector3 p = new Vector3((woodMini.X + brickMini.X) * 0.5f, 0.40f, brickMini.Z + 1.25f);
+            // Timed fuse -> lands, strobes visibly, flashes around lf=192!
+            shock.ThrowShockwaveGrenade(p + new Vector3(-2.4f, 3.8f, 4.5f), p, impactDetonate: false, shortLob: true, fuseDurationSec: 2.10f);
         }
-        else if (lf == 202)
+        else if (lf == 210)
         {
-            Vector3 p = new Vector3((brickMini.X + concreteMini.X) * 0.5f, 0.45f, brickMini.Z + 1.25f);
-            shock.ThrowShockwaveGrenade(p + new Vector3(2.4f, 4.4f, 5.0f), p, impactDetonate: true);
+            Vector3 p = new Vector3((brickMini.X + concreteMini.X) * 0.5f, 0.40f, brickMini.Z + 1.25f);
+            // Flashes around lf=242!
+            shock.ThrowShockwaveGrenade(p + new Vector3(2.2f, 3.8f, 4.5f), p, impactDetonate: false, shortLob: true, fuseDurationSec: 2.10f);
         }
     }
 
@@ -155,8 +153,8 @@ public partial class SandboxBootstrapper
     {
         Vector3 heroCenter = ToGdVec(layout.HeroBuildingCenter);
 
-        // 0..115: Throw Shockwave Grenades into the 2-Story Hero Building (first bouncing 1.2s fuse, then impact!)
-        if (lf <= 115)
+        // 0..123: Throw timed bouncing Shockwave Grenades onto the 2-Story Hero Building porch
+        if (lf <= 123)
         {
             Vector3 porchTarget = heroCenter + new Vector3(0.0f, 0.45f, 3.1f);
             if (lf == 0)
@@ -164,59 +162,62 @@ public partial class SandboxBootstrapper
                 services.SetTool(ToolKind.ShockwaveGrenade);
                 shock.ClearActiveState();
                 SetShowcaseBanner(
-                    "ROW 3 · 2-STORY HERO BUILDING · SHOCKWAVE CONCUSSION",
-                    "Zero Smoke · Crisp Flash Blasts Out Windows, Porch & Heavy Anvils & Flings Debris Violently Away");
+                    "ROW 3 · 2-STORY HERO BUILDING · TIMED FLASH CONCUSSION",
+                    "Watch the Grenade Land & Strobe — Then Flash Brightly with Zero Smoke & Clean Knockback");
             }
 
-            float t = SmoothStep01(lf / 18.0f);
-            services.Camera?.FocusOn(heroCenter + new Vector3(0.0f, 1.8f, 1.8f), Mathf.Lerp(26.0f, 21.0f, t));
+            float t = SmoothStep01(lf / 16.0f);
+            services.Camera?.FocusOn(heroCenter + new Vector3(0.0f, 1.8f, 1.8f), Mathf.Lerp(24.0f, 20.0f, t));
 
-            if (lf >= 14 && lf <= 21)
-                shock.SetScriptedAimPreview(porchTarget + new Vector3(-2.4f, 4.2f, 5.2f), porchTarget, Vector3.Up);
-            else if (lf == 22)
+            if (lf >= 10 && lf <= 17)
+                shock.SetScriptedAimPreview(porchTarget + new Vector3(-2.2f, 3.6f, 4.4f), porchTarget, Vector3.Up);
+            else if (lf == 18)
             {
                 shock.ClearScriptedAimPreview();
-                shock.ThrowShockwaveGrenade(porchTarget + new Vector3(-2.4f, 4.2f, 5.2f), porchTarget, impactDetonate: true);
+                // 1.35s timed fuse -> flashes around lf=50!
+                shock.ThrowShockwaveGrenade(porchTarget + new Vector3(-2.2f, 3.6f, 4.4f), porchTarget, impactDetonate: false, shortLob: true, fuseDurationSec: 2.10f);
             }
             else if (lf == 68)
             {
-                Vector3 upperTarget = heroCenter + new Vector3(0.6f, 2.2f, 2.4f);
-                shock.ThrowShockwaveGrenade(upperTarget + new Vector3(2.8f, 4.2f, 5.2f), upperTarget, impactDetonate: true);
+                Vector3 upperTarget = heroCenter + new Vector3(0.4f, 1.9f, 2.3f);
+                // 1.35s timed fuse -> flashes around lf=100!
+                shock.ThrowShockwaveGrenade(upperTarget + new Vector3(2.4f, 3.6f, 4.4f), upperTarget, impactDetonate: false, shortLob: true, fuseDurationSec: 2.10f);
             }
             return;
         }
 
-        // 116..205: Follow-up Shockwave Grenade right in the middle of the fallen Hero Building rubble -> launches ENTIRE rubble field outward!
-        if (lf <= 205)
+        // 124..215: Timed Shockwave Grenade lands inside the Hero Building rubble -> strobes -> flashes & pushes rubble cleanly away!
+        if (lf <= 215)
         {
-            if (lf == 116)
+            if (lf == 124)
             {
                 SetShowcaseBanner(
-                    "ZERO-SMOKE DEBRIS & PROP FLING",
-                    "One Crisp Flash Sends Every Fallen Chunk, Beam & Heavy Anvil Flying Outward Across the Plaza");
+                    "CONTROLLED ZERO-SMOKE RUBBLE PUSH",
+                    "Timed Grenade Bounces Into the Rubble, Strobes & Flashes — Pushing Debris Away Without Over-Launching");
             }
 
-            float t = SmoothStep01((lf - 116) / 18.0f);
-            services.Camera?.FocusOn(heroCenter + new Vector3(0.0f, 1.9f, 2.2f), Mathf.Lerp(21.0f, 27.5f, t));
+            float t = SmoothStep01((lf - 124) / 18.0f);
+            services.Camera?.FocusOn(heroCenter + new Vector3(0.0f, 1.9f, 2.2f), Mathf.Lerp(20.0f, 25.0f, t));
 
-            if (lf == 130)
+            if (lf == 132)
             {
-                Vector3 rubbleCenter = heroCenter + new Vector3(0.0f, 0.55f, 2.5f);
-                shock.ThrowShockwaveGrenade(rubbleCenter + new Vector3(0.0f, 4.8f, 5.5f), rubbleCenter, impactDetonate: true);
+                Vector3 rubbleCenter = heroCenter + new Vector3(0.0f, 0.50f, 2.4f);
+                // 1.35s timed fuse -> flashes around lf=164!
+                shock.ThrowShockwaveGrenade(rubbleCenter + new Vector3(0.0f, 3.8f, 4.6f), rubbleCenter, impactDetonate: false, shortLob: true, fuseDurationSec: 2.10f);
             }
             return;
         }
 
-        // 206..287: Calm crystal-clear aftermath overview (notice ZERO smoke haze, ZERO fire — pure kinetic debris scatter!)
-        if (lf == 206)
+        // 216..287: Calm crystal-clear aftermath overview
+        if (lf == 216)
         {
             SetShowcaseBanner(
                 "SHOCKWAVE GRENADE AFTERMATH · CRYSTAL CLEAR",
-                "Zero Smoke · Zero Soot · Massive Radial Debris Scatter Across the Entire Plaza");
+                "Zero Smoke · Zero Soot · Natural Controlled Debris Push Around the Hero Building");
         }
-        float outT = SmoothStep01((lf - 206) / 81.0f);
+        float outT = SmoothStep01((lf - 216) / 71.0f);
         services.Camera?.FocusOn(
-            new Vector3(Mathf.Lerp(heroCenter.X, 0.0f, outT), 2.1f, Mathf.Lerp(heroCenter.Z + 2.2f, 3.0f, outT)),
-            Mathf.Lerp(27.5f, 38.0f, outT));
+            new Vector3(Mathf.Lerp(heroCenter.X, 0.0f, outT), 2.0f, Mathf.Lerp(heroCenter.Z + 2.2f, 3.0f, outT)),
+            Mathf.Lerp(25.0f, 36.0f, outT));
     }
 }

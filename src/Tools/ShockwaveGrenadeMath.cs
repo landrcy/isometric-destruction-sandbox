@@ -13,32 +13,32 @@ namespace DestructionSandbox.Tools;
 /// </summary>
 public static class ShockwaveGrenadeMath
 {
-    /// <summary>Snappy 1.20-second fuse on Left-Click bouncing throw (Right-Click detonates instantly on impact).</summary>
-    public const float DefaultFuseDurationSec = 1.20f;
+    /// <summary>1.60-second timed fuse (bounces/settles and counts down with an accelerating strobe before flashing).</summary>
+    public const float DefaultFuseDurationSec = 1.60f;
 
     /// <summary>Grenade rigid-body mass (kg) for lively ballistic throw arcs &amp; bounces.</summary>
     public const float GrenadeMassKg = 1.35f;
 
     /// <summary>Voxel structural concussion break radius (m) — cracks walls &amp; shatters glass cleanly without fire/soot.</summary>
-    public const float StructuralBreakRadiusMeters = 4.60f;
+    public const float StructuralBreakRadiusMeters = 4.10f;
 
-    /// <summary>Peak pure-kinetic shockwave overpressure (kPa) — shatters glass, blows open wood/brick/concrete slabs.</summary>
-    public const float StructuralPressureKpa = 680.0f;
+    /// <summary>Peak pure-kinetic shockwave overpressure (kPa) — shatters glass, cracks wood/brick/concrete cleanly.</summary>
+    public const float StructuralPressureKpa = 540.0f;
 
-    /// <summary>Wide radial knockback radius (m) forcing ALL dynamic chunks, props, barrels &amp; water swiftly away!</summary>
-    public const float ForcePushRadiusMeters = 12.50f;
+    /// <summary>Controlled radial knockback radius (m) pushing nearby dynamic chunks, props &amp; debris swiftly outward.</summary>
+    public const float ForcePushRadiusMeters = 9.00f;
 
-    /// <summary>Peak outward launch velocity (m/s) imparted at close range to flung voxel chunks &amp; props.</summary>
-    public const float PeakLaunchSpeedMps = 36.0f;
+    /// <summary>Controlled peak outward launch velocity (m/s) so chunks push sharply away without launching into orbit.</summary>
+    public const float PeakLaunchSpeedMps = 14.5f;
 
-    /// <summary>Upward lift bias mixed into the radial outward vector so flung debris sails cleanly off the floor.</summary>
-    public const float UpwardLiftBias = 0.38f;
+    /// <summary>Modest upward lift bias mixed into the radial outward vector so debris skids &amp; tumbles cleanly outward.</summary>
+    public const float UpwardLiftBias = 0.22f;
 
-    /// <summary>Duration of the crisp blinding concussive flash sphere (seconds) — zero lingering smoke.</summary>
-    public const float FlashDurationSec = 0.16f;
+    /// <summary>Duration of the dazzling pure-white concussive flash burst (seconds) — zero lingering smoke.</summary>
+    public const float FlashDurationSec = 0.28f;
 
-    /// <summary>Duration of the rapidly expanding translucent 3D shockwave shell (seconds).</summary>
-    public const float WaveExpandDurationSec = 0.28f;
+    /// <summary>Duration of the brief faint air-shimmer pulse (seconds).</summary>
+    public const float WaveExpandDurationSec = 0.22f;
 
     /// <summary>
     /// Computes the immediate radial outward velocity impulse (m/s) for a body at
@@ -57,9 +57,9 @@ public static class ShockwaveGrenadeMath
         if (dist >= radius)
             return Vector3.Zero;
 
-        // Sharp, punchy near-field falloff so everything inside the shockwave flies away instantaneously
+        // Smooth near-field falloff so nearby rubble pushes sharply outward without flying across the whole map
         float t = Math.Clamp(1.0f - dist / radius, 0f, 1f);
-        float falloff = MathF.Pow(t, 0.72f);
+        float falloff = MathF.Pow(t, 1.10f);
 
         Vector3 horizontalDir = dist > 0.05f ? delta / dist : Vector3.UnitY;
         Vector3 launchDir = Vector3.Normalize(horizontalDir + new Vector3(0f, UpwardLiftBias, 0f));
@@ -67,13 +67,13 @@ public static class ShockwaveGrenadeMath
     }
 
     /// <summary>
-    /// Computes the visual shockwave dome radius (m) at <paramref name="ageSec"/> using a fast
-    /// ease-out supersonic expansion curve from 0.35m to <paramref name="maxRadiusMeters"/>.
+    /// Computes the subtle flash/shimmer expansion radius (m) at <paramref name="ageSec"/> using a fast
+    /// ease-out expansion curve from 0.45m to <paramref name="maxRadiusMeters"/>.
     /// </summary>
-    public static float EvaluateWaveRadius(float ageSec, float maxRadiusMeters = ForcePushRadiusMeters * 0.85f)
+    public static float EvaluateWaveRadius(float ageSec, float maxRadiusMeters = ForcePushRadiusMeters * 0.65f)
     {
         float u = Math.Clamp(ageSec / WaveExpandDurationSec, 0f, 1f);
         float easeOut = 1.0f - MathF.Pow(1.0f - u, 3.0f);
-        return 0.35f + (maxRadiusMeters - 0.35f) * easeOut;
+        return 0.45f + (maxRadiusMeters - 0.45f) * easeOut;
     }
 }

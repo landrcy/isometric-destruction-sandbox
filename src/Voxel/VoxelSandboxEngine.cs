@@ -1305,22 +1305,25 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         _clusterScratch.Clear();
         _brokenGlassScratch.Clear();
 
+        // Record pre-existing dynamic island count BEFORE spawning new fracture chunks so new chunks are never double-pushed!
+        int existingIslandCount = _islands.Count;
+
         // 1. Pure kinetic concussion fracture (NO smoke plume, NO fire, NO soot!)
         int brokenVoxels = VoxelDestructionSolver.ApplyBlast(
             World,
             origin,
             MathF.Max(0.5f, breakRadiusMeters),
             MathF.Max(50f, pressureKpa),
-            MathF.Max(8f, peakLaunchSpeedMps * 0.85f),
+            MathF.Max(5f, peakLaunchSpeedMps * 0.78f),
             _simTime,
             _clusterScratch,
             outBrokenGlassCoords: _brokenGlassScratch);
 
-        // Connected glass ripple cascade flinging shattered panes swiftly outward
+        // Connected glass ripple cascade pushing shattered panes cleanly outward
         if (_brokenGlassScratch.Count > 0)
-            QueueConnectedGlassCascade(_brokenGlassScratch, worldOrigin, Vector3.Up, impulseSpeed: MathF.Min(22.0f, peakLaunchSpeedMps * 0.55f));
+            QueueConnectedGlassCascade(_brokenGlassScratch, worldOrigin, Vector3.Up, impulseSpeed: MathF.Min(11.0f, peakLaunchSpeedMps * 0.55f));
 
-        // 2. Boost every newly fractured cluster with crisp immediate outward shockwave launch velocity!
+        // 2. Assign a single controlled outward shockwave velocity to each newly fractured cluster
         for (int i = 0; i < _clusterScratch.Count; i++)
         {
             DetachedVoxelCluster c = _clusterScratch[i];
@@ -1329,7 +1332,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             c.InitialLinearVelocity = launch;
             NumVec3 radial = c.WorldOrigin - origin;
             NumVec3 spinAxis = NumVec3.Cross(NumVec3.UnitY, radial.LengthSquared() > 1e-4f ? NumVec3.Normalize(radial) : NumVec3.UnitX);
-            c.InitialAngularVelocity = (spinAxis.LengthSquared() > 1e-4f ? NumVec3.Normalize(spinAxis) : NumVec3.UnitX) * 6.5f;
+            c.InitialAngularVelocity = (spinAxis.LengthSquared() > 1e-4f ? NumVec3.Normalize(spinAxis) : NumVec3.UnitX) * 3.8f;
         }
 
         if (brokenVoxels > 0 || World.DirtyChunks.Count > 0)
@@ -1342,16 +1345,16 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                 _detachScratch,
                 recentVoidCenter: origin);
 
-            // Launch any newly detached unsupported overhangs swiftly away too!
+            // Push newly detached unsupported overhangs cleanly outward too
             for (int i = 0; i < _detachScratch.Count; i++)
             {
                 DetachedVoxelCluster dc = _detachScratch[i];
                 NumVec3 launch = DestructionSandbox.Tools.ShockwaveGrenadeMath.ComputeOutwardLaunchVelocity(
-                    origin, dc.WorldOrigin, forceRadiusMeters, peakLaunchSpeedMps * 0.72f);
+                    origin, dc.WorldOrigin, forceRadiusMeters, peakLaunchSpeedMps * 0.65f);
                 dc.InitialLinearVelocity += launch;
                 NumVec3 radial = dc.WorldOrigin - origin;
                 NumVec3 spinAxis = NumVec3.Cross(NumVec3.UnitY, radial.LengthSquared() > 1e-4f ? NumVec3.Normalize(radial) : NumVec3.UnitX);
-                dc.InitialAngularVelocity += (spinAxis.LengthSquared() > 1e-4f ? NumVec3.Normalize(spinAxis) : NumVec3.UnitX) * 4.5f;
+                dc.InitialAngularVelocity += (spinAxis.LengthSquared() > 1e-4f ? NumVec3.Normalize(spinAxis) : NumVec3.UnitX) * 2.8f;
             }
 
             RebuildDirtyChunks(ImmediateImpactChunkBudget);
@@ -1365,9 +1368,10 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             RunWeightAndPressureSolve();
         }
 
-        // 3. Force ALL existing dynamic voxel chunks & debris swiftly outward away from the flash!
+        // 3. Push pre-existing loose voxel debris & rubble outward (skip newly spawned chunks so nothing is double-launched!)
         float forceR = MathF.Max(1.0f, forceRadiusMeters);
-        for (int i = 0; i < _islands.Count; i++)
+        int loopCount = Math.Min(existingIslandCount, _islands.Count);
+        for (int i = 0; i < loopCount; i++)
         {
             VoxelIslandBody island = _islands[i];
             if (!GodotObject.IsInstanceValid(island) || island.IsQueuedForDeletion() || !island.IsActiveInWorld)
@@ -1380,13 +1384,12 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
 
             island.Sleeping = false;
             Vector3 launchGd = ToGd(launch);
-            // Direct velocity impulse scales cleanly regardless of chunk mass so heavy slabs AND small bricks both fly away swiftly!
-            island.ApplyCentralImpulse(launchGd * island.Mass * 0.92f);
+            island.ApplyCentralImpulse(launchGd * island.Mass * 0.85f);
 
             Vector3 radial = island.GlobalPosition - worldOrigin;
             Vector3 spinAxis = Vector3.Up.Cross(radial.LengthSquared() > 1e-4f ? radial.Normalized() : Vector3.Right);
             if (spinAxis.LengthSquared() > 1e-4f)
-                island.ApplyTorqueImpulse(spinAxis.Normalized() * (island.Mass * 1.85f));
+                island.ApplyTorqueImpulse(spinAxis.Normalized() * (island.Mass * 1.15f));
             pushedDynamicBodies++;
         }
 

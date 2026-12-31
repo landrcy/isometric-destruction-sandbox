@@ -2063,21 +2063,22 @@ public static class VoxelEngineTests
         {
             Vector3 origin = new(0f, 0.5f, 0f);
             Vector3 nearVel = DestructionSandbox.Tools.ShockwaveGrenadeMath.ComputeOutwardLaunchVelocity(origin, new Vector3(1.5f, 0.5f, 0f));
-            Vector3 midVel = DestructionSandbox.Tools.ShockwaveGrenadeMath.ComputeOutwardLaunchVelocity(origin, new Vector3(6.0f, 0.5f, 0f));
-            Vector3 farVel = DestructionSandbox.Tools.ShockwaveGrenadeMath.ComputeOutwardLaunchVelocity(origin, new Vector3(15.0f, 0.5f, 0f));
+            Vector3 midVel = DestructionSandbox.Tools.ShockwaveGrenadeMath.ComputeOutwardLaunchVelocity(origin, new Vector3(5.0f, 0.5f, 0f));
+            Vector3 farVel = DestructionSandbox.Tools.ShockwaveGrenadeMath.ComputeOutwardLaunchVelocity(origin, new Vector3(11.0f, 0.5f, 0f));
 
-            Assert.Greater(nearVel.X, 18.0f, $"Near body must be forced rapidly away along +X (got {nearVel.X:F2} m/s)");
-            Assert.Greater(nearVel.Y, 5.0f, $"Shockwave launch must carry upward lift bias (got {nearVel.Y:F2} m/s)");
+            Assert.True(nearVel.X > 9.0f && nearVel.X < 18.0f, $"Near body must be forced cleanly outward without launching into orbit (got {nearVel.X:F2} m/s)");
+            Assert.True(nearVel.Y > 1.5f && nearVel.Y < 5.0f, $"Shockwave launch must carry controlled upward lift bias (got {nearVel.Y:F2} m/s)");
             Assert.Greater(nearVel.Length(), midVel.Length(), "Near launch velocity must exceed mid-range velocity");
-            Assert.Greater(midVel.Length(), 8.0f, $"Mid-range body inside 12.5m force radius must still be forced swiftly away (got {midVel.Length():F2} m/s)");
+            Assert.Greater(midVel.Length(), 3.5f, $"Mid-range body inside 9.0m force radius must still be pushed outward (got {midVel.Length():F2} m/s)");
             Assert.Equal(0.0f, farVel.Length(), "Outside ForcePushRadiusMeters velocity must be 0");
+            Assert.Greater(DestructionSandbox.Tools.ShockwaveGrenadeMath.DefaultFuseDurationSec, 1.2f, "Shockwave Grenade must use a visible timed-bomb fuse");
 
             float r0 = DestructionSandbox.Tools.ShockwaveGrenadeMath.EvaluateWaveRadius(0f);
             float rMid = DestructionSandbox.Tools.ShockwaveGrenadeMath.EvaluateWaveRadius(DestructionSandbox.Tools.ShockwaveGrenadeMath.WaveExpandDurationSec * 0.5f);
             float rEnd = DestructionSandbox.Tools.ShockwaveGrenadeMath.EvaluateWaveRadius(DestructionSandbox.Tools.ShockwaveGrenadeMath.WaveExpandDurationSec);
-            Assert.True(r0 < rMid && rMid < rEnd && rEnd > 9.0f, $"Wave dome must expand smoothly from {r0:F2}m -> {rMid:F2}m -> {rEnd:F2}m");
+            Assert.True(r0 < rMid && rMid < rEnd && rEnd > 4.5f, $"Flash shimmer must expand smoothly from {r0:F2}m -> {rMid:F2}m -> {rEnd:F2}m");
 
-            // Pure kinetic shockwave against a Brick + Glass + Wood test wall -> breaks & flings clusters outward with ZERO fire!
+            // Pure kinetic shockwave against a Brick + Glass + Wood test wall -> breaks & pushes clusters outward with ZERO fire!
             var world = new VoxelWorldCore();
             for (int vy = 0; vy < 14; vy++)
             {
@@ -2095,17 +2096,17 @@ public static class VoxelEngineTests
                 new Vector3(0f, 0.7f, -0.35f),
                 DestructionSandbox.Tools.ShockwaveGrenadeMath.StructuralBreakRadiusMeters,
                 DestructionSandbox.Tools.ShockwaveGrenadeMath.StructuralPressureKpa,
-                DestructionSandbox.Tools.ShockwaveGrenadeMath.PeakLaunchSpeedMps * 0.85f,
+                DestructionSandbox.Tools.ShockwaveGrenadeMath.PeakLaunchSpeedMps * 0.78f,
                 simTime: 1.0f,
                 clusters);
-            Assert.Greater(broken, 120, $"Shockwave Grenade must shatter glass & fracture nearby wood/brick cleanly (broken={broken})");
+            Assert.Greater(broken, 100, $"Shockwave Grenade must shatter glass & fracture nearby wood/brick cleanly (broken={broken})");
             Assert.Greater(clusters.Count, 3, $"Shockwave must produce flying dynamic debris clusters (clusters={clusters.Count})");
 
             // Verify lossless 100% Time Rewind
             world.CommitAtTime(0.5f);
             Assert.Equal(before, world.SolidVoxelCount, "Time Rewind must restore 100% of Shockwave Grenade shattered voxels");
 
-            return $"nearLaunch={nearVel.Length():F1}m/s, midLaunch={midVel.Length():F1}m/s, wave={r0:F1}->{rEnd:F1}m, broken={broken}vox({clusters.Count} clusters), 100% rewind";
+            return $"fuse={DestructionSandbox.Tools.ShockwaveGrenadeMath.DefaultFuseDurationSec:F1}s, nearLaunch={nearVel.Length():F1}m/s, midLaunch={midVel.Length():F1}m/s, flash={r0:F1}->{rEnd:F1}m, broken={broken}vox({clusters.Count} clusters), 100% rewind";
         });
     }
 }

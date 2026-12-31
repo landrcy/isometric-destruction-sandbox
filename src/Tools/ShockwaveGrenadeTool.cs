@@ -31,13 +31,32 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
         public float Age;
         public float MaxAge;
         public MeshInstance3D FlashCore = null!;
-        public StandardMaterial3D FlashCoreMat = null!;
-        public MeshInstance3D WaveDome = null!;
-        public StandardMaterial3D WaveDomeMat = null!;
-        public MeshInstance3D GroundRing = null!;
-        public StandardMaterial3D GroundRingMat = null!;
+        public ShaderMaterial FlashCoreMat = null!;
+        public MeshInstance3D FlashHalo = null!;
+        public ShaderMaterial FlashHaloMat = null!;
+        public MeshInstance3D FlashStarX = null!;
+        public MeshInstance3D FlashStarZ = null!;
+        public MeshInstance3D FlashStarY = null!;
+        public StandardMaterial3D FlashStarMat = null!;
         public OmniLight3D FlashLight = null!;
     }
+
+    private const string GaussianFlashShaderCode = @"
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_back;
+
+uniform vec3 flash_color : source_color = vec3(1.0, 0.99, 0.97);
+uniform float intensity = 16.0;
+uniform float falloff_power = 4.2;
+
+void fragment() {
+    float ndv = clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0);
+    // Smooth Gaussian-like optical falloff that reaches exact 0.0 well before the sphere silhouette -> ZERO circle edge!
+    float g = pow(ndv, falloff_power) * smoothstep(0.08, 0.45, ndv);
+    ALBEDO = flash_color * (intensity * g);
+    ALPHA = clamp(g, 0.0, 1.0);
+}
+";
 
     private GizmoCanvas _gizmo = null!;
     private Node3D _grenadesContainer = null!;
@@ -47,11 +66,13 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
     private readonly Random _rng = new();
 
     private SphereMesh _flashSphereMesh = null!;
-    private SphereMesh _waveDomeMesh = null!;
-    private TorusMesh _groundRingMesh = null!;
+    private SphereMesh _flashStarMesh = null!;
+    private Shader _gaussianFlashShader = null!;
 
     private bool _isActive;
-    private bool _shortLobMode;
+    private int _fusePresetIndex;
+    private static readonly float[] FusePresetsSec = [1.60f, 2.40f, 0.95f];
+    private static readonly string[] FusePresetLabels = ["1.6s Standard Fuse", "2.4s Long Fuse", "0.95s Short Fuse"];
     private float _throwCooldown;
     private float _simClock;
     private float _pulseTime;
@@ -76,9 +97,9 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
         _vfxContainer = new Node3D { Name = "ShockwaveFlashVfx" };
         AddChild(_vfxContainer);
 
-        _flashSphereMesh = new SphereMesh { Radius = 1.0f, Height = 2.0f, RadialSegments = 20, Rings = 12 };
-        _waveDomeMesh = new SphereMesh { Radius = 1.0f, Height = 2.0f, RadialSegments = 28, Rings = 16 };
-        _groundRingMesh = new TorusMesh { InnerRadius = 0.88f, OuterRadius = 1.0f, Rings = 32, RingSegments = 12 };
+        _flashSphereMesh = new SphereMesh { Radius = 1.0f, Height = 2.0f, RadialSegments = 24, Rings = 14 };
+        _flashStarMesh = new SphereMesh { Radius = 1.0f, Height = 2.0f, RadialSegments = 12, Rings = 8 };
+        _gaussianFlashShader = new Shader { Code = GaussianFlashShaderCode };
 
         if (SandboxServices.Instance != null)
             SandboxServices.Instance.AntimatterTriggered += OnAntimatterTriggered;
@@ -158,10 +179,9 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
         {
             if (key.Keycode == Key.R)
             {
-                _shortLobMode = !_shortLobMode;
-                SandboxServices.Instance?.NotifyStatusToast(
-                    _shortLobMode ? "Shockwave Grenade: Close Precision Lob" : "Shockwave Grenade: Standard Throw");
-                SandboxServices.Instance?.Audio?.PlayUiClick(_shortLobMode ? 1.25f : 1.48f);
+                _fusePresetIndex = (_fusePresetIndex + 1) % FusePresetsSec.Length;
+                SandboxServices.Instance?.NotifyStatusToast($"Shockwave Grenade: {FusePresetLabels[_fusePresetIndex]}");
+                SandboxServices.Instance?.Audio?.PlayUiClick(1.25f + 0.14f * _fusePresetIndex);
                 GetViewport().SetInputAsHandled();
                 return;
             }
@@ -175,8 +195,10 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
             if (mb.ButtonIndex == MouseButton.Left || mb.ButtonIndex == MouseButton.Right)
             {
                 if (_throwCooldown > 0f) return;
-                bool impactDetonate = mb.ButtonIndex == MouseButton.Right;
-                if (TryThrowAtCursor(camera, mb.Position, impactDetonate, _shortLobMode) != null)
+                // Always a timed bomb! LMB = standard throw, RMB = gentle close lob
+                bool shortLob = mb.ButtonIndex == MouseButton.Right;
+                float fuseSec = FusePresetsSec[_fusePresetIndex];
+                if (TryThrowAtCursor(camera, mb.Position, impactDetonate: false, shortLob: shortLob, fuseDurationSec: fuseSec) != null)
                 {
                     _throwCooldown = ThrowCooldownSec;
                     GetViewport().SetInputAsHandled();
@@ -191,7 +213,7 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
 
         if (_scriptedAimActive)
         {
-            DrawThrowPreviewArc(_scriptedAimOrigin, _scriptedAimTarget, _scriptedAimNormal, _shortLobMode);
+            DrawThrowPreviewArc(_scriptedAimOrigin, _scriptedAimTarget, _scriptedAimNormal, shortLob: false);
             return;
         }
 
@@ -210,8 +232,8 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
         }
 
         Vector3 target = aimPos + aimNormal * 0.18f;
-        Vector3 origin = ToGd(DynamiteThrowMath.ComputeThrowOrigin(ToNum(target), ToNum(camera.GlobalPosition), _shortLobMode));
-        DrawThrowPreviewArc(origin, target, aimNormal, _shortLobMode);
+        Vector3 origin = ToGd(DynamiteThrowMath.ComputeThrowOrigin(ToNum(target), ToNum(camera.GlobalPosition), shortLob: false));
+        DrawThrowPreviewArc(origin, target, aimNormal, shortLob: false);
     }
 
     public void TickPhysics(float dt, Camera3D camera, bool pointerOverUi) { }
@@ -239,14 +261,15 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
         Camera3D camera,
         Vector2 screenPos,
         bool impactDetonate = false,
-        bool shortLob = false)
+        bool shortLob = false,
+        float fuseDurationSec = ShockwaveGrenadeMath.DefaultFuseDurationSec)
     {
         if (!ToolRaycastUtil.TryAimWorldPoint(camera, screenPos, PhysicsLayers.SolidWorld, out Vector3 aimPos, out Vector3 aimNormal, out _))
             return null;
 
         Vector3 target = aimPos + aimNormal * 0.18f;
         Vector3 origin = ToGd(DynamiteThrowMath.ComputeThrowOrigin(ToNum(target), ToNum(camera.GlobalPosition), shortLob));
-        return ThrowShockwaveGrenade(origin, target, impactDetonate, shortLob);
+        return ThrowShockwaveGrenade(origin, target, impactDetonate: false, shortLob: shortLob, fuseDurationSec: fuseDurationSec);
     }
 
     public ShockwaveGrenadeBody? ThrowShockwaveGrenade(
@@ -265,8 +288,8 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
         Vector3 vel = ToGd(DynamiteThrowMath.SolveBallisticThrow(ToNum(origin), ToNum(target), shortLob, out _));
         Vector3 throwRight = vel.Cross(Vector3.Up);
         throwRight = throwRight.LengthSquared() > 1e-4f ? throwRight.Normalized() : Vector3.Right;
-        Vector3 spin = throwRight * (shortLob ? 5.5f : 9.2f)
-            + new Vector3(0f, ((float)_rng.NextDouble() * 2f - 1f) * 3.0f, 0f);
+        Vector3 spin = throwRight * (shortLob ? 4.2f : 7.0f)
+            + new Vector3(0f, ((float)_rng.NextDouble() * 2f - 1f) * 2.2f, 0f);
 
         int bodyId = PropPhysicsUtil.AllocatePropBodyId();
         var grenade = new ShockwaveGrenadeBody();
@@ -277,25 +300,25 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
             vel,
             spin,
             _simClock,
-            impactDetonate,
+            impactDetonate: false,
             ExecuteShockwaveFlashAt,
             fuseDurationSec);
         _grenades.Add(grenade);
 
-        SandboxServices.Instance?.Audio?.PlayUiClick(impactDetonate ? 1.56f : 1.36f);
+        SandboxServices.Instance?.Audio?.PlayUiClick(shortLob ? 1.48f : 1.32f);
         return grenade;
     }
 
     // =========================================================================
-    // Pure-Kinetic Zero-Smoke Concussion Execution + Crisp Flash/Wave VFX
+    // Pure-Kinetic Zero-Smoke Concussion Execution + True Gaussian Flash VFX
     // =========================================================================
 
     /// <summary>
-    /// Fires the instant zero-smoke Shockwave Grenade flash at <paramref name="origin"/>:
-    /// 1) Fractures &amp; flings voxels/slabs outward via pure-kinetic ApplyShockwaveImpulse (zero smoke/fire/soot!),
-    /// 2) Flings ALL nearby RigidBody3D props/barrels/grenades swiftly outward via Jolt sphere query,
-    /// 3) Blasts water outward &amp; triggers nearby force-sensitive C4 charges,
-    /// 4) Spawns ONLY a crisp blinding flash + fast translucent 3D shockwave dome (zero smoke!).
+    /// Fires the timed zero-smoke Shockwave Grenade flash at <paramref name="origin"/>:
+    /// 1) Fractures &amp; pushes nearby voxels/slabs cleanly outward via ApplyShockwaveImpulse (zero smoke/fire/soot!),
+    /// 2) Pushes nearby RigidBody3D props/anvils/grenades outward with controlled force,
+    /// 3) Pushes water pools outward &amp; triggers nearby force-sensitive C4 charges,
+    /// 4) Spawns a dazzling Gaussian optical FLASH (ZERO circular outline!) + 3D starburst streaks + 56-energy world flash light.
     /// </summary>
     public void ExecuteShockwaveFlashAt(Vector3 origin)
     {
@@ -303,7 +326,7 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
         if (services?.TimeRewind?.IsRewinding ?? false)
             return;
 
-        // 1. Pure-kinetic voxel shatter & violent outward launch of ALL newly broken & existing dynamic chunks (ZERO smoke!)
+        // 1. Pure-kinetic voxel shatter & controlled outward push of nearby chunks (ZERO smoke!)
         if (services?.Structural is IVoxelSandboxEngine voxel)
         {
             voxel.ApplyShockwaveImpulse(
@@ -315,27 +338,27 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
                 out _);
         }
 
-        // 2. Force EVERY interactive physics prop / barrel / grenade / dynamic rigid body around it swiftly away!
+        // 2. Push nearby interactive physics props / barrels / grenades cleanly outward (controlled speed!)
         PushAllNearbyPhysicsBodies(origin);
 
-        // 3. Blast water pools outward & trigger impact-sensitive C4 charges!
+        // 3. Push water pools outward & trigger impact-sensitive C4 charges!
         services?.FluidWater?.ApplyBlastImpulse(new BlastEvent(
             ToNum(origin),
             ShockwaveGrenadeMath.ForcePushRadiusMeters * 0.75f,
-            ShockwaveGrenadeMath.PeakLaunchSpeedMps * 1.4f,
+            ShockwaveGrenadeMath.PeakLaunchSpeedMps * 1.15f,
             0f,
             0f));
         ToolController.Instance?.C4?.ApplyExternalForce(
             origin,
             ShockwaveGrenadeMath.ForcePushRadiusMeters * 0.65f,
-            forceStrength: 240f);
+            forceStrength: 185f);
 
-        // 4. Crisp blinding flash + fast expanding translucent shockwave dome & ground ring (ZERO smoke!)
+        // 4. Dazzling zero-smoke Gaussian optical FLASH + 3D starburst flare + intense world flash light (ZERO circle!)
         SpawnFlashAndShockwaveVfx(origin);
 
         // 5. Snappy concussive audio crack + tight camera jolt
-        services?.Camera?.AddTrauma(0.36f);
-        services?.Audio?.PlayImpact(new ImpactAudioEvent("steel", ToNum(origin), 120f, true));
+        services?.Camera?.AddTrauma(0.30f);
+        services?.Audio?.PlayImpact(new ImpactAudioEvent("steel", ToNum(origin), 105f, true));
     }
 
     private void PushAllNearbyPhysicsBodies(Vector3 origin)
@@ -362,13 +385,13 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
             if (!dict.ContainsKey("collider") || dict["collider"].Obj is not RigidBody3D rb)
                 continue;
             if (!GodotObject.IsInstanceValid(rb) || rb.Freeze || rb is VoxelIslandBody)
-                continue; // VoxelIslandBody chunks were already flung with exact mass-scaled impulse in ApplyShockwaveImpulse
+                continue; // VoxelIslandBody chunks were already pushed cleanly in ApplyShockwaveImpulse
 
             NumVec3 launch = ShockwaveGrenadeMath.ComputeOutwardLaunchVelocity(
                 originNum,
                 ToNum(rb.GlobalPosition),
                 ShockwaveGrenadeMath.ForcePushRadiusMeters,
-                ShockwaveGrenadeMath.PeakLaunchSpeedMps * 1.05f);
+                ShockwaveGrenadeMath.PeakLaunchSpeedMps * 0.88f);
             if (launch.LengthSquared() <= 0.04f)
                 continue;
 
@@ -379,46 +402,36 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
             Vector3 radial = rb.GlobalPosition - origin;
             Vector3 spinAxis = Vector3.Up.Cross(radial.LengthSquared() > 1e-4f ? radial.Normalized() : Vector3.Right);
             if (spinAxis.LengthSquared() > 1e-4f)
-                rb.ApplyTorqueImpulse(spinAxis.Normalized() * (rb.Mass * 2.8f));
+                rb.ApplyTorqueImpulse(spinAxis.Normalized() * (rb.Mass * 1.45f));
         }
     }
 
     private void SpawnFlashAndShockwaveVfx(Vector3 origin)
     {
-        var flashCoreMat = new StandardMaterial3D
-        {
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            BlendMode = BaseMaterial3D.BlendModeEnum.Mix,
-            AlbedoColor = new Color(0.96f, 0.99f, 1.0f, 0.96f),
-            EmissionEnabled = true,
-            Emission = new Color(0.88f, 0.97f, 1.0f),
-            EmissionEnergyMultiplier = 6.5f,
-            DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled
-        };
+        Vector3 flashPos = origin + Vector3.Up * 0.42f;
 
-        var waveDomeMat = new StandardMaterial3D
-        {
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            BlendMode = BaseMaterial3D.BlendModeEnum.Mix,
-            AlbedoColor = new Color(0.72f, 0.95f, 1.0f, 0.34f),
-            EmissionEnabled = true,
-            Emission = new Color(0.62f, 0.93f, 1.0f),
-            EmissionEnergyMultiplier = 2.6f,
-            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
-            DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled
-        };
+        // 1. Gaussian pure-white blinding core flash (zero circular silhouette edge!)
+        var flashCoreMat = new ShaderMaterial { Shader = _gaussianFlashShader };
+        flashCoreMat.SetShaderParameter("flash_color", new Vector3(1.0f, 0.99f, 0.97f));
+        flashCoreMat.SetShaderParameter("intensity", 24.0f);
+        flashCoreMat.SetShaderParameter("falloff_power", 4.0f);
 
-        var groundRingMat = new StandardMaterial3D
+        // 2. Wide Gaussian optical flash bloom wash (fades smoothly to 0.0 well before edge — NO circle rim!)
+        var flashHaloMat = new ShaderMaterial { Shader = _gaussianFlashShader };
+        flashHaloMat.SetShaderParameter("flash_color", new Vector3(0.86f, 0.96f, 1.0f));
+        flashHaloMat.SetShaderParameter("intensity", 6.5f);
+        flashHaloMat.SetShaderParameter("falloff_power", 5.8f);
+
+        // 3. Crisp 3D flashbang starburst lens-flare streaks
+        var flashStarMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            BlendMode = BaseMaterial3D.BlendModeEnum.Mix,
-            AlbedoColor = new Color(0.85f, 0.97f, 1.0f, 0.82f),
+            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+            AlbedoColor = new Color(1.0f, 1.0f, 1.0f, 0.96f),
             EmissionEnabled = true,
-            Emission = new Color(0.68f, 0.95f, 1.0f),
-            EmissionEnergyMultiplier = 3.8f,
+            Emission = new Color(0.96f, 0.99f, 1.0f),
+            EmissionEnergyMultiplier = 20.0f,
             DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled
         };
 
@@ -428,41 +441,66 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
             Mesh = _flashSphereMesh,
             MaterialOverride = flashCoreMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            Position = origin,
-            Scale = Vector3.One * 0.65f
+            Position = flashPos,
+            Scale = Vector3.One * 2.2f
         };
         _vfxContainer.AddChild(flashCore);
 
-        var waveDome = new MeshInstance3D
+        var flashHalo = new MeshInstance3D
         {
-            Name = "ShockwavePressureDome",
-            Mesh = _waveDomeMesh,
-            MaterialOverride = waveDomeMat,
+            Name = "ShockwaveFlashHalo",
+            Mesh = _flashSphereMesh,
+            MaterialOverride = flashHaloMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            Position = origin,
-            Scale = Vector3.One * 0.40f
+            Position = flashPos,
+            Scale = Vector3.One * 5.2f
         };
-        _vfxContainer.AddChild(waveDome);
+        _vfxContainer.AddChild(flashHalo);
 
-        var groundRing = new MeshInstance3D
+        var flashStarX = new MeshInstance3D
         {
-            Name = "ShockwaveGroundRing",
-            Mesh = _groundRingMesh,
-            MaterialOverride = groundRingMat,
+            Name = "ShockwaveFlashStarX",
+            Mesh = _flashStarMesh,
+            MaterialOverride = flashStarMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            Position = new Vector3(origin.X, MathF.Max(0.06f, origin.Y * 0.25f), origin.Z),
-            Scale = new Vector3(0.55f, 0.14f, 0.55f)
+            Position = flashPos,
+            RotationDegrees = new Vector3(0f, 35f, 0f),
+            Scale = new Vector3(7.4f, 0.24f, 0.24f)
         };
-        _vfxContainer.AddChild(groundRing);
+        _vfxContainer.AddChild(flashStarX);
 
+        var flashStarZ = new MeshInstance3D
+        {
+            Name = "ShockwaveFlashStarZ",
+            Mesh = _flashStarMesh,
+            MaterialOverride = flashStarMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            Position = flashPos,
+            RotationDegrees = new Vector3(0f, 35f, 0f),
+            Scale = new Vector3(0.24f, 0.24f, 7.4f)
+        };
+        _vfxContainer.AddChild(flashStarZ);
+
+        var flashStarY = new MeshInstance3D
+        {
+            Name = "ShockwaveFlashStarY",
+            Mesh = _flashStarMesh,
+            MaterialOverride = flashStarMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            Position = flashPos,
+            Scale = new Vector3(0.22f, 5.6f, 0.22f)
+        };
+        _vfxContainer.AddChild(flashStarY);
+
+        // 4. Blinding pure-white flash OmniLight washing all surrounding walls & ground in crisp flash illumination!
         var flashLight = new OmniLight3D
         {
-            LightColor = new Color(0.84f, 0.96f, 1.0f),
-            OmniRange = 22.0f,
-            OmniAttenuation = 1.25f,
-            LightEnergy = 15.0f,
+            LightColor = new Color(0.97f, 0.99f, 1.0f),
+            OmniRange = 32.0f,
+            OmniAttenuation = 0.85f,
+            LightEnergy = 58.0f,
             ShadowEnabled = false,
-            Position = origin + Vector3.Up * 0.35f
+            Position = origin + Vector3.Up * 1.15f
         };
         _vfxContainer.AddChild(flashLight);
 
@@ -470,13 +508,15 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
         {
             Origin = origin,
             Age = 0f,
-            MaxAge = ShockwaveGrenadeMath.WaveExpandDurationSec + 0.06f,
+            MaxAge = ShockwaveGrenadeMath.FlashDurationSec + 0.04f,
             FlashCore = flashCore,
             FlashCoreMat = flashCoreMat,
-            WaveDome = waveDome,
-            WaveDomeMat = waveDomeMat,
-            GroundRing = groundRing,
-            GroundRingMat = groundRingMat,
+            FlashHalo = flashHalo,
+            FlashHaloMat = flashHaloMat,
+            FlashStarX = flashStarX,
+            FlashStarZ = flashStarZ,
+            FlashStarY = flashStarY,
+            FlashStarMat = flashStarMat,
             FlashLight = flashLight
         });
     }
@@ -494,48 +534,60 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
                 continue;
             }
 
-            // 1. Crisp blinding flash core (0.16s snap peak -> clean disappearance, ZERO smoke!)
-            float flashU = Math.Clamp(v.Age / ShockwaveGrenadeMath.FlashDurationSec, 0f, 1f);
-            if (flashU < 1f)
+            float u = Math.Clamp(v.Age / ShockwaveGrenadeMath.FlashDurationSec, 0f, 1f);
+            float easeOut = 1.0f - (1.0f - u) * (1.0f - u);
+            float inv = 1.0f - u;
+
+            // 1. Gaussian pure-white incandescent core flash (blinding center bloom, ZERO circular edge!)
+            float coreR = Mathf.Lerp(2.20f, 4.80f, easeOut);
+            float coreFade = MathF.Pow(inv, 1.50f);
+            v.FlashCore.Scale = Vector3.One * coreR;
+            v.FlashCoreMat.SetShaderParameter("intensity", 24.0f * coreFade);
+
+            // 2. Wide Gaussian soft flash glow wash (zero hard edge — pure optical flash light!)
+            float haloR = Mathf.Lerp(5.20f, 9.60f, easeOut);
+            float haloFade = MathF.Pow(inv, 1.85f);
+            v.FlashHalo.Scale = Vector3.One * haloR;
+            v.FlashHaloMat.SetShaderParameter("intensity", 6.5f * haloFade);
+
+            // 3. Crisp 3D starburst flash flare streaks snapping wide then vanishing fast
+            float starU = Math.Clamp(v.Age / 0.24f, 0f, 1f);
+            if (starU < 1f)
             {
-                float flashR = Mathf.Lerp(0.65f, 3.20f, 1.0f - (1.0f - flashU) * (1.0f - flashU));
-                float flashAlpha = MathF.Pow(1.0f - flashU, 1.6f) * 0.96f;
-                v.FlashCore.Visible = true;
-                v.FlashCore.Scale = Vector3.One * flashR;
-                v.FlashCoreMat.AlbedoColor = new Color(0.96f, 0.99f, 1.0f, flashAlpha);
-                v.FlashCoreMat.EmissionEnergyMultiplier = 6.5f * (1.0f - flashU);
+                float starInv = 1.0f - starU;
+                float spikeLen = Mathf.Lerp(6.8f, 10.2f, 1.0f - starInv * starInv) * (0.20f + 0.80f * starInv);
+                float spikeThin = Mathf.Lerp(0.30f, 0.04f, starU);
+                float starFade = MathF.Pow(starInv, 1.35f);
+
+                v.FlashStarX.Visible = true;
+                v.FlashStarZ.Visible = true;
+                v.FlashStarY.Visible = true;
+                v.FlashStarX.Scale = new Vector3(spikeLen, spikeThin, spikeThin);
+                v.FlashStarZ.Scale = new Vector3(spikeThin, spikeThin, spikeLen);
+                v.FlashStarY.Scale = new Vector3(spikeThin, spikeLen * 0.76f, spikeThin);
+                v.FlashStarMat.AlbedoColor = new Color(1.0f, 1.0f, 1.0f, 0.96f * starFade);
+                v.FlashStarMat.EmissionEnergyMultiplier = 20.0f * starFade;
             }
             else
             {
-                v.FlashCore.Visible = false;
+                v.FlashStarX.Visible = false;
+                v.FlashStarZ.Visible = false;
+                v.FlashStarY.Visible = false;
             }
 
-            // 2. Fast supersonic 3D translucent shockwave pressure dome (0.35m -> 10.6m in 0.28s)
-            float waveU = Math.Clamp(v.Age / ShockwaveGrenadeMath.WaveExpandDurationSec, 0f, 1f);
-            float waveR = ShockwaveGrenadeMath.EvaluateWaveRadius(v.Age);
-            float waveAlpha = MathF.Pow(1.0f - waveU, 1.45f) * 0.36f;
-            v.WaveDome.Scale = Vector3.One * waveR;
-            v.WaveDomeMat.AlbedoColor = new Color(0.72f, 0.95f, 1.0f, waveAlpha);
-            v.WaveDomeMat.EmissionEnergyMultiplier = 2.6f * (1.0f - waveU);
-
-            // 3. Razor-sharp ground pressure wave ring racing outward
-            float ringR = waveR * 1.12f;
-            float ringAlpha = MathF.Pow(1.0f - waveU, 1.25f) * 0.85f;
-            v.GroundRing.Scale = new Vector3(ringR, 0.14f, ringR);
-            v.GroundRingMat.AlbedoColor = new Color(0.85f, 0.97f, 1.0f, ringAlpha);
-            v.GroundRingMat.EmissionEnergyMultiplier = 3.8f * (1.0f - waveU);
-
-            // 4. Crisp blinding flash point-light pulse
-            float lightFade = MathF.Pow(Math.Clamp(1.0f - v.Age / 0.19f, 0f, 1f), 1.8f);
-            v.FlashLight.LightEnergy = 15.0f * lightFade;
+            // 4. Intense world-lighting flash pulse
+            float lightFade = MathF.Pow(Math.Clamp(1.0f - v.Age / 0.26f, 0f, 1f), 1.55f);
+            v.FlashLight.LightEnergy = 58.0f * lightFade;
         }
     }
 
     private static void FreeFlashVfx(ActiveShockwaveVfx v)
     {
         if (GodotObject.IsInstanceValid(v.FlashCore)) v.FlashCore.QueueFree();
-        if (GodotObject.IsInstanceValid(v.WaveDome)) v.WaveDome.QueueFree();
-        if (GodotObject.IsInstanceValid(v.GroundRing)) v.GroundRing.QueueFree();
+        if (GodotObject.IsInstanceValid(v.FlashHalo)) v.FlashHalo.QueueFree();
+        if (GodotObject.IsInstanceValid(v.FlashStarX)) v.FlashStarX.QueueFree();
+        if (GodotObject.IsInstanceValid(v.FlashStarZ)) v.FlashStarZ.QueueFree();
+        if (GodotObject.IsInstanceValid(v.FlashStarY)) v.FlashStarY.QueueFree();
         if (GodotObject.IsInstanceValid(v.FlashLight)) v.FlashLight.QueueFree();
     }
 
@@ -543,9 +595,9 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
     {
         _gizmo.Clear();
 
-        Color arcCol = new(0.82f, 0.96f, 1.0f, 0.92f);
-        Color ringCol = new(0.45f, 0.92f, 1.0f, 0.94f);
-        Color pushCol = new(0.60f, 0.94f, 1.0f, 0.34f);
+        Color arcCol = new(0.86f, 0.97f, 1.0f, 0.92f);
+        Color ringCol = new(0.50f, 0.93f, 1.0f, 0.94f);
+        Color pushCol = new(0.65f, 0.95f, 1.0f, 0.30f);
 
         NumVec3 velNum = DynamiteThrowMath.SolveBallisticThrow(ToNum(origin), ToNum(target), shortLob, out float flightSec);
         const int segs = 20;
@@ -560,7 +612,7 @@ public partial class ShockwaveGrenadeTool : Node3D, IDemolitionTool
         }
 
         float pulse = 0.85f + 0.15f * MathF.Sin(_pulseTime * 9.0f);
-        _gizmo.AddRing(target, normal, 0.46f * pulse, 20, ringCol, 0.04f);
+        _gizmo.AddRing(target, normal, 0.44f * pulse, 20, ringCol, 0.04f);
         _gizmo.AddRing(target, normal, ShockwaveGrenadeMath.StructuralBreakRadiusMeters, 32, pushCol, 0.03f);
         _gizmo.Commit();
     }
