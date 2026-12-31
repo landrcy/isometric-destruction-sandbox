@@ -37,6 +37,7 @@ public partial class ToolController : Node3D
     private GuidedMissileTool _guidedMissileTool = null!;
     private LaserBombTool _laserBombTool = null!;
     private ShockwaveGrenadeTool _shockwaveGrenadeTool = null!;
+    private NukeTool _nukeTool = null!;
 
     private IDemolitionTool? _activeHandler;
     private PropManager? _boundPropManager;
@@ -55,6 +56,7 @@ public partial class ToolController : Node3D
     public GuidedMissileTool GuidedMissile => _guidedMissileTool;
     public LaserBombTool LaserBomb => _laserBombTool;
     public ShockwaveGrenadeTool ShockwaveGrenade => _shockwaveGrenadeTool;
+    public NukeTool Nuke => _nukeTool;
     public int ArmedC4Count => (_c4Tool?.ArmedCount ?? 0) + (_barrelTool?.PlacedBarrelCount ?? 0);
     public event Action<int>? ArmedC4CountChanged;
 
@@ -83,6 +85,7 @@ public partial class ToolController : Node3D
         _guidedMissileTool = new GuidedMissileTool();
         _laserBombTool = new LaserBombTool();
         _shockwaveGrenadeTool = new ShockwaveGrenadeTool();
+        _nukeTool = new NukeTool();
 
         RegisterTool(_cannonTool);
         RegisterTool(_c4Tool);
@@ -102,6 +105,7 @@ public partial class ToolController : Node3D
         RegisterTool(_guidedMissileTool);
         RegisterTool(_laserBombTool);
         RegisterTool(_shockwaveGrenadeTool);
+        RegisterTool(_nukeTool);
 
         _c4Tool.ArmedCountChanged += OnC4CountChanged;
         _barrelTool.PlacedBarrelCountChanged += OnC4CountChanged;
@@ -214,6 +218,7 @@ public partial class ToolController : Node3D
         _guidedMissileTool?.ClearAllMissiles();
         _laserBombTool?.ClearAllBombs();
         _shockwaveGrenadeTool?.ClearAllGrenades();
+        _nukeTool?.ClearAllNukes();
     }
 
     /// <summary>
@@ -378,6 +383,7 @@ public partial class ToolController : Node3D
         _guidedMissileTool.TickActiveMissiles(dt);
         _laserBombTool.TickActiveBombs(dt);
         _shockwaveGrenadeTool.TickActiveShockwaves(dt);
+        _nukeTool.TickActiveNukes(dt);
 
         var services = SandboxServices.Instance;
         if (services == null || services.ActiveMode != SandboxMode.Tool || _activeHandler == null)
@@ -393,7 +399,8 @@ public partial class ToolController : Node3D
             && !(_activeHandler is CryoFreezeTool cryo && cryo.IsScriptedOverride)
             && !(_activeHandler is GuidedMissileTool mis && mis.IsScriptedOverride)
             && !(_activeHandler is LaserBombTool lb && lb.IsScriptedOverride)
-            && !(_activeHandler is ShockwaveGrenadeTool sg && sg.IsScriptedOverride))
+            && !(_activeHandler is ShockwaveGrenadeTool sg && sg.IsScriptedOverride)
+            && !(_activeHandler is NukeTool nk && nk.IsScriptedOverride))
         {
             _activeHandler.ClearActiveState();
             return;

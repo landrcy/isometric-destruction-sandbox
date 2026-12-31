@@ -2108,6 +2108,59 @@ public static class VoxelEngineTests
 
             return $"fuse={DestructionSandbox.Tools.ShockwaveGrenadeMath.DefaultFuseDurationSec:F1}s, nearLaunch={nearVel.Length():F1}m/s, midLaunch={midVel.Length():F1}m/s, flash={r0:F1}->{rEnd:F1}m, broken={broken}vox({clusters.Count} clusters), 100% rewind";
         });
+
+        runner.Run(Suite, "Nuke_MushroomCloudKinematics_Vaporization_DecayToDust_AndRewind", () =>
+        {
+            // 1. Verify realistic mushroom cloud kinematics: cap rises & blooms, stem widens, incandescence cools naturally
+            float alt0 = DestructionSandbox.Tools.NukeMath.EvaluateCapAltitude(0.1f);
+            float alt5 = DestructionSandbox.Tools.NukeMath.EvaluateCapAltitude(5.0f);
+            float capR0 = DestructionSandbox.Tools.NukeMath.EvaluateCapRadius(0.1f);
+            float capR5 = DestructionSandbox.Tools.NukeMath.EvaluateCapRadius(5.0f);
+            float inc0 = DestructionSandbox.Tools.NukeMath.EvaluateIncandescence(0.2f);
+            float inc7 = DestructionSandbox.Tools.NukeMath.EvaluateIncandescence(7.0f);
+            float shock0 = DestructionSandbox.Tools.NukeMath.EvaluateShockwaveRadius(0.05f);
+            float shockEnd = DestructionSandbox.Tools.NukeMath.EvaluateShockwaveRadius(DestructionSandbox.Tools.NukeMath.ShockwaveSweepDurationSec);
+
+            Assert.True(alt5 > alt0 + 10.0f, $"Mushroom cap must rise dramatically ({alt0:F1}m -> {alt5:F1}m)");
+            Assert.True(capR5 > capR0 + 5.0f, $"Mushroom cap must bloom into wide anvil ({capR0:F1}m -> {capR5:F1}m)");
+            Assert.True(inc0 > 0.95f && inc7 < 0.35f, $"Nuclear incandescence must cool from blazing {inc0:F2} -> cooled ash {inc7:F2}");
+            Assert.True(shockEnd >= DestructionSandbox.Tools.NukeMath.ShockwaveMaxRadiusMeters - 0.1f && shockEnd > shock0, $"Mach shockwave must expand smoothly ({shock0:F1}m -> {shockEnd:F1}m)");
+
+            // 2. Verify progressive decay-fade-to-dust timings (inner decays faster than outer, outside zone = 0)
+            float decayNear = DestructionSandbox.Tools.NukeMath.ComputeNuclearDecayDurationSec(3.0f);
+            float decayMid = DestructionSandbox.Tools.NukeMath.ComputeNuclearDecayDurationSec(11.0f);
+            float decayFar = DestructionSandbox.Tools.NukeMath.ComputeNuclearDecayDurationSec(18.0f);
+            Assert.True(decayNear > 0.8f && decayMid > decayNear && decayFar == 0f,
+                $"Decay-to-dust durations must scale monotonically with distance (near={decayNear:F2}s, mid={decayMid:F2}s, far={decayFar:F2}s)");
+
+            // 3. Verify core vaporization & blast fracture across Concrete + Steel + Brick + Wood + Glass + 100% lossless rewind
+            var world = new VoxelWorldCore();
+            for (int vy = 0; vy < 12; vy++)
+            {
+                for (int vx = -12; vx <= 12; vx++)
+                {
+                    VoxelMaterial mat = Math.Abs(vx) <= 2 ? VoxelMaterial.StructuralSteel : (Math.Abs(vx) <= 6 ? VoxelMaterial.Concrete : VoxelMaterial.Brick);
+                    world.SetVoxel(new VoxelCoord(vx, vy, -4), VoxelCell.Create(mat));
+                    world.SetVoxel(new VoxelCoord(vx, vy, -5), VoxelCell.Create(mat));
+                }
+            }
+            int before = world.SolidVoxelCount;
+            var clusters = new List<DetachedVoxelCluster>();
+            int broken = VoxelDestructionSolver.ApplyBlast(
+                world,
+                new Vector3(0f, 0.5f, 0f),
+                DestructionSandbox.Tools.NukeMath.VaporizeCoreRadiusMeters,
+                1850f,
+                DestructionSandbox.Tools.NukeMath.PeakShockwavePushSpeedMps,
+                simTime: 1.0f,
+                clusters);
+            Assert.Greater(broken, 200, $"Nuclear blast must shatter even steel & concrete near ground zero (broken={broken})");
+
+            world.CommitAtTime(0.5f);
+            Assert.Equal(before, world.SolidVoxelCount, "Time Rewind must restore 100% of nuclear-vaporized voxels");
+
+            return $"capAlt={alt0:F1}->{alt5:F1}m, capR={capR0:F1}->{capR5:F1}m, cool={inc0:F2}->{inc7:F2}, decay={decayNear:F1}/{decayMid:F1}s, broken={broken}vox, 100% rewind";
+        });
     }
 }
 

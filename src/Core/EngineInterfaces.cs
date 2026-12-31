@@ -135,6 +135,21 @@ public interface IVoxelSandboxEngine : IStructuralEngine
         float peakLaunchSpeedMps,
         out int pushedDynamicBodies);
 
+    /// <summary>Nuclear Ground-Zero core vaporization: vaporizes every voxel inside vaporizeRadiusMeters into incandescent ash &amp; flags detached chunks for nuclear decay-fade into dust.</summary>
+    int ApplyNuclearCoreDetonation(Vector3 worldOrigin, float vaporizeRadiusMeters, out int decayingChunks);
+
+    /// <summary>Progressive supersonic Mach-stem shockwave ring: shatters structures, ignites exposed wood, pushes chunks outward, and flags debris inside decayRadiusMeters to fade away into drifting dust.</summary>
+    int ApplyNuclearShockwaveBand(
+        Vector3 worldOrigin,
+        float innerRadiusMeters,
+        float outerRadiusMeters,
+        float peakPressureKpa,
+        float decayRadiusMeters,
+        out int decayingChunks);
+
+    /// <summary>Progressive thermal ash erosion on exposed ruined voxel edges inside maxRadiusMeters, dissolving voxels directly into drifting glowing ash &amp; dust.</summary>
+    int ApplyNuclearThermalErosionTick(Vector3 worldOrigin, float maxRadiusMeters, int maxVoxelsToErode, int randomSeed);
+
     /// <summary>Returns true if the static voxel at worldPos is currently solid (used by attached C4 charges).</summary>
     bool IsStaticVoxelSolidAt(Vector3 worldPos);
 

@@ -1115,8 +1115,15 @@ public partial class MinimalSandboxHud : CanvasLayer
             (
                 ToolKind.ShockwaveGrenade,
                 "[K] Shock",
-                "Left-click to throw Shockwave Grenade (1.2s fuse, zero smoke — crisp flash + instant supersonic wave that forces everything around it away!) · Right-click for instant impact detonation · R toggles throw/lob",
+                "Left-click to throw timed Shockwave Grenade (1.6s fuse, zero smoke — blinding Gaussian flash & controlled outward push) · Right-click for close lob · R cycles fuse timer",
                 new Color(0.84f, 0.96f, 1.00f, 1.0f),
+                1
+            ),
+            (
+                ToolKind.Nuke,
+                "Nuke",
+                "Left-click to drop Tactical Nuclear Warhead (blinding thermal flash, realistic boiling mushroom cloud with condensation skirts, supersonic Mach shockwave & progressive decay-fade to dust!) · Right-click toggles Surface/Airburst",
+                new Color(1.00f, 0.72f, 0.12f, 1.0f),
                 1
             )
         ];

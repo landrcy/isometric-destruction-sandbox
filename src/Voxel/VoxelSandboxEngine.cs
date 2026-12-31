@@ -1399,6 +1399,318 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         return brokenVoxels;
     }
 
+    public int ApplyNuclearCoreDetonation(Vector3 worldOrigin, float vaporizeRadiusMeters, out int decayingChunks)
+    {
+        decayingChunks = 0;
+        if (IsRewindingNow())
+            return 0;
+
+        float r = MathF.Max(1.0f, vaporizeRadiusMeters);
+        NumVec3 origin = ToNum(worldOrigin);
+        int existingIslandCount = _islands.Count;
+        int vaporized = 0;
+
+        // 1. Instant thermal vaporization core — turns EVERY material (glass, wood, brick, concrete, steel) into incandescent ash!
+        VoxelCoord minC = VoxelConstants.WorldToVoxel(origin - new NumVec3(r, r, r));
+        VoxelCoord maxC = VoxelConstants.WorldToVoxel(origin + new NumVec3(r, r, r));
+        float rSq = r * r;
+        float scorchOuterSq = (r * 1.65f) * (r * 1.65f);
+        var fx = SandboxServices.Instance?.ElementalFire;
+
+        int dustEmitters = 0;
+        for (int vx = minC.X; vx <= maxC.X; vx++)
+        {
+            for (int vy = Math.Max(0, minC.Y); vy <= maxC.Y; vy++)
+            {
+                for (int vz = minC.Z; vz <= maxC.Z; vz++)
+                {
+                    var vc = new VoxelCoord(vx, vy, vz);
+                    VoxelCell cell = World.GetVoxel(vc);
+                    if (!cell.IsSolid) continue;
+
+                    var vp = new NumVec3((vx + 0.5f) * VoxelConstants.VoxelSize, (vy + 0.5f) * VoxelConstants.VoxelSize, (vz + 0.5f) * VoxelConstants.VoxelSize);
+                    float dSq = NumVec3.DistanceSquared(vp, origin);
+                    if (dSq <= rSq)
+                    {
+                        if (cell.Material == VoxelMaterial.Glass)
+                            _brokenGlassScratch.Add(vc);
+
+                        World.SetVoxel(vc, VoxelCell.Air, recordMutation: true, simTime: _simTime);
+                        vaporized++;
+
+                        if (fx != null && dustEmitters < 36 && ((vx * 73856093 ^ vy * 19349663 ^ vz * 83492791) & 63) == 0)
+                        {
+                            dustEmitters++;
+                            NumVec3 tint = VoxelMaterialTable.GetDustTint(cell.Material);
+                            Vector3 upOut = (ToGd(vp) - worldOrigin + Vector3.Up * 2.4f).Normalized();
+                            fx.SpawnFractureDustParticles(
+                                ToGd(vp),
+                                upOut,
+                                new Color(Mathf.Lerp(tint.X, 0.24f, 0.45f), Mathf.Lerp(tint.Y, 0.20f, 0.45f), Mathf.Lerp(tint.Z, 0.18f, 0.45f), 1.0f),
+                                count: 4,
+                                spreadRadius: 0.45f,
+                                speedScale: 1.45f);
+                        }
+                    }
+                    else if (dSq <= scorchOuterSq)
+                    {
+                        // Scorch & heavily char surviving rim around the nuclear crater
+                        VoxelCell scorched = cell;
+                        if (cell.Material == VoxelMaterial.WoodPlank || cell.Material == VoxelMaterial.TreeBark || cell.Material == VoxelMaterial.LeafFoliage)
+                        {
+                            scorched.Material = VoxelMaterial.CharredWood;
+                            scorched.Hp = Math.Min(scorched.Hp, (byte)80);
+                            scorched.CharLevel = 14;
+                        }
+                        else
+                        {
+                            scorched.Hp = Math.Min(scorched.Hp, (byte)110);
+                            scorched.SootLevel = 3;
+                        }
+                        World.SetVoxel(vc, scorched, recordMutation: true, simTime: _simTime);
+                    }
+                }
+            }
+        }
+
+        // 2. Any pre-existing debris inside the vaporization core rapidly decays straight into ash dust!
+        float islandCoreR = r * 1.35f;
+        for (int i = 0; i < existingIslandCount; i++)
+        {
+            VoxelIslandBody island = _islands[i];
+            if (!GodotObject.IsInstanceValid(island) || island.IsQueuedForDeletion() || !island.IsActiveInWorld)
+                continue;
+
+            float dist = island.GlobalPosition.DistanceTo(worldOrigin);
+            if (dist <= islandCoreR)
+            {
+                island.BeginNuclearDecayToDust(_simTime, worldOrigin, 0.65f);
+                decayingChunks++;
+            }
+        }
+
+        // 3. Solve connectivity on hollowed structures & immediately decay detached close overhangs into dust!
+        if (vaporized > 0 || World.DirtyChunks.Count > 0)
+        {
+            _detachScratch.Clear();
+            VoxelStructuralSolver.SolveConnectivity(World, World.DirtyChunks, _simTime, _detachScratch, recentVoidCenter: origin);
+
+            for (int i = 0; i < _detachScratch.Count; i++)
+            {
+                DetachedVoxelCluster dc = _detachScratch[i];
+                dc.InitialLinearVelocity += DestructionSandbox.Tools.NukeMath.ComputeNuclearPushVelocity(origin, dc.WorldOrigin);
+                NumVec3 radial = dc.WorldOrigin - origin;
+                NumVec3 spinAxis = NumVec3.Cross(NumVec3.UnitY, radial.LengthSquared() > 1e-4f ? NumVec3.Normalize(radial) : NumVec3.UnitX);
+                dc.InitialAngularVelocity += (spinAxis.LengthSquared() > 1e-4f ? NumVec3.Normalize(spinAxis) : NumVec3.UnitX) * 4.5f;
+            }
+
+            RebuildDirtyChunks(ImmediateImpactChunkBudget);
+            OccupancyDirty = true;
+
+            int beforeSpawn = _islands.Count;
+            if (_detachScratch.Count > 0)
+                SpawnIslandsFromClusters(_detachScratch);
+
+            for (int i = beforeSpawn; i < _islands.Count; i++)
+            {
+                VoxelIslandBody spawned = _islands[i];
+                if (!GodotObject.IsInstanceValid(spawned) || !spawned.IsActiveInWorld) continue;
+                float dist = spawned.GlobalPosition.DistanceTo(worldOrigin);
+                float decayDur = DestructionSandbox.Tools.NukeMath.ComputeNuclearDecayDurationSec(dist);
+                if (decayDur > 0f)
+                {
+                    spawned.BeginNuclearDecayToDust(_simTime, worldOrigin, decayDur);
+                    decayingChunks++;
+                }
+            }
+
+            RunWeightAndPressureSolve();
+        }
+
+        // 4. Flash-ignite exposed flammable edges around the crater rim
+        Fire.IgniteArea(World, origin, r * 1.95f, heatIntensity: 2.8f, _simTime);
+
+        return vaporized;
+    }
+
+    public int ApplyNuclearShockwaveBand(
+        Vector3 worldOrigin,
+        float innerRadiusMeters,
+        float outerRadiusMeters,
+        float peakPressureKpa,
+        float decayRadiusMeters,
+        out int decayingChunks)
+    {
+        decayingChunks = 0;
+        if (IsRewindingNow())
+            return 0;
+
+        NumVec3 origin = ToNum(worldOrigin);
+        int existingIslandCount = _islands.Count;
+        _clusterScratch.Clear();
+        _brokenGlassScratch.Clear();
+
+        // 1. Shatter structures inside outerRadiusMeters with nuclear overpressure
+        int brokenVoxels = VoxelDestructionSolver.ApplyBlast(
+            World,
+            origin,
+            MathF.Max(1.0f, outerRadiusMeters),
+            MathF.Max(80f, peakPressureKpa),
+            DestructionSandbox.Tools.NukeMath.PeakShockwavePushSpeedMps * 0.72f,
+            _simTime,
+            _clusterScratch,
+            outBrokenGlassCoords: _brokenGlassScratch);
+
+        if (_brokenGlassScratch.Count > 0)
+            QueueConnectedGlassCascade(_brokenGlassScratch, worldOrigin, Vector3.Up, impulseSpeed: 12.0f);
+
+        for (int i = 0; i < _clusterScratch.Count; i++)
+        {
+            DetachedVoxelCluster c = _clusterScratch[i];
+            c.InitialLinearVelocity = DestructionSandbox.Tools.NukeMath.ComputeNuclearPushVelocity(origin, c.WorldOrigin);
+            NumVec3 radial = c.WorldOrigin - origin;
+            NumVec3 spinAxis = NumVec3.Cross(NumVec3.UnitY, radial.LengthSquared() > 1e-4f ? NumVec3.Normalize(radial) : NumVec3.UnitX);
+            c.InitialAngularVelocity = (spinAxis.LengthSquared() > 1e-4f ? NumVec3.Normalize(spinAxis) : NumVec3.UnitX) * 4.2f;
+        }
+
+        int newlySpawnedStart = _islands.Count;
+        if (brokenVoxels > 0 || World.DirtyChunks.Count > 0)
+        {
+            _detachScratch.Clear();
+            VoxelStructuralSolver.SolveConnectivity(World, World.DirtyChunks, _simTime, _detachScratch, recentVoidCenter: origin);
+
+            for (int i = 0; i < _detachScratch.Count; i++)
+            {
+                DetachedVoxelCluster dc = _detachScratch[i];
+                dc.InitialLinearVelocity += DestructionSandbox.Tools.NukeMath.ComputeNuclearPushVelocity(origin, dc.WorldOrigin) * 0.78f;
+            }
+
+            RebuildDirtyChunks(ImmediateImpactChunkBudget);
+            OccupancyDirty = true;
+
+            if (_clusterScratch.Count > 0)
+                SpawnIslandsFromClusters(_clusterScratch);
+            if (_detachScratch.Count > 0)
+                SpawnIslandsFromClusters(_detachScratch);
+
+            RunWeightAndPressureSolve();
+        }
+
+        // 2. Flag ALL newly fractured chunks inside decayRadiusMeters to progressively decay-fade into drifting dust!
+        for (int i = newlySpawnedStart; i < _islands.Count; i++)
+        {
+            VoxelIslandBody island = _islands[i];
+            if (!GodotObject.IsInstanceValid(island) || !island.IsActiveInWorld || island.DissolvingToDust)
+                continue;
+
+            float dist = island.GlobalPosition.DistanceTo(worldOrigin);
+            if (dist <= decayRadiusMeters)
+            {
+                float dur = DestructionSandbox.Tools.NukeMath.ComputeNuclearDecayDurationSec(dist);
+                if (dur <= 0f) dur = 2.2f;
+                island.BeginNuclearDecayToDust(_simTime, worldOrigin, dur);
+                decayingChunks++;
+            }
+        }
+
+        // 3. Push pre-existing loose debris inside the expanding shockwave band outward & decay inner rubble into dust!
+        int loopCount = Math.Min(existingIslandCount, _islands.Count);
+        for (int i = 0; i < loopCount; i++)
+        {
+            VoxelIslandBody island = _islands[i];
+            if (!GodotObject.IsInstanceValid(island) || island.IsQueuedForDeletion() || !island.IsActiveInWorld)
+                continue;
+
+            float dist = island.GlobalPosition.DistanceTo(worldOrigin);
+            if (dist < innerRadiusMeters * 0.80f || dist > outerRadiusMeters * 1.15f)
+                continue;
+
+            NumVec3 launch = DestructionSandbox.Tools.NukeMath.ComputeNuclearPushVelocity(origin, ToNum(island.GlobalPosition));
+            if (launch.LengthSquared() > 0.04f && !island.Freeze)
+            {
+                island.Sleeping = false;
+                island.ApplyCentralImpulse(ToGd(launch) * island.Mass * 0.78f);
+            }
+
+            if (dist <= decayRadiusMeters && !island.DissolvingToDust)
+            {
+                float dur = DestructionSandbox.Tools.NukeMath.ComputeNuclearDecayDurationSec(dist);
+                if (dur <= 0f) dur = 2.1f;
+                island.BeginNuclearDecayToDust(_simTime, worldOrigin, dur);
+                decayingChunks++;
+            }
+        }
+
+        // 4. Thermal pulse chars & ignites exposed timber along the outer shockwave sweep
+        Fire.IgniteArea(World, origin, MathF.Min(outerRadiusMeters, 16.5f), heatIntensity: 1.6f, _simTime);
+
+        return brokenVoxels;
+    }
+
+    public int ApplyNuclearThermalErosionTick(Vector3 worldOrigin, float maxRadiusMeters, int maxVoxelsToErode, int randomSeed)
+    {
+        if (IsRewindingNow() || maxVoxelsToErode <= 0)
+            return 0;
+
+        float r = MathF.Max(2.0f, maxRadiusMeters);
+        NumVec3 origin = ToNum(worldOrigin);
+        var rng = new Random(randomSeed);
+        var fx = SandboxServices.Instance?.ElementalFire;
+        int eroded = 0;
+
+        // Sample random exposed solid voxel edges inside maxRadiusMeters and dissolve them straight into drifting ash/dust!
+        int attempts = maxVoxelsToErode * 14;
+        for (int a = 0; a < attempts && eroded < maxVoxelsToErode; a++)
+        {
+            float ang = (float)(rng.NextDouble() * Math.PI * 2.0);
+            float dist = (float)(Math.Sqrt(rng.NextDouble()) * r);
+            float y = (float)(rng.NextDouble() * 8.5);
+            var sampleWorld = new NumVec3(origin.X + MathF.Cos(ang) * dist, MathF.Max(0.15f, y), origin.Z + MathF.Sin(ang) * dist);
+            VoxelCoord vc = VoxelConstants.WorldToVoxel(sampleWorld);
+            VoxelCell cell = World.GetVoxel(vc);
+            if (!cell.IsSolid) continue;
+
+            // Only erode exposed surface voxels (at least 1 air neighbor) so walls visibly flake & decay from the outside in!
+            bool exposed =
+                !World.GetVoxel(new VoxelCoord(vc.X + 1, vc.Y, vc.Z)).IsSolid ||
+                !World.GetVoxel(new VoxelCoord(vc.X - 1, vc.Y, vc.Z)).IsSolid ||
+                !World.GetVoxel(new VoxelCoord(vc.X, vc.Y + 1, vc.Z)).IsSolid ||
+                !World.GetVoxel(new VoxelCoord(vc.X, vc.Y, vc.Z + 1)).IsSolid ||
+                !World.GetVoxel(new VoxelCoord(vc.X, vc.Y, vc.Z - 1)).IsSolid;
+            if (!exposed) continue;
+
+            // Steel resists longer unless very close to ground zero
+            if (cell.Material == VoxelMaterial.StructuralSteel && dist > r * 0.55f)
+                continue;
+
+            World.SetVoxel(vc, VoxelCell.Air, recordMutation: true, simTime: _simTime);
+            eroded++;
+
+            if (fx != null && (eroded & 1) == 0)
+            {
+                var wp = new Vector3((vc.X + 0.5f) * VoxelConstants.VoxelSize, (vc.Y + 0.5f) * VoxelConstants.VoxelSize, (vc.Z + 0.5f) * VoxelConstants.VoxelSize);
+                // Drift dust slightly outward + gently up toward the rising mushroom stem!
+                Vector3 toCenter = (worldOrigin - wp);
+                Vector3 driftDir = (new Vector3(toCenter.X * 0.35f, 1.85f, toCenter.Z * 0.35f)).Normalized();
+                NumVec3 tint = VoxelMaterialTable.GetDustTint(cell.Material);
+                Color ashCol = new(
+                    Mathf.Lerp(tint.X, 0.30f, 0.55f),
+                    Mathf.Lerp(tint.Y, 0.26f, 0.55f),
+                    Mathf.Lerp(tint.Z, 0.24f, 0.55f),
+                    1.0f);
+                fx.SpawnFractureDustParticles(wp, driftDir, ashCol, count: 3, spreadRadius: 0.22f, speedScale: 0.85f);
+            }
+        }
+
+        if (eroded > 0)
+        {
+            RebuildDirtyChunks(Math.Min(ImmediateImpactChunkBudget, 18));
+            OccupancyDirty = true;
+        }
+
+        return eroded;
+    }
+
     public RigidBody3D? FindNearestDynamicIsland(Vector3 worldPos, float maxDistanceMeters = 0.85f)
     {
         float bestDist = MathF.Max(0.05f, maxDistanceMeters);

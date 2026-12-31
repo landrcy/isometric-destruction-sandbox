@@ -212,6 +212,7 @@ public partial class SandboxBootstrapper : Node3D
         string? superWeaponsVideoDir = ParseCliDirArg("--record-video-superweapons");
         string? laserBombVideoDir = ParseCliDirArg("--record-video-laserbomb");
         string? shockwaveVideoDir = ParseCliDirArg("--record-video-shockwave");
+        string? nukeVideoDir = ParseCliDirArg("--record-video-nuke");
         bool isWeaponsShowcaseLaunch = !string.IsNullOrWhiteSpace(weaponsVideoDir) || !string.IsNullOrWhiteSpace(weaponsVerifyDir);
         bool isMolotovShowcaseLaunch = !isWeaponsShowcaseLaunch && !string.IsNullOrWhiteSpace(molotovVideoDir);
         bool isGodHandArenaLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !string.IsNullOrWhiteSpace(godHandArenaVideoDir);
@@ -220,6 +221,7 @@ public partial class SandboxBootstrapper : Node3D
         bool isSuperWeaponsLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !isPlasmaSawLaunch && !isMapsFeaturesLaunch && !string.IsNullOrWhiteSpace(superWeaponsVideoDir);
         bool isLaserBombLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !isPlasmaSawLaunch && !isMapsFeaturesLaunch && !isSuperWeaponsLaunch && !string.IsNullOrWhiteSpace(laserBombVideoDir);
         bool isShockwaveLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !isPlasmaSawLaunch && !isMapsFeaturesLaunch && !isSuperWeaponsLaunch && !isLaserBombLaunch && !string.IsNullOrWhiteSpace(shockwaveVideoDir);
+        bool isNukeLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !isPlasmaSawLaunch && !isMapsFeaturesLaunch && !isSuperWeaponsLaunch && !isLaserBombLaunch && !isShockwaveLaunch && !string.IsNullOrWhiteSpace(nukeVideoDir);
         if (isWeaponsShowcaseLaunch)
         {
             _videoWeaponsChapter = ParseCliIntArg("--weapons-chapter", 0);
@@ -259,6 +261,11 @@ public partial class SandboxBootstrapper : Node3D
         {
             _videoShockwaveChapter = ParseCliIntArg("--shockwave-chapter", 0);
             InitializeSingleWeaponShowcaseArena(services, ToolKind.ShockwaveGrenade);
+        }
+        else if (isNukeLaunch)
+        {
+            _videoNukeChapter = ParseCliIntArg("--nuke-chapter", 0);
+            InitializeSingleWeaponShowcaseArena(services, ToolKind.Nuke);
         }
         else
         {
@@ -423,6 +430,23 @@ public partial class SandboxBootstrapper : Node3D
             services.ApplyQualityTier(QualityTier.High);
             ApplySoftwareCaptureRenderBoost();
             GD.Print($"[SandboxBootstrapper] Shockwave Grenade Showcase capture armed (chapter={_videoShockwaveChapter}, {_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
+            return;
+        }
+
+        if (isNukeLaunch)
+        {
+            _recordVideoDir = nukeVideoDir;
+            Directory.CreateDirectory(_recordVideoDir!);
+            _recordingVideo = true;
+            _videoNukeMode = true;
+            _videoTargetFrames = GetNukeChapterFrameCount(_videoNukeChapter);
+            _videoFrame = 0;
+            _videoSavedFrames = 0;
+            services.SuppressToolHoverPreviews = true;
+            services.Governor.AutoGovernorEnabled = false;
+            services.ApplyQualityTier(QualityTier.High);
+            ApplySoftwareCaptureRenderBoost();
+            GD.Print($"[SandboxBootstrapper] Tactical Nuke Showcase capture armed (chapter={_videoNukeChapter}, {_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
             return;
         }
 
@@ -937,6 +961,10 @@ public partial class SandboxBootstrapper : Node3D
         else if (_videoShockwaveMode)
         {
             StepShockwaveVideoTimeline(services, f);
+        }
+        else if (_videoNukeMode)
+        {
+            StepNukeVideoTimeline(services, f);
         }
         else if (_videoC4Mode)
         {

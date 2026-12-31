@@ -106,6 +106,10 @@ public partial class VoxelIslandBody : RigidBody3D
     private int _edgeDigitizePulses;
     private bool _triggeredEdgeDigitize;
     private float _dissolveStartSimTime;
+    private bool _isNuclearDecay;
+    private float _nuclearDecayDurationSec = VoxelConstants.TinyRubbleDissolveDurationSec;
+    private float _nuclearDustEmitAccum;
+    private Vector3 _nuclearBlastOrigin;
     private bool _hasPendingHardImpact;
     private PendingImpact _pendingHardImpact;
 
@@ -415,8 +419,8 @@ public partial class VoxelIslandBody : RigidBody3D
         }
 
         // ZERO-DISAPPEAR SOLID PERSISTENCE POLICY:
-        // Islands > 6 voxels stay PERMANENTLY SOLID forever (sleeping cleanly in Jolt with 0 CPU cost).
-        if (!IsTinyLooseRubble)
+        // Islands > 6 voxels stay PERMANENTLY SOLID forever unless explicitly decayed by a nuclear detonation!
+        if (!IsTinyLooseRubble && !_isNuclearDecay)
             return false;
 
         if (!DissolvingToDust)
@@ -437,10 +441,48 @@ public partial class VoxelIslandBody : RigidBody3D
             return false;
         }
 
-        // Gently shrink ONLY child MeshNode over 2.2s after freezing body & disabling colliders
+        // Progressive shrink & dust-fade (works for both resting tiny chips AND tumbling nuclear decay chunks!)
         AgeSinceDissolveSec += dt;
-        float t = Mathf.Clamp(AgeSinceDissolveSec / VoxelConstants.TinyRubbleDissolveDurationSec, 0f, 1f);
-        if (GodotObject.IsInstanceValid(MeshNode))
+        float dissolveDur = _isNuclearDecay ? _nuclearDecayDurationSec : VoxelConstants.TinyRubbleDissolveDurationSec;
+        float t = Mathf.Clamp(AgeSinceDissolveSec / MathF.Max(0.25f, dissolveDur), 0f, 1f);
+
+        if (_isNuclearDecay)
+        {
+            // Shed streams of warm ash & material-tinted dust while tumbling outward & decaying away!
+            _nuclearDustEmitAccum += dt;
+            if (_nuclearDustEmitAccum >= 0.15f && t < 0.96f)
+            {
+                _nuclearDustEmitAccum = 0f;
+                var fx = SandboxServices.Instance?.ElementalFire;
+                if (fx != null)
+                {
+                    NumVec3 tint = VoxelMaterialTable.GetDustTint(DominantMaterial);
+                    Color dustCol = new(
+                        Mathf.Lerp(tint.X, 0.34f, 0.50f),
+                        Mathf.Lerp(tint.Y, 0.28f, 0.50f),
+                        Mathf.Lerp(tint.Z, 0.25f, 0.50f),
+                        1.0f);
+                    Vector3 toOrigin = _nuclearBlastOrigin - GlobalPosition;
+                    Vector3 driftDir = (new Vector3(toOrigin.X * 0.20f, 1.85f, toOrigin.Z * 0.20f) + LinearVelocity * 0.18f).Normalized();
+                    fx.SpawnFractureDustParticles(
+                        GlobalPosition,
+                        driftDir,
+                        dustCol,
+                        count: 3,
+                        spreadRadius: Mathf.Clamp(BoundingRadiusMeters * 0.85f, 0.18f, 0.65f),
+                        speedScale: 0.95f);
+                }
+            }
+
+            // Smooth fade-shrink on child MeshNode starting at t=0.22 (strictly obeys Jolt Golden Rule!)
+            float shrinkT = Mathf.Clamp((t - 0.22f) / 0.78f, 0f, 1f);
+            if (GodotObject.IsInstanceValid(MeshNode))
+            {
+                float visScale = MathF.Max(0.001f, 1.0f - shrinkT * shrinkT);
+                MeshNode.Scale = Vector3.One * visScale;
+            }
+        }
+        else if (GodotObject.IsInstanceValid(MeshNode))
         {
             float visScale = MathF.Max(0.001f, 1.0f - t * t);
             MeshNode.Scale = Vector3.One * visScale;
@@ -448,6 +490,22 @@ public partial class VoxelIslandBody : RigidBody3D
 
         if (t >= 1.0f)
         {
+            if (_isNuclearDecay)
+            {
+                FreezeMode = FreezeModeEnum.Kinematic;
+                Freeze = true;
+                LinearVelocity = Vector3.Zero;
+                AngularVelocity = Vector3.Zero;
+                CollisionLayer = 0;
+                CollisionMask = 0;
+
+                ref readonly VoxelMaterialProps props = ref VoxelMaterialTable.Get(DominantMaterial);
+                SandboxServices.Instance?.ElementalFire?.InjectPulverizeDust(
+                    GlobalPosition,
+                    Mathf.Clamp(BoundingRadiusMeters * 2.1f, 0.45f, 1.25f),
+                    props.LegacyMaterialId,
+                    intensity: 0.45f);
+            }
             RetiredByDissolve = true;
             RetiredAtSimTime = simTime;
             Visible = false;
@@ -467,6 +525,7 @@ public partial class VoxelIslandBody : RigidBody3D
             return;
 
         DissolvingToDust = true;
+        _isNuclearDecay = false;
         _dissolveStartSimTime = simTime;
         AgeSinceDissolveSec = 0f;
         _hasPendingHardImpact = false;
@@ -488,6 +547,28 @@ public partial class VoxelIslandBody : RigidBody3D
     }
 
     /// <summary>
+    /// Flags ANY voxel island caught inside a nuclear detonation's thermal decay zone to tumble
+    /// outward while progressively crumbling &amp; fading away into glowing ash and drifting dust
+    /// over <paramref name="durationSec"/> seconds (100% lossless Time Rewind compatible).
+    /// </summary>
+    public void BeginNuclearDecayToDust(float simTime, Vector3 blastOrigin, float durationSec = 1.65f)
+    {
+        if (IsRetired || HiddenForRewind)
+            return;
+        if (DissolvingToDust && _isNuclearDecay)
+            return;
+
+        DissolvingToDust = true;
+        _isNuclearDecay = true;
+        _nuclearBlastOrigin = blastOrigin;
+        _nuclearDecayDurationSec = MathF.Max(0.45f, durationSec);
+        _dissolveStartSimTime = simTime;
+        AgeSinceDissolveSec = 0f;
+        _nuclearDustEmitAccum = 0.08f; // Emit initial ash burst quickly
+        _hasPendingHardImpact = false;
+    }
+
+    /// <summary>
     /// Retires this parent island cleanly after secondary fracture split, keeping it hidden
     /// for 16s so Hold-Ctrl+Z Time Rewind seamlessly reassembles it.
     /// </summary>
@@ -499,6 +580,7 @@ public partial class VoxelIslandBody : RigidBody3D
         RetiredBySplit = true;
         RetiredAtSimTime = simTime;
         DissolvingToDust = false;
+        _isNuclearDecay = false;
         _hasPendingHardImpact = false;
 
         FreezeMode = FreezeModeEnum.Kinematic;
@@ -554,6 +636,7 @@ public partial class VoxelIslandBody : RigidBody3D
         else
         {
             DissolvingToDust = false;
+            _isNuclearDecay = false;
             AgeSinceDissolveSec = 0f;
             RestAgeSec = 0f;
             if (GodotObject.IsInstanceValid(MeshNode))
@@ -565,7 +648,7 @@ public partial class VoxelIslandBody : RigidBody3D
     }
 
     /// <summary>
-    /// Smoothly reverses the 2.2s dust-shrink animation during active Time Rewind playback.
+    /// Smoothly reverses the dust-shrink animation during active Time Rewind playback.
     /// </summary>
     public void SyncDissolveVisualDuringRewind(float currentSimTime)
     {
@@ -575,6 +658,7 @@ public partial class VoxelIslandBody : RigidBody3D
         if (currentSimTime <= _dissolveStartSimTime)
         {
             DissolvingToDust = false;
+            _isNuclearDecay = false;
             AgeSinceDissolveSec = 0f;
             RestAgeSec = MathF.Max(0f, DustFadeDelaySec - 1.0f);
             if (GodotObject.IsInstanceValid(MeshNode))
@@ -584,9 +668,11 @@ public partial class VoxelIslandBody : RigidBody3D
 
         float elapsed = currentSimTime - _dissolveStartSimTime;
         AgeSinceDissolveSec = MathF.Max(0f, elapsed);
-        float t = Mathf.Clamp(elapsed / VoxelConstants.TinyRubbleDissolveDurationSec, 0f, 1f);
+        float dur = _isNuclearDecay ? _nuclearDecayDurationSec : VoxelConstants.TinyRubbleDissolveDurationSec;
+        float t = Mathf.Clamp(elapsed / MathF.Max(0.25f, dur), 0f, 1f);
+        float shrinkT = _isNuclearDecay ? Mathf.Clamp((t - 0.22f) / 0.78f, 0f, 1f) : t;
         if (GodotObject.IsInstanceValid(MeshNode))
-            MeshNode.Scale = Vector3.One * MathF.Max(0.001f, 1.0f - t * t);
+            MeshNode.Scale = Vector3.One * MathF.Max(0.001f, 1.0f - shrinkT * shrinkT);
     }
 
     /// <summary>
@@ -606,7 +692,7 @@ public partial class VoxelIslandBody : RigidBody3D
         if (IsRetired || HiddenForRewind || IsVoidParked)
             return;
 
-        if (DissolvingToDust)
+        if (DissolvingToDust && !_isNuclearDecay)
         {
             FreezeMode = FreezeModeEnum.Kinematic;
             Freeze = true;
