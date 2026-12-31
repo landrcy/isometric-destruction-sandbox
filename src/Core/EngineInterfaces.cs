@@ -150,6 +150,9 @@ public interface IVoxelSandboxEngine : IStructuralEngine
     /// <summary>Progressive thermal ash erosion on exposed ruined voxel edges inside maxRadiusMeters, dissolving voxels directly into drifting glowing ash &amp; dust.</summary>
     int ApplyNuclearThermalErosionTick(Vector3 worldOrigin, float maxRadiusMeters, int maxVoxelsToErode, int randomSeed);
 
+    /// <summary>Supersonic horizontal Mach-stem blast wind that shears roofs and upper stories off nearby houses and sends them flying sideways away from Ground Zero.</summary>
+    int ApplyNuclearBlastWindRoofShear(Vector3 worldOrigin, float innerRadiusMeters, float outerRadiusMeters, out int blownRoofClusters);
+
     /// <summary>Returns true if the static voxel at worldPos is currently solid (used by attached C4 charges).</summary>
     bool IsStaticVoxelSolidAt(Vector3 worldPos);
 

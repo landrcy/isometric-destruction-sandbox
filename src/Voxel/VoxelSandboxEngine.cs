@@ -1711,6 +1711,172 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         return eroded;
     }
 
+    public int ApplyNuclearBlastWindRoofShear(Vector3 worldOrigin, float innerRadiusMeters, float outerRadiusMeters, out int blownRoofClusters)
+    {
+        blownRoofClusters = 0;
+        if (IsRewindingNow())
+            return 0;
+
+        float inR = MathF.Max(2.0f, innerRadiusMeters);
+        float outR = MathF.Max(inR + 1.0f, outerRadiusMeters);
+        float inRSq = inR * inR;
+        float outRSq = outR * outR;
+        NumVec3 origin = ToNum(worldOrigin);
+
+        // Horizontal roof-shear pass:
+        // Finds nearby houses/buildings inside [inR, outR], cleanly severs their roof/upper-story eaves
+        // (Y ~ 2.75m..3.00m for 2-story houses + roof-cap attachment seams on cabins) along with vertical
+        // wind-tear seams so the ENTIRE ROOF & TOP STORY breaks into 3..8 dramatic slabs and blows sideways!
+        int minVx = (int)MathF.Floor((origin.X - outR) * VoxelConstants.InvVoxelSize);
+        int maxVx = (int)MathF.Ceiling((origin.X + outR) * VoxelConstants.InvVoxelSize);
+        int minVz = (int)MathF.Floor((origin.Z - outR) * VoxelConstants.InvVoxelSize);
+        int maxVz = (int)MathF.Ceiling((origin.Z + outR) * VoxelConstants.InvVoxelSize);
+
+        // Shear seam bands:
+        // - Lower-cabin / shed roof eaves (~1.62m..1.87m -> vy 13..14) when RoofShingle/WoodPlank roof sits directly above
+        // - Multi-story house upper-story / roof eaves (~2.75m..3.12m -> vy 22..24) where top story & roof tear cleanly off!
+        int shearedVoxels = 0;
+        var fx = SandboxServices.Instance?.ElementalFire;
+        int dustEmitted = 0;
+
+        for (int vx = minVx; vx <= maxVx; vx++)
+        {
+            float wx = (vx + 0.5f) * VoxelConstants.VoxelSize;
+            float dx = wx - origin.X;
+            float dxSq = dx * dx;
+            if (dxSq > outRSq) continue;
+
+            for (int vz = minVz; vz <= maxVz; vz++)
+            {
+                float wz = (vz + 0.5f) * VoxelConstants.VoxelSize;
+                float dz = wz - origin.Z;
+                float distSq = dxSq + dz * dz;
+                if (distSq < inRSq || distSq > outRSq) continue;
+
+                // Quick scan downward in this column to see if a roof / upper story exists above Y = 1.6m
+                int highestSolidY = -1;
+                bool hasRoofMatAbove = false;
+                for (int vy = 64; vy >= 12; vy--)
+                {
+                    VoxelCell c = World.GetVoxel(new VoxelCoord(vx, vy, vz));
+                    if (!c.IsSolid) continue;
+                    if (highestSolidY < 0) highestSolidY = vy;
+                    if (c.Material == VoxelMaterial.RoofShingle ||
+                        c.Material == VoxelMaterial.SheetMetal ||
+                        c.Material == VoxelMaterial.WoodPlank ||
+                        c.Material == VoxelMaterial.WoodBeam ||
+                        c.Material == VoxelMaterial.Glass ||
+                        c.Material == VoxelMaterial.Brick ||
+                        c.Material == VoxelMaterial.Concrete)
+                    {
+                        hasRoofMatAbove = true;
+                        break;
+                    }
+                }
+                if (highestSolidY < 13 || !hasRoofMatAbove)
+                    continue;
+
+                // Compute clean uniform horizontal roof-eave shear altitude:
+                // - Tall 2-story houses (highest 42..64, e.g. Hero Building pitched roof vy=42..48):
+                //   shear uniformly right below the roof joists (vy = 39..41) so the ENTIRE pitched roof rips clean off!
+                // - Mid-height structures / barns / towers (highest 28..41):
+                //   shear right under the upper roof cap (highest - 7 .. highest - 5).
+                // - 1-story cabins, mini-bunkers, pavilions & porch canopies (highest 13..27):
+                //   shear right below their roof slab/cap (max(10, highest - 5) .. +2).
+                int shearY0;
+                if (highestSolidY >= 42)
+                    shearY0 = 39;
+                else if (highestSolidY >= 28)
+                    shearY0 = highestSolidY - 7;
+                else
+                    shearY0 = Math.Max(10, highestSolidY - 5);
+                int shearY1 = shearY0 + 2;
+
+                // Add vertical blast-wind rip seams every 2.0m (16 voxels) through the roof above shearY1
+                // so wide roofs peel & split into 4..10 dramatic flying roof slabs & rafters instead of one stuck monolith!
+                bool onWindRipLine = ((vx & 15) == 0) || ((vz & 15) == 0);
+
+                for (int vy = shearY0; vy <= highestSolidY; vy++)
+                {
+                    bool inHorizontalShearBand = vy <= shearY1;
+                    if (!inHorizontalShearBand && !onWindRipLine)
+                        continue;
+
+                    var vc = new VoxelCoord(vx, vy, vz);
+                    VoxelCell cell = World.GetVoxel(vc);
+                    if (!cell.IsSolid) continue;
+
+                    // StructuralSteel resists outer shear unless closer (< 15m)
+                    if (cell.Material == VoxelMaterial.StructuralSteel && distSq > 15.0f * 15.0f)
+                        continue;
+
+                    if (cell.Material == VoxelMaterial.Glass)
+                        _brokenGlassScratch.Add(vc);
+
+                    World.SetVoxel(vc, VoxelCell.Air, recordMutation: true, simTime: _simTime);
+                    shearedVoxels++;
+
+                    if (fx != null && dustEmitted < 140 && ((vx * 31 ^ vy * 17 ^ vz * 13) & 15) == 0)
+                    {
+                        dustEmitted++;
+                        var wp = new Vector3(wx, (vy + 0.5f) * VoxelConstants.VoxelSize, wz);
+                        NumVec3 windV = DestructionSandbox.Tools.NukeMath.ComputeRoofBlowOffVelocity(origin, ToNum(wp));
+                        Vector3 windDir = windV.LengthSquared() > 1e-3f ? ToGd(windV).Normalized() : Vector3.Up;
+                        NumVec3 tint = VoxelMaterialTable.GetDustTint(cell.Material);
+                        fx.SpawnFractureDustParticles(wp, windDir, new Color(tint.X, tint.Y, tint.Z, 1.0f), count: 5, spreadRadius: 0.38f, speedScale: 1.65f);
+                    }
+                }
+            }
+        }
+
+        if (_brokenGlassScratch.Count > 0)
+        {
+            QueueConnectedGlassCascade(_brokenGlassScratch, worldOrigin, Vector3.Up, impulseSpeed: 15.0f);
+            _brokenGlassScratch.Clear();
+        }
+
+        if (shearedVoxels > 0 || World.DirtyChunks.Count > 0)
+        {
+            _detachScratch.Clear();
+            VoxelStructuralSolver.SolveConnectivity(World, World.DirtyChunks, _simTime, _detachScratch, recentVoidCenter: origin);
+
+            // Launch every detached rooftop slab, gable & upper story violently sideways + upward away from Ground Zero!
+            for (int i = 0; i < _detachScratch.Count; i++)
+            {
+                DetachedVoxelCluster dc = _detachScratch[i];
+                NumVec3 roofVel = DestructionSandbox.Tools.NukeMath.ComputeRoofBlowOffVelocity(origin, dc.WorldOrigin);
+                dc.InitialLinearVelocity = roofVel;
+                NumVec3 radial = dc.WorldOrigin - origin;
+                NumVec3 spinAxis = NumVec3.Cross(NumVec3.UnitY, radial.LengthSquared() > 1e-4f ? NumVec3.Normalize(radial) : NumVec3.UnitX);
+                dc.InitialAngularVelocity = (spinAxis.LengthSquared() > 1e-4f ? NumVec3.Normalize(spinAxis) : NumVec3.UnitX) * 3.2f;
+                blownRoofClusters++;
+            }
+
+            RebuildDirtyChunks(ImmediateImpactChunkBudget);
+            OccupancyDirty = true;
+
+            int beforeSpawn = _islands.Count;
+            if (_detachScratch.Count > 0)
+                SpawnIslandsFromClusters(_detachScratch);
+
+            // Smaller sheared roof fragments inside 18m also decay-fade into drifting dust & ash as they fly!
+            for (int i = beforeSpawn; i < _islands.Count; i++)
+            {
+                VoxelIslandBody island = _islands[i];
+                if (!GodotObject.IsInstanceValid(island) || !island.IsActiveInWorld) continue;
+                float dist = island.GlobalPosition.DistanceTo(worldOrigin);
+                if (dist <= DestructionSandbox.Tools.NukeMath.DecayDustRadiusMeters * 1.15f)
+                {
+                    island.BeginNuclearDecayToDust(_simTime, worldOrigin, 1.85f + (dist / 16.0f) * 1.25f);
+                }
+            }
+
+            RunWeightAndPressureSolve();
+        }
+
+        return shearedVoxels;
+    }
+
     public RigidBody3D? FindNearestDynamicIsland(Vector3 worldPos, float maxDistanceMeters = 0.85f)
     {
         float bestDist = MathF.Max(0.05f, maxDistanceMeters);
@@ -2013,7 +2179,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         ITimeRewindEngine? rewind = SandboxServices.Instance?.TimeRewind;
         IElementalFireEngine? fx = SandboxServices.Instance?.ElementalFire;
         VoxelIslandBody? firstSpawned = null;
-        int dustBudgetRemaining = 40;
+        int dustBudgetRemaining = 120;
 
         for (int i = 0; i < clusters.Count; i++)
         {

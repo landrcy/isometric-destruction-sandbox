@@ -26,10 +26,16 @@ public static class NukeMath
     public const float DecayDustRadiusMeters = 14.50f;
 
     /// <summary>Outer Mach-stem shockwave &amp; thermal scorch radius (m): shatters glass, chars/ignites wood, knocks walls outward.</summary>
-    public const float ShockwaveMaxRadiusMeters = 23.00f;
+    public const float ShockwaveMaxRadiusMeters = 26.50f;
+
+    /// <summary>Horizontal supersonic blast-wind radius (m) that shears roofs &amp; top stories cleanly off nearby houses!</summary>
+    public const float RoofBlowOffRadiusMeters = 28.00f;
+
+    /// <summary>Minimum world altitude (m) targeted by horizontal roof/top-story aerodynamic lift shear.</summary>
+    public const float RoofShearMinAltitudeMeters = 2.15f;
 
     /// <summary>Duration of the expanding supersonic Mach-stem shockwave sweep across the arena (seconds).</summary>
-    public const float ShockwaveSweepDurationSec = 1.45f;
+    public const float ShockwaveSweepDurationSec = 1.55f;
 
     /// <summary>Duration of progressive static-edge thermal erosion into drifting ash/dust (seconds).</summary>
     public const float ThermalErosionDurationSec = 3.40f;
@@ -136,5 +142,24 @@ public static class NukeMath
         Vector3 dir = dist > 0.05f ? delta / dist : Vector3.UnitY;
         Vector3 launch = Vector3.Normalize(dir + new Vector3(0f, 0.28f, 0f));
         return launch * (PeakShockwavePushSpeedMps * falloff);
+    }
+
+    /// <summary>
+    /// Computes the strong horizontal + aerodynamic upward-lift blow-off velocity (m/s) that
+    /// rips roofs and upper stories off nearby houses and sends them tumbling away from Ground Zero!
+    /// </summary>
+    public static Vector3 ComputeRoofBlowOffVelocity(Vector3 origin, Vector3 roofClusterPos)
+    {
+        Vector3 horiz = new(roofClusterPos.X - origin.X, 0f, roofClusterPos.Z - origin.Z);
+        float dist = horiz.Length();
+        if (dist >= RoofBlowOffRadiusMeters)
+            return Vector3.Zero;
+
+        float t = Math.Clamp(1.0f - dist / RoofBlowOffRadiusMeters, 0f, 1f);
+        // Strong sustained horizontal Mach-stem gust even at 12..22m so nearby roofs truly lift and fly off!
+        float speed = 11.5f + 11.5f * MathF.Pow(t, 0.65f);
+        Vector3 outDir = dist > 0.1f ? horiz / dist : Vector3.UnitX;
+        Vector3 liftDir = Vector3.Normalize(outDir + new Vector3(0f, 0.36f, 0f));
+        return liftDir * speed;
     }
 }

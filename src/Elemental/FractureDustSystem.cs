@@ -13,7 +13,7 @@ namespace DestructionSandbox.Elemental;
 /// </summary>
 public sealed partial class FractureDustSystem : Node3D
 {
-    private const int Capacity = 640;
+    private const int Capacity = 2400;
 
     private struct DustMote
     {

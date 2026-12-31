@@ -52,13 +52,13 @@ public partial class NukeTool : Node3D, IDemolitionTool
         public NukeMushroomCloudNode Cloud = null!;
     }
 
-    // 4 progressive radial shockwave rings synchronized with NukeMath.EvaluateShockwaveRadius!
+    // 4 progressive radial shockwave rings synchronized with NukeMath.EvaluateShockwaveRadius (up to 26.5m)!
     private static readonly (float TriggerRadius, float InnerR, float OuterR, float PressureKpa)[] ShockBands =
     [
-        (7.5f,  5.0f,  9.5f,  1650f),
-        (11.8f, 9.0f,  14.2f, 1050f),
-        (16.5f, 13.5f, 18.8f,  620f),
-        (20.5f, 17.5f, 23.0f,  340f)
+        (7.5f,  5.0f,  9.8f,  1650f),
+        (12.2f, 9.2f,  15.0f, 1080f),
+        (17.5f, 14.2f, 20.5f,  650f),
+        (23.0f, 19.5f, 26.5f,  360f)
     ];
 
     private GizmoCanvas _gizmo = null!;
@@ -262,6 +262,11 @@ public partial class NukeTool : Node3D, IDemolitionTool
                         band.PressureKpa,
                         NukeMath.DecayDustRadiusMeters,
                         out _);
+
+                    // Horizontal Mach-stem blast wind cleanly shears & blows the roofs/tops off nearby houses!
+                    float roofInner = MathF.Max(5.2f, band.InnerR - 1.2f);
+                    float roofOuter = MathF.Min(NukeMath.RoofBlowOffRadiusMeters, band.OuterR + 1.8f);
+                    voxel.ApplyNuclearBlastWindRoofShear(ev.BurstOrigin, roofInner, roofOuter, out _);
                 }
 
                 PushPropsInBand(ev.BurstOrigin, band.InnerR, band.OuterR);

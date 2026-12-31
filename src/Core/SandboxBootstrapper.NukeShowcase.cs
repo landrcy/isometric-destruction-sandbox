@@ -100,15 +100,15 @@ public partial class SandboxBootstrapper
         if (lf == 86)
         {
             SetShowcaseBanner(
-                "BOILING MUSHROOM CLOUD & THERMAL DECAY TO DUST",
-                "Toroidal Cauliflower Cap, Wilson Condensation Skirts & Fractured Debris Fading Into Drifting Dust");
+                "MACH BLAST WIND BLOWS ROOFS OFF NEARBY HOUSES",
+                "Hero Building Roof Sheared Off · 7 Nuclear Particle Layers · Chunks Decay-Fading Into Drifting Dust");
         }
 
         if (lf == 220)
         {
             SetShowcaseBanner(
-                "NUCLEAR FALLOUT & DUST DECAY AFTERMATH",
-                "Scorched Ground Zero Crater · Decayed Walls & Cabins · Cooling Ash Cloud Rising High Overhead");
+                "ROOFLESS RUINS & NUCLEAR FALLOUT AFTERMATH",
+                "2-Story Hero House Top Blown Clean Off · Decayed Cabins · Sparks, Ash Plumes & Fallout Snow");
         }
 
         // Smooth cinematic pull-back and elevation focus so the ENTIRE towering mushroom cloud AND ground decay stay framed!

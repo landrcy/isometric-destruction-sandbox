@@ -2133,6 +2133,16 @@ public static class VoxelEngineTests
             Assert.True(decayNear > 0.8f && decayMid > decayNear && decayFar == 0f,
                 $"Decay-to-dust durations must scale monotonically with distance (near={decayNear:F2}s, mid={decayMid:F2}s, far={decayFar:F2}s)");
 
+            // 2b. Verify horizontal Mach-stem roof blow-off velocity on nearby houses (e.g. 14m & 20m) and 0 beyond 28m
+            var roofNear = DestructionSandbox.Tools.NukeMath.ComputeRoofBlowOffVelocity(Vector3.Zero, new Vector3(0f, 5.2f, -14.0f));
+            var roofHero = DestructionSandbox.Tools.NukeMath.ComputeRoofBlowOffVelocity(Vector3.Zero, new Vector3(0f, 5.4f, -20.25f));
+            var roofFar = DestructionSandbox.Tools.NukeMath.ComputeRoofBlowOffVelocity(Vector3.Zero, new Vector3(0f, 5.2f, -31.0f));
+            Assert.True(roofNear.Length() > 14.0f && roofNear.Y > 4.0f,
+                $"Nearby house roof at 14m must blow off strongly sideways+upward (got {roofNear.Length():F1} m/s, Y={roofNear.Y:F1})");
+            Assert.True(roofHero.Length() > 10.5f && roofHero.Y > 3.0f,
+                $"2-story Hero house roof at 20.25m must still blow cleanly off (got {roofHero.Length():F1} m/s, Y={roofHero.Y:F1})");
+            Assert.Equal(0.0f, roofFar.Length(), "Outside RoofBlowOffRadiusMeters velocity must be 0");
+
             // 3. Verify core vaporization & blast fracture across Concrete + Steel + Brick + Wood + Glass + 100% lossless rewind
             var world = new VoxelWorldCore();
             for (int vy = 0; vy < 12; vy++)
@@ -2159,7 +2169,7 @@ public static class VoxelEngineTests
             world.CommitAtTime(0.5f);
             Assert.Equal(before, world.SolidVoxelCount, "Time Rewind must restore 100% of nuclear-vaporized voxels");
 
-            return $"capAlt={alt0:F1}->{alt5:F1}m, capR={capR0:F1}->{capR5:F1}m, cool={inc0:F2}->{inc7:F2}, decay={decayNear:F1}/{decayMid:F1}s, broken={broken}vox, 100% rewind";
+            return $"capAlt={alt0:F1}->{alt5:F1}m, capR={capR0:F1}->{capR5:F1}m, cool={inc0:F2}->{inc7:F2}, roofV={roofNear.Length():F1}/{roofHero.Length():F1}m/s, decay={decayNear:F1}/{decayMid:F1}s, broken={broken}vox, 100% rewind";
         });
     }
 }

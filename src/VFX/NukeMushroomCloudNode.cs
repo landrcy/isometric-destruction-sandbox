@@ -119,8 +119,13 @@ void fragment() {
     private ShaderMaterial _shockShellMat = null!;
     private OmniLight3D _flashLight = null!;
     private OmniLight3D _capFireLight = null!;
+    private CpuParticles3D _blazingSparks = null!;
     private CpuParticles3D _risingEmbers = null!;
-    private CpuParticles3D _falloutAsh = null!;
+    private CpuParticles3D _groundBlastWindDust = null!;
+    private CpuParticles3D _flyingRoofSplinters = null!;
+    private CpuParticles3D _thermalAshPlumes = null!;
+    private CpuParticles3D _decayMotes = null!;
+    private CpuParticles3D _falloutSnow = null!;
     private MeshInstance3D _groundScorch = null!;
     private StandardMaterial3D _groundScorchMat = null!;
 
@@ -445,14 +450,56 @@ void fragment() {
 
     private void BuildFalloutAndEmberParticles()
     {
-        // 1. Rising incandescent embers sucked up the stem into the mushroom cap
+        // TYPE 1: Blazing Incandescent Fireball Sparks (220 particles) — violent radial burst of white-gold sparks
+        var sparkMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            VertexColorUseAsAlbedo = true,
+            EmissionEnabled = true,
+            Emission = new Color(1.0f, 0.84f, 0.42f),
+            EmissionEnergyMultiplier = 6.2f
+        };
+        var sparkGrad = new Gradient();
+        sparkGrad.SetOffset(0, 0.0f);
+        sparkGrad.SetColor(0, new Color(1.0f, 0.98f, 0.84f, 1.0f));
+        sparkGrad.SetOffset(1, 0.55f);
+        sparkGrad.SetColor(1, new Color(1.0f, 0.54f, 0.12f, 0.92f));
+        sparkGrad.AddPoint(1.0f, new Color(0.45f, 0.12f, 0.02f, 0.0f));
+
+        _blazingSparks = new CpuParticles3D
+        {
+            Name = "NuclearBlazingSparks",
+            Amount = 220,
+            Lifetime = 1.65f,
+            OneShot = false,
+            Explosiveness = 0.72f,
+            Emitting = true,
+            LocalCoords = true,
+            Mesh = new BoxMesh { Size = new Vector3(0.08f, 0.08f, 0.34f), Material = sparkMat },
+            EmissionShape = CpuParticles3D.EmissionShapeEnum.Sphere,
+            EmissionSphereRadius = 2.6f,
+            Direction = Vector3.Up,
+            Spread = 88f,
+            Gravity = new Vector3(0f, -9.8f, 0f),
+            InitialVelocityMin = 8.5f,
+            InitialVelocityMax = 19.5f,
+            RadialAccelMin = 24f,
+            RadialAccelMax = 46f,
+            ScaleAmountMin = 0.55f,
+            ScaleAmountMax = 1.45f,
+            ColorRamp = sparkGrad,
+            Position = new Vector3(0f, 1.6f, 0f)
+        };
+        AddChild(_blazingSparks);
+
+        // TYPE 2: Swirling Rising Stem Embers (240 particles) — glowing cinders sucked up the stem into the cap
         var emberMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             VertexColorUseAsAlbedo = true,
             EmissionEnabled = true,
-            Emission = new Color(1.0f, 0.62f, 0.16f),
-            EmissionEnergyMultiplier = 4.5f
+            Emission = new Color(1.0f, 0.60f, 0.14f),
+            EmissionEnergyMultiplier = 4.6f
         };
         var emberGrad = new Gradient();
         emberGrad.SetOffset(0, 0.0f);
@@ -464,64 +511,230 @@ void fragment() {
         _risingEmbers = new CpuParticles3D
         {
             Name = "NuclearRisingEmbers",
-            Amount = 140,
-            Lifetime = 3.2f,
+            Amount = 240,
+            Lifetime = 3.4f,
             OneShot = false,
-            Explosiveness = 0.20f,
+            Explosiveness = 0.18f,
             Emitting = true,
             LocalCoords = true,
             Mesh = new BoxMesh { Size = new Vector3(0.14f, 0.14f, 0.14f), Material = emberMat },
             EmissionShape = CpuParticles3D.EmissionShapeEnum.Sphere,
-            EmissionSphereRadius = 3.6f,
+            EmissionSphereRadius = 3.8f,
             Direction = Vector3.Up,
-            Spread = 32f,
-            Gravity = new Vector3(0f, 1.8f, 0f),
-            InitialVelocityMin = 4.5f,
-            InitialVelocityMax = 10.5f,
+            Spread = 34f,
+            Gravity = new Vector3(0f, 2.2f, 0f),
+            InitialVelocityMin = 4.8f,
+            InitialVelocityMax = 11.2f,
             ScaleAmountMin = 0.6f,
-            ScaleAmountMax = 1.6f,
+            ScaleAmountMax = 1.65f,
             ColorRamp = emberGrad,
             Position = new Vector3(0f, 1.2f, 0f)
         };
         AddChild(_risingEmbers);
 
-        // 2. Drifting nuclear fallout ash & pulverized building dust blanketing the blast zone
-        var ashMat = new StandardMaterial3D
+        // TYPE 3: Supersonic Ground Blast-Wind Dust Streaks (280 particles) — low tan/concrete dust racing radially outward
+        var windDustMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             VertexColorUseAsAlbedo = true,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha
         };
-        var ashGrad = new Gradient();
-        ashGrad.SetOffset(0, 0.0f);
-        ashGrad.SetColor(0, new Color(0.55f, 0.50f, 0.46f, 0.72f));
-        ashGrad.SetOffset(1, 0.65f);
-        ashGrad.SetColor(1, new Color(0.32f, 0.30f, 0.29f, 0.42f));
-        ashGrad.AddPoint(1.0f, new Color(0.25f, 0.24f, 0.24f, 0.0f));
+        var windDustGrad = new Gradient();
+        windDustGrad.SetOffset(0, 0.0f);
+        windDustGrad.SetColor(0, new Color(0.76f, 0.69f, 0.59f, 0.58f));
+        windDustGrad.SetOffset(1, 0.58f);
+        windDustGrad.SetColor(1, new Color(0.62f, 0.56f, 0.49f, 0.34f));
+        windDustGrad.AddPoint(1.0f, new Color(0.48f, 0.44f, 0.40f, 0.0f));
 
-        _falloutAsh = new CpuParticles3D
+        _groundBlastWindDust = new CpuParticles3D
         {
-            Name = "NuclearFalloutDust",
-            Amount = 190,
-            Lifetime = 4.8f,
+            Name = "NuclearBlastWindDust",
+            Amount = 280,
+            Lifetime = 2.4f,
             OneShot = false,
-            Explosiveness = 0.30f,
+            Explosiveness = 0.42f,
             Emitting = true,
             LocalCoords = true,
-            Mesh = new BoxMesh { Size = new Vector3(0.22f, 0.22f, 0.22f), Material = ashMat },
+            Mesh = new BoxMesh { Size = new Vector3(0.54f, 0.16f, 0.54f), Material = windDustMat },
             EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
-            EmissionBoxExtents = new Vector3(13.5f, 2.2f, 13.5f),
-            Direction = new Vector3(0.35f, 0.75f, 0.20f),
-            Spread = 110f,
-            Gravity = new Vector3(0.4f, -0.35f, 0.2f),
-            InitialVelocityMin = 1.2f,
-            InitialVelocityMax = 4.2f,
-            ScaleAmountMin = 0.5f,
-            ScaleAmountMax = 1.8f,
-            ColorRamp = ashGrad,
-            Position = new Vector3(0f, 2.4f, 0f)
+            EmissionBoxExtents = new Vector3(4.8f, 0.30f, 4.8f),
+            Direction = new Vector3(1f, 0.10f, 0f),
+            Spread = 180f,
+            Flatness = 0.90f,
+            Gravity = new Vector3(0f, 0.55f, 0f),
+            InitialVelocityMin = 6.0f,
+            InitialVelocityMax = 13.5f,
+            RadialAccelMin = 18f,
+            RadialAccelMax = 36f,
+            DampingMin = 3.2f,
+            DampingMax = 6.0f,
+            ScaleAmountMin = 0.65f,
+            ScaleAmountMax = 2.1f,
+            ColorRamp = windDustGrad,
+            Position = new Vector3(0f, 0.55f, 0f)
         };
-        AddChild(_falloutAsh);
+        AddChild(_groundBlastWindDust);
+
+        // TYPE 4: Flying Roof Shingles & Charred Wood Splinters (220 particles) — flat dark shingle/rafter wafers blown sideways
+        var splinterMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            VertexColorUseAsAlbedo = true,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+        };
+        var splinterGrad = new Gradient();
+        splinterGrad.SetOffset(0, 0.0f);
+        splinterGrad.SetColor(0, new Color(0.38f, 0.27f, 0.21f, 0.96f));
+        splinterGrad.SetOffset(1, 0.72f);
+        splinterGrad.SetColor(1, new Color(0.22f, 0.18f, 0.16f, 0.85f));
+        splinterGrad.AddPoint(1.0f, new Color(0.16f, 0.14f, 0.13f, 0.0f));
+
+        _flyingRoofSplinters = new CpuParticles3D
+        {
+            Name = "NuclearFlyingRoofSplinters",
+            Amount = 220,
+            Lifetime = 2.8f,
+            OneShot = false,
+            Explosiveness = 0.52f,
+            Emitting = true,
+            LocalCoords = true,
+            Mesh = new BoxMesh { Size = new Vector3(0.32f, 0.05f, 0.19f), Material = splinterMat },
+            EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
+            EmissionBoxExtents = new Vector3(6.5f, 1.4f, 6.5f),
+            Direction = new Vector3(0f, 0.45f, 0f),
+            Spread = 120f,
+            Gravity = new Vector3(0f, -8.4f, 0f),
+            InitialVelocityMin = 6.5f,
+            InitialVelocityMax = 15.5f,
+            RadialAccelMin = 20f,
+            RadialAccelMax = 38f,
+            AngularVelocityMin = -360f,
+            AngularVelocityMax = 360f,
+            ScaleAmountMin = 0.65f,
+            ScaleAmountMax = 1.65f,
+            ColorRamp = splinterGrad,
+            Position = new Vector3(0f, 2.8f, 0f)
+        };
+        AddChild(_flyingRoofSplinters);
+
+        // TYPE 5: Rising Thermal Ash Plumes (220 particles) — soft billowing grey/beige ash wisps curling up from scorched ruins
+        var plumeMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            VertexColorUseAsAlbedo = true,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+        };
+        var plumeGrad = new Gradient();
+        plumeGrad.SetOffset(0, 0.0f);
+        plumeGrad.SetColor(0, new Color(0.62f, 0.57f, 0.52f, 0.36f));
+        plumeGrad.SetOffset(1, 0.65f);
+        plumeGrad.SetColor(1, new Color(0.42f, 0.39f, 0.37f, 0.22f));
+        plumeGrad.AddPoint(1.0f, new Color(0.34f, 0.32f, 0.31f, 0.0f));
+
+        _thermalAshPlumes = new CpuParticles3D
+        {
+            Name = "NuclearThermalAshPlumes",
+            Amount = 220,
+            Lifetime = 4.6f,
+            OneShot = false,
+            Explosiveness = 0.14f,
+            Emitting = true,
+            LocalCoords = true,
+            Mesh = new SphereMesh { Radius = 0.26f, Height = 0.52f, RadialSegments = 8, Rings = 5, Material = plumeMat },
+            EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
+            EmissionBoxExtents = new Vector3(13.5f, 1.2f, 13.5f),
+            Direction = new Vector3(0.18f, 1.0f, 0.12f),
+            Spread = 32f,
+            Gravity = new Vector3(0.25f, 0.45f, 0.15f),
+            InitialVelocityMin = 1.1f,
+            InitialVelocityMax = 2.9f,
+            ScaleAmountMin = 0.7f,
+            ScaleAmountMax = 2.2f,
+            ColorRamp = plumeGrad,
+            Position = new Vector3(0f, 1.1f, 0f)
+        };
+        AddChild(_thermalAshPlumes);
+
+        // TYPE 6: Glowing Thermal Decay Micro-Motes (260 particles) — warm orange-to-soot specks lifting off disintegrating ruins
+        var decayMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            VertexColorUseAsAlbedo = true,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            EmissionEnabled = true,
+            Emission = new Color(1.0f, 0.48f, 0.14f),
+            EmissionEnergyMultiplier = 2.4f
+        };
+        var decayGrad = new Gradient();
+        decayGrad.SetOffset(0, 0.0f);
+        decayGrad.SetColor(0, new Color(1.0f, 0.72f, 0.34f, 0.92f));
+        decayGrad.SetOffset(1, 0.48f);
+        decayGrad.SetColor(1, new Color(0.55f, 0.32f, 0.18f, 0.65f));
+        decayGrad.AddPoint(1.0f, new Color(0.22f, 0.20f, 0.19f, 0.0f));
+
+        _decayMotes = new CpuParticles3D
+        {
+            Name = "NuclearDecayMotes",
+            Amount = 260,
+            Lifetime = 3.8f,
+            OneShot = false,
+            Explosiveness = 0.20f,
+            Emitting = true,
+            LocalCoords = true,
+            Mesh = new BoxMesh { Size = new Vector3(0.11f, 0.11f, 0.11f), Material = decayMat },
+            EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
+            EmissionBoxExtents = new Vector3(14.8f, 2.4f, 14.8f),
+            Direction = new Vector3(0.15f, 0.95f, 0.10f),
+            Spread = 55f,
+            Gravity = new Vector3(0.30f, 0.35f, 0.18f),
+            InitialVelocityMin = 0.9f,
+            InitialVelocityMax = 2.8f,
+            ScaleAmountMin = 0.55f,
+            ScaleAmountMax = 1.55f,
+            ColorRamp = decayGrad,
+            Position = new Vector3(0f, 1.8f, 0f)
+        };
+        AddChild(_decayMotes);
+
+        // TYPE 7: Slow-Falling Nuclear Fallout Snow & Ash Flakes (280 particles) — eerie grey ash gently drifting down across the wide plaza
+        var snowMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            VertexColorUseAsAlbedo = true,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+        };
+        var snowGrad = new Gradient();
+        snowGrad.SetOffset(0, 0.0f);
+        snowGrad.SetColor(0, new Color(0.84f, 0.82f, 0.79f, 0.72f));
+        snowGrad.SetOffset(1, 0.70f);
+        snowGrad.SetColor(1, new Color(0.48f, 0.46f, 0.45f, 0.48f));
+        snowGrad.AddPoint(1.0f, new Color(0.32f, 0.31f, 0.30f, 0.0f));
+
+        _falloutSnow = new CpuParticles3D
+        {
+            Name = "NuclearFalloutSnow",
+            Amount = 280,
+            Lifetime = 6.2f,
+            OneShot = false,
+            Explosiveness = 0.08f,
+            Emitting = false,
+            LocalCoords = true,
+            Mesh = new BoxMesh { Size = new Vector3(0.13f, 0.035f, 0.13f), Material = snowMat },
+            EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
+            EmissionBoxExtents = new Vector3(22.0f, 3.2f, 22.0f),
+            Direction = new Vector3(0.35f, -0.85f, 0.20f),
+            Spread = 45f,
+            Gravity = new Vector3(0.38f, -0.75f, 0.22f),
+            InitialVelocityMin = 0.4f,
+            InitialVelocityMax = 1.6f,
+            AngularVelocityMin = -90f,
+            AngularVelocityMax = 90f,
+            ScaleAmountMin = 0.6f,
+            ScaleAmountMax = 1.6f,
+            ColorRamp = snowGrad,
+            Position = new Vector3(0f, 13.5f, 0f)
+        };
+        AddChild(_falloutSnow);
     }
 
     private void BuildGroundScorch()
@@ -693,8 +906,13 @@ void fragment() {
             _shockShell.Visible = false;
         }
 
-        // Stop emitting fresh embers once cloud cools past 6.5s so lingering dust & embers thin naturally
-        _risingEmbers.Emitting = age < 6.5f;
-        _falloutAsh.Emitting = age < 8.5f;
+        // Stage all 7 nuclear particle types smoothly across the detonation lifecycle!
+        _blazingSparks.Emitting = age < 1.9f;
+        _risingEmbers.Emitting = age < 8.5f;
+        _groundBlastWindDust.Emitting = age >= 0.08f && age < 3.6f;
+        _flyingRoofSplinters.Emitting = age >= 0.14f && age < 4.0f;
+        _thermalAshPlumes.Emitting = age >= 0.45f && age < 11.0f;
+        _decayMotes.Emitting = age >= 0.30f && age < 7.8f;
+        _falloutSnow.Emitting = age >= 1.45f && age < 14.0f;
     }
 }
