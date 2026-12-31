@@ -166,8 +166,8 @@ public partial class SandboxBootstrapper
                 services.SetTool(ToolKind.GravityWell);
                 gw.ClearAllWells();
                 SetShowcaseBanner(
-                    "NEW TOOL: GRAVITY WELL · MODE 1: LIFT (ANTI-GRAVITY)",
-                    "Right-Click Toggles LIFT vs CRUSH · Cyan Vortex Rips Roofs & Walls Skyward Into a Spinning Halo!");
+                    "GRAVITY WELL · MODE 1: LIFT (2× ANTI-GRAVITY UP)",
+                    "Right-Click Toggles LIFT (2× Up) vs CRUSH (3× Down) · Pure Vertical 2× Anti-Gravity!");
             }
             if (lf is >= 6 and <= 15)
                 gw.SetScriptedAimPreview(liftTarget, GravityWellMode.Lift);
@@ -179,14 +179,14 @@ public partial class SandboxBootstrapper
             if (lf == 72)
             {
                 SetShowcaseBanner(
-                    "ZERO-G LEVITATION VORTEX IN ACTION",
-                    "Detached Roof Slabs, Bricks & Timber Orbiting Weightlessly 6m High in Mid-Air");
+                    "2× ANTI-GRAVITY LIFTING STRAIGHT UP",
+                    "Zero Sideways Drift — Detached Roofs & Bricks Accelerating Straight Skyward at +2g!");
             }
             if (lf == 116)
             {
                 SetShowcaseBanner(
                     "ANTI-GRAVITY FIELD RELEASED — FREE-FALL CRASH!",
-                    "Normal Gravity Returns Instantly — Levitating Rubble Slams Back Onto the Concrete Plaza");
+                    "Normal Gravity Returns Instantly — Lifted Rubble Slams Straight Back Down");
             }
 
             float camT = SmoothStep01(lf / 138.0f);
@@ -196,14 +196,14 @@ public partial class SandboxBootstrapper
             return;
         }
 
-        // 144..287: CRUSH Mode (Crimson Hyper-Gravity) over the 2-Story Hero Building!
+        // 144..287: CRUSH Mode (Crimson 3× Downward Gravity) over the 2-Story Hero Building!
         int cLf = lf - 144;
         if (cLf == 0)
         {
             gw.ClearAllWells();
             SetShowcaseBanner(
-                "GRAVITY WELL · MODE 2: CRUSH (HYPER-GRAVITY)",
-                "Crimson Singularity Slams Downward at -54 m/s² — Pancaking the Entire 2-Story Hero Building!");
+                "GRAVITY WELL · MODE 2: CRUSH (3× GRAVITY DOWN)",
+                "Crimson Field Multiplies Gravity 3× Straight Down — Crushing the 2-Story Hero Building!");
         }
         if (cLf is >= 6 and <= 15)
             gw.SetScriptedAimPreview(heroCenter, GravityWellMode.Crush);

@@ -153,8 +153,8 @@ void fragment() {
                 _mode = _mode == GravityWellMode.Lift ? GravityWellMode.Crush : GravityWellMode.Lift;
                 SandboxServices.Instance?.NotifyStatusToast(
                     _mode == GravityWellMode.Lift
-                        ? "Gravity Well Mode: LIFT (Anti-Gravity Vortex)"
-                        : "Gravity Well Mode: CRUSH (Hyper-Gravity Pancaker)");
+                        ? "Gravity Well Mode: LIFT (2× Anti-Gravity UP)"
+                        : "Gravity Well Mode: CRUSH (3× Gravity DOWN)");
                 SandboxServices.Instance?.Audio?.PlayUiClick(_mode == GravityWellMode.Lift ? 1.42f : 0.78f);
                 GetViewport().SetInputAsHandled();
                 return;
@@ -246,25 +246,23 @@ void fragment() {
             if (pulseNow && isCrush)
                 SandboxServices.Instance?.Camera?.AddTrauma(0.16f);
 
-            // 3. Animate 3D holographic gravity field, orbiting core rings & directional flux waves
+            // 3. Animate strictly vertical 2× UP / 3× DOWN field rings (no sideways drift!)
             w.FieldMat.SetShaderParameter("time_sec", w.AgeSec);
-            w.FieldMat.SetShaderParameter("opacity", 0.46f * envelope);
+            w.FieldMat.SetShaderParameter("opacity", 0.44f * envelope);
             w.Light.LightEnergy = (isCrush ? 18f : 14f) * envelope;
 
-            float corePulse = 1.0f + 0.14f * MathF.Sin(w.AgeSec * (isCrush ? 11f : 7f));
-            w.CoreOrb.Scale = Vector3.One * (0.68f * corePulse * envelope);
-            w.CoreOrb.Position = new Vector3(0f, isCrush ? 1.8f + 0.3f * MathF.Sin(w.AgeSec * 8f) : 2.8f + 0.45f * MathF.Sin(w.AgeSec * 4.5f), 0f);
+            float corePulse = 1.0f + 0.12f * MathF.Sin(w.AgeSec * (isCrush ? 11f : 7f));
+            w.CoreOrb.Scale = Vector3.One * (0.62f * corePulse * envelope);
+            w.CoreOrb.Position = new Vector3(0f, isCrush ? 1.8f : 2.8f, 0f);
 
             for (int r = 0; r < w.Rings.Length; r++)
             {
-                float phase = (w.AgeSec * (isCrush ? 1.15f : 0.85f) + r / (float)w.Rings.Length) % 1.0f;
-                float yPos = isCrush ? Mathf.Lerp(7.8f, 0.25f, phase) : Mathf.Lerp(0.35f, 7.8f, phase);
-                float radScale = isCrush
-                    ? Mathf.Lerp(w.Radius * 0.96f, w.Radius * 0.48f, phase)
-                    : Mathf.Lerp(w.Radius * 0.62f, w.Radius * 0.98f, phase);
+                float phase = (w.AgeSec * (isCrush ? 1.25f : 0.95f) + r / (float)w.Rings.Length) % 1.0f;
+                float yPos = isCrush ? Mathf.Lerp(8.2f, 0.20f, phase) : Mathf.Lerp(0.25f, 8.2f, phase);
+                float radScale = w.Radius * 0.94f;
                 w.Rings[r].Position = new Vector3(0f, yPos, 0f);
                 w.Rings[r].Scale = new Vector3(radScale, 0.08f, radScale) * MathF.Max(0.05f, envelope);
-                w.Rings[r].Rotation = new Vector3(0f, w.AgeSec * (isCrush ? -2.2f : 2.6f) + r * 1.1f, 0f);
+                w.Rings[r].Rotation = Vector3.Zero;
             }
 
             w.FluxParticles.Emitting = lifeU < 0.88f;
@@ -431,8 +429,8 @@ void fragment() {
             EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
             EmissionBoxExtents = new Vector3(customRadius * 0.78f, 0.5f, customRadius * 0.78f),
             Direction = isCrush ? Vector3.Down : Vector3.Up,
-            Spread = 10f,
-            Gravity = isCrush ? new Vector3(0f, -14.0f, 0f) : new Vector3(0f, 6.5f, 0f),
+            Spread = 0f,
+            Gravity = isCrush ? new Vector3(0f, -19.62f, 0f) : new Vector3(0f, 19.62f, 0f),
             InitialVelocityMin = isCrush ? 6.0f : 3.5f,
             InitialVelocityMax = isCrush ? 13.0f : 8.5f,
             ColorRamp = pGrad,

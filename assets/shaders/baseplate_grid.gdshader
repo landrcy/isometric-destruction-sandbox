@@ -184,10 +184,10 @@ void fragment() {
 	deck_col = mix(deck_col, u_major_grid_color.rgb, major_2m * 0.48 * u_core_grid_opacity);
 	deck_col = mix(deck_col, u_macro_grid_color.rgb, macro_8m * 0.72 * u_core_grid_opacity);
 
-	// Cracked dusty shadow bevel on the concrete lip directly bordering an open seismic ravine
-	if (ravine_sdf < 0.55) {
-		float lip = 1.0 - smoothstep(0.0, 0.55, ravine_sdf);
-		deck_col = mix(deck_col, vec3(0.26, 0.23, 0.20), lip * 0.62);
+	// Clean ground-matched shadow bevel on the concrete lip directly bordering an open seismic ravine
+	if (ravine_sdf < 0.32) {
+		float lip = 1.0 - smoothstep(0.0, 0.32, ravine_sdf);
+		deck_col = mix(deck_col, deck_col * 0.68, lip * 0.55);
 	}
 
 	// Concentrate luminous holographic energy cleanly at the perimeter dissolve frontier (halfCore - 5m .. +6m)

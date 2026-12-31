@@ -2238,12 +2238,17 @@ public static class VoxelEngineTests
             var crushAcc = DestructionSandbox.Tools.GravityWellMath.ComputeFieldAcceleration(center, lowBody, Vector3.Zero, DestructionSandbox.Tools.GravityWellMode.Crush);
             var farAcc = DestructionSandbox.Tools.GravityWellMath.ComputeFieldAcceleration(center, farBody, Vector3.Zero, DestructionSandbox.Tools.GravityWellMode.Lift);
 
-            Assert.True(liftAcc.Y > 15.0f, $"Lift mode must overcome gravity and lift strongly upward (got Y={liftAcc.Y:F1} m/s2)");
-            Assert.True(MathF.Sqrt(liftAcc.X * liftAcc.X + liftAcc.Z * liftAcc.Z) > 3.0f, "Lift mode must impart orbital swirl");
-            Assert.True(crushAcc.Y < -35.0f, $"Crush mode must slam violently downward (got Y={crushAcc.Y:F1} m/s2)");
+            // Lift = net 2× gravity UP -> applied +3g (+29.43 m/s²) with ZERO sideways drift
+            Assert.True(MathF.Abs(liftAcc.X) < 1e-4f && MathF.Abs(liftAcc.Z) < 1e-4f, "Lift mode must push purely straight UP (zero sideways X/Z)");
+            Assert.True(MathF.Abs(liftAcc.Y - 29.43f) < 0.05f, $"Lift mode must apply +3g (+29.43 m/s2 -> net 2× UP, got {liftAcc.Y:F2})");
+
+            // Crush = net 3× gravity DOWN -> applied -2g (-19.62 m/s²) on top of -1g Earth gravity, with ZERO sideways drift
+            Assert.True(MathF.Abs(crushAcc.X) < 1e-4f && MathF.Abs(crushAcc.Z) < 1e-4f, "Crush mode must pull purely straight DOWN (zero sideways X/Z)");
+            Assert.True(MathF.Abs(crushAcc.Y - (-19.62f)) < 0.05f, $"Crush mode must apply -2g (-19.62 m/s2 -> net 3× DOWN, got {crushAcc.Y:F2})");
+
             Assert.Equal(0.0f, farAcc.Length(), "Outside FieldRadiusMeters acceleration must be 0");
 
-            return $"liftY=+{liftAcc.Y:F1}m/s2, crushY={crushAcc.Y:F1}m/s2, outside=0";
+            return $"lift=+3g({liftAcc.Y:F2}->net 2x UP, XZ=0), crush=-2g({crushAcc.Y:F2}->net 3x DOWN, XZ=0), outside=0";
         });
 
         runner.Run(Suite, "Sledgehammer_SwingKinematics_MaterialBreak_AndRewind", () =>

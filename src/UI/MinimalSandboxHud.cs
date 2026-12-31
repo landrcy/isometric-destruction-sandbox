@@ -1136,7 +1136,7 @@ public partial class MinimalSandboxHud : CanvasLayer
             (
                 ToolKind.GravityWell,
                 "Gravity",
-                "Left-click to deploy a Gravity Well (5.4s) · Right-click toggles LIFT (Cyan anti-gravity vortex) vs CRUSH (Crimson hyper-gravity pancaker)",
+                "Left-click to deploy a Gravity Well (5.4s) · Right-click toggles LIFT (2× Anti-Gravity straight UP) vs CRUSH (3× Gravity straight DOWN)",
                 new Color(0.20f, 0.92f, 0.96f, 1.0f),
                 1
             ),

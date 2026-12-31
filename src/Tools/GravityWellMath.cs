@@ -10,27 +10,30 @@ public enum GravityWellMode : byte
 }
 
 /// <summary>
-/// Pure C# physics &amp; field kinematics for the dual-mode Gravity Well tool (Lift vs Crush).
+/// Pure C# physics &amp; field kinematics for the dual-mode Gravity Well tool:
+///  - LIFT (Up): pure 2× anti-gravity straight UP (adds +3g = +29.43 m/s² on top of -1g Earth gravity -> net +2g = +19.62 m/s² straight UP, zero sideways push!).
+///  - CRUSH (Down): pure 3× gravity straight DOWN (adds -2g = -19.62 m/s² on top of -1g Earth gravity -> net -3g = -29.43 m/s² straight DOWN, zero sideways push!).
 /// </summary>
 public static class GravityWellMath
 {
+    public const float EarthGravityMps2 = 9.81f;
     public const float FieldRadiusMeters = 7.8f;
+    public const float FieldHeightMeters = 18.0f;
     public const float DurationSec = 5.4f;
     public const int MaxConcurrentWells = 3;
 
-    // Lift (Anti-Gravity) parameters: smoothly counters Earth gravity (9.81 m/s²) and levitates debris into a spinning vortex!
-    public const float LiftTargetAltitudeOffsetMeters = 6.2f;
-    public const float LiftUpAccelMps2 = 25.5f;
-    public const float LiftSwirlAccelMps2 = 10.5f;
-    public const float LiftInwardCenteringMps2 = 7.2f;
-
-    // Crush (Hyper-Gravity) parameters: slams debris & standing roofs violently downward & inward!
-    public const float CrushDownAccelMps2 = 54.0f;
-    public const float CrushInwardAccelMps2 = 18.0f;
+    // Exact requested multipliers:
+    // Lift = 2× anti-gravity straight UP -> net +2g => applied extra vertical accel = +3g (+29.43 m/s²)
+    // Crush = 3× gravity straight DOWN   -> net -3g => applied extra vertical accel = -2g (-19.62 m/s²)
+    public const float LiftNetGravityMultiplier = 2.0f;
+    public const float CrushNetGravityMultiplier = 3.0f;
+    public const float LiftAppliedUpAccelMps2 = (LiftNetGravityMultiplier + 1.0f) * EarthGravityMps2;     // +29.43 m/s²
+    public const float CrushAppliedDownAccelMps2 = (CrushNetGravityMultiplier - 1.0f) * EarthGravityMps2; // -19.62 m/s²
 
     /// <summary>
-    /// Computes the 3D acceleration vector (m/s²) applied to a dynamic body inside the Gravity Well.
-    /// Returns Vector3.Zero outside <paramref name="radiusMeters"/>.
+    /// Computes the strictly vertical 3D acceleration vector (m/s²) applied to a dynamic body inside the Gravity Well.
+    /// Zero X/Z sideways drift — purely straight UP (2× anti-gravity) or purely straight DOWN (3× gravity).
+    /// Returns Vector3.Zero outside the cylindrical well envelope.
     /// </summary>
     public static Vector3 ComputeFieldAcceleration(
         Vector3 wellCenter,
@@ -39,46 +42,24 @@ public static class GravityWellMath
         GravityWellMode mode,
         float radiusMeters = FieldRadiusMeters)
     {
-        Vector3 delta = bodyPos - wellCenter;
-        Vector2 horiz = new(delta.X, delta.Z);
-        float horizDist = horiz.Length();
-        float vertDist = MathF.Abs(delta.Y);
-
-        // Tall cylindrical-spherical influence envelope so tall roofs & lifted debris stay captured!
-        float effDist = MathF.Sqrt(horizDist * horizDist + (vertDist * 0.55f) * (vertDist * 0.55f));
-        if (effDist > radiusMeters)
+        float dx = bodyPos.X - wellCenter.X;
+        float dz = bodyPos.Z - wellCenter.Z;
+        if (dx * dx + dz * dz > radiusMeters * radiusMeters)
             return Vector3.Zero;
 
-        float falloff = Math.Clamp(1.0f - effDist / radiusMeters, 0.15f, 1.0f);
-        Vector3 radialIn = horizDist > 0.08f
-            ? new Vector3(-horiz.X / horizDist, 0f, -horiz.Y / horizDist)
-            : Vector3.Zero;
+        float dy = bodyPos.Y - wellCenter.Y;
+        if (dy < -1.5f || dy > FieldHeightMeters)
+            return Vector3.Zero;
 
         if (mode == GravityWellMode.Lift)
         {
-            // Counter Earth gravity + spring smoothly toward levitation ceiling + orbital swirl!
-            float targetY = wellCenter.Y + LiftTargetAltitudeOffsetMeters;
-            float heightErr = targetY - bodyPos.Y;
-            float verticalAccel = 9.81f + Math.Clamp(heightErr * 3.8f, -6.5f, LiftUpAccelMps2) - bodyVel.Y * 1.45f;
-
-            Vector3 tangent = horizDist > 0.08f
-                ? new Vector3(-horiz.Y / horizDist, 0f, horiz.X / horizDist)
-                : new Vector3(1f, 0f, 0f);
-
-            // Gentle centering pull so chunks orbit near r ~ 2.2m instead of flying outside the cylinder
-            float orbitErr = horizDist - 2.2f;
-            Vector3 centering = radialIn * Math.Clamp(orbitErr * 2.8f, -4.0f, LiftInwardCenteringMps2);
-
-            return new Vector3(0f, verticalAccel * (0.45f + 0.55f * falloff), 0f)
-                 + tangent * (LiftSwirlAccelMps2 * falloff)
-                 + centering * falloff;
+            // Pure 2× anti-gravity straight UP (+3g applied -> cancels -1g Earth gravity for net +2g = +19.62 m/s² UP!)
+            return new Vector3(0f, LiftAppliedUpAccelMps2, 0f);
         }
         else
         {
-            // CRUSH mode: violent downward hyper-gravity slam + inward compression toward ground center!
-            float downAccel = -CrushDownAccelMps2 * (0.45f + 0.55f * falloff);
-            Vector3 inward = radialIn * (CrushInwardAccelMps2 * falloff);
-            return new Vector3(inward.X, downAccel, inward.Z);
+            // Pure 3× gravity straight DOWN (-2g extra applied -> on top of -1g Earth gravity for net -3g = -29.43 m/s² DOWN!)
+            return new Vector3(0f, -CrushAppliedDownAccelMps2, 0f);
         }
     }
 }

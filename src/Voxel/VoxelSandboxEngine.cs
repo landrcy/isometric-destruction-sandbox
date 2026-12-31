@@ -2162,23 +2162,19 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
 
             island.Sleeping = false;
             Vector3 nextVel = island.LinearVelocity + ToGd(accel * dt);
-            float maxSpd = isCrushMode ? 28.0f : 16.0f;
-            if (nextVel.LengthSquared() > maxSpd * maxSpd)
-                nextVel = nextVel.Normalized() * maxSpd;
+            // Gently damp horizontal drift inside the well so bodies rise purely UP or slam purely DOWN!
+            nextVel.X *= MathF.Exp(-2.2f * dt);
+            nextVel.Z *= MathF.Exp(-2.2f * dt);
+            float maxYSpd = isCrushMode ? 32.0f : 22.0f;
+            nextVel.Y = Math.Clamp(nextVel.Y, -maxYSpd, maxYSpd);
             island.LinearVelocity = nextVel;
-
-            if (!isCrushMode)
-            {
-                // Weightless orbital tumble while levitating
-                island.AngularVelocity = island.AngularVelocity * 0.96f + new Vector3(0.4f, 1.1f, 0.3f) * dt;
-            }
             affectedIslands++;
         }
 
         if (!pulseStructureNow)
             return 0;
 
-        // 2. Periodic structural shear (Lift rips roofs/upper bricks upward; Crush pancakes standing walls straight down!)
+        // 2. Periodic structural shear (Lift rips roofs/upper bricks straight UP; Crush pancakes standing walls straight DOWN!)
         float r = radiusMeters * (isCrushMode ? 0.88f : 0.84f);
         float rSq = r * r;
         int minVx = Math.Max(VoxelConstants.MinVoxelX, (int)MathF.Floor((wellCenter.X - r) * VoxelConstants.InvVoxelSize));
@@ -2192,7 +2188,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
 
         if (!isCrushMode)
         {
-            // LIFT MODE: tear loose upper roof/masonry/glass chunks along horizontal lift-shear seams and float them skyward!
+            // LIFT MODE: tear loose upper roof/masonry/glass chunks along horizontal lift-shear seams and float them straight UP!
             for (int vx = minVx; vx <= maxVx; vx++)
             {
                 float wx = (vx + 0.5f) * VoxelConstants.VoxelSize;
@@ -2217,7 +2213,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                     }
                     if (topY < 4) continue;
 
-                    // Carve a crisp lift-rip seam 4..6 voxels below the top so whole roof/wall chunks lift cleanly off!
+                    // Carve a crisp lift-rip seam 4..6 voxels below the top so whole roof/wall chunks lift cleanly straight UP!
                     int shearY = Math.Max(2, topY - 5);
                     bool onVerticalSplit = ((vx + pulseSeed) & 7) == 0 || ((vz + pulseSeed) & 7) == 0;
                     for (int vy = shearY; vy <= topY; vy++)
@@ -2240,7 +2236,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         }
         else
         {
-            // CRUSH MODE: intense top-down hyper-gravity pancaking! Crushes upper layers straight down with downward slam!
+            // CRUSH MODE: 3× downward gravity pancaking! Crushes upper layers straight DOWN!
             for (int vx = minVx; vx <= maxVx; vx++)
             {
                 float wx = (vx + 0.5f) * VoxelConstants.VoxelSize;
@@ -2265,7 +2261,6 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                     }
                     if (topY < 3) continue;
 
-                    // Crush from top down AND fracture vertical load columns so structures pancake into flat rubble!
                     int crushLow = Math.Max(2, topY - 4);
                     bool onCrushCrack = ((vx * 5 + vz * 3 + pulseSeed) & 7) == 0;
                     for (int vy = topY; vy >= crushLow; vy--)
@@ -2276,7 +2271,6 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                         if (cell.Material == VoxelMaterial.StructuralSteel && dSq > (r * 0.55f) * (r * 0.55f) && !onCrushCrack) continue;
                         if (cell.Material == VoxelMaterial.Glass) _brokenGlassScratch.Add(vc);
 
-                        // Remove crush seam band so upper segments shatter & slam violently downward
                         if (vy == crushLow || vy == crushLow + 1 || onCrushCrack)
                         {
                             World.SetVoxel(vc, VoxelCell.Air, recordMutation: true, simTime: _simTime);
@@ -2286,15 +2280,13 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                             {
                                 dustBudget--;
                                 NumVec3 tint = VoxelMaterialTable.GetDustTint(cell.Material);
-                                Vector3 outDir = new Vector3(dx, 0.15f, dz);
-                                if (outDir.LengthSquared() < 1e-4f) outDir = Vector3.Right;
                                 fx.SpawnFractureDustParticles(
                                     new Vector3(wx, (vy + 0.5f) * VoxelConstants.VoxelSize, wz),
-                                    outDir.Normalized(),
+                                    Vector3.Down,
                                     new Color(tint.X, tint.Y, tint.Z, 1.0f),
                                     count: 3,
-                                    spreadRadius: 0.30f,
-                                    speedScale: 1.35f);
+                                    spreadRadius: 0.28f,
+                                    speedScale: 1.15f);
                             }
                         }
                         if (modified >= 680) break;
@@ -2307,7 +2299,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
 
         if (_brokenGlassScratch.Count > 0)
         {
-            QueueConnectedGlassCascade(_brokenGlassScratch, wellCenter, isCrushMode ? Vector3.Down : Vector3.Up, impulseSpeed: isCrushMode ? 12f : 7f);
+            QueueConnectedGlassCascade(_brokenGlassScratch, wellCenter, isCrushMode ? Vector3.Down : Vector3.Up, impulseSpeed: isCrushMode ? 9.5f : 6.0f);
             _brokenGlassScratch.Clear();
         }
 
@@ -2321,21 +2313,15 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                 DetachedVoxelCluster dc = _detachScratch[i];
                 if (!isCrushMode)
                 {
-                    // Launch lifted slabs upward into the spinning anti-gravity field!
-                    NumVec3 rel = dc.WorldOrigin - centerNum;
-                    NumVec3 swirl = new(-rel.Z, 0f, rel.X);
-                    if (swirl.LengthSquared() > 1e-4f) swirl = NumVec3.Normalize(swirl) * 3.5f;
-                    dc.InitialLinearVelocity = new NumVec3(swirl.X, 8.8f, swirl.Z);
-                    dc.InitialAngularVelocity = new NumVec3(0.8f, 1.9f, 0.6f);
+                    // Pure vertical lift straight UP (zero horizontal drift — 2× upward anti-gravity takes over!)
+                    dc.InitialLinearVelocity = new NumVec3(0f, 5.2f, 0f);
+                    dc.InitialAngularVelocity = new NumVec3(0.35f, 0.25f, -0.35f);
                 }
                 else
                 {
-                    // Slam crushed roof/wall slabs violently straight downward!
-                    NumVec3 rel = dc.WorldOrigin - centerNum;
-                    NumVec3 spread = new(rel.X, 0f, rel.Z);
-                    if (spread.LengthSquared() > 1e-4f) spread = NumVec3.Normalize(spread) * 2.2f;
-                    dc.InitialLinearVelocity = new NumVec3(spread.X, -14.5f, spread.Z);
-                    dc.InitialAngularVelocity = new NumVec3(2.5f, 0.5f, -2.5f);
+                    // Pure vertical crush straight DOWN (zero horizontal spread — 3× downward gravity slams it flat!)
+                    dc.InitialLinearVelocity = new NumVec3(0f, -9.8f, 0f);
+                    dc.InitialAngularVelocity = new NumVec3(0.45f, 0.1f, -0.45f);
                 }
             }
 

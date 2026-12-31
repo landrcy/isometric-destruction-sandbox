@@ -1,15 +1,18 @@
 using System;
+using DestructionSandbox.Core;
+using DestructionSandbox.Data;
 using DestructionSandbox.Tools;
+using DestructionSandbox.Voxel;
 using Godot;
 
 namespace DestructionSandbox.VFX;
 
 /// <summary>
-/// Procedural 3D micro-voxel-stepped Seismic Ravine chasm (-5.25m deep below Y=0):
-///  - Builds two opposing jagged voxel-terraced cliff walls (Left &amp; Right halves) matching
-///    <see cref="EarthquakeMath.EvaluateZigzagOffset"/> on the exact 0.125m grid.
-///  - Stratified concrete top lip -> weathered grey bedrock -> deep basalt strata -> dark abyss floor
-///    with a solid Jolt bottom catcher so falling buildings &amp; bricks pile visibly inside the trench!
+/// Procedural 3D cubic-voxel Seismic Ravine chasm (-5.25m deep below Y=0):
+///  - Builds true 1:1:1 square micro-voxel courses (0.25m x 0.25m x 0.25m — ZERO stretched vertical strips!)
+///    matching <see cref="EarthquakeMath.EvaluateZigzagOffset"/> on the exact voxel grid.
+///  - Samples the active map &amp; lighting mood ground palette (cool blue-grey studio concrete, warm golden concrete,
+///    dark holodeck obsidian, forest grass/soil/stone, or castle masonry) so the carved ravine matches the ground seamlessly!
 ///  - Physically slides open (0 -> 3.5m wide) and slides back shut (3.5m -> 0) as the quake closes &amp; restores!
 /// </summary>
 public partial class EarthquakeRavineNode : Node3D
@@ -24,6 +27,9 @@ public partial class EarthquakeRavineNode : Node3D
     private float _halfLen;
     private float _maxHalfWidth;
     private float _seed;
+    private Color _surfaceColor;
+    private Color _subLayerColor;
+    private Color _deepRockColor;
 
     public void Initialize(Vector3 center, Vector3 faultDir, float halfLen, float maxHalfWidth, float seed)
     {
@@ -31,6 +37,8 @@ public partial class EarthquakeRavineNode : Node3D
         _halfLen = halfLen;
         _maxHalfWidth = maxHalfWidth;
         _seed = seed;
+
+        ResolveGroundPalette(out _surfaceColor, out _subLayerColor, out _deepRockColor);
 
         Vector2 d2 = new(faultDir.X, faultDir.Z);
         if (d2.LengthSquared() < 1e-6f) d2 = Vector2.Right;
@@ -41,12 +49,54 @@ public partial class EarthquakeRavineNode : Node3D
         Position = new Vector3(center.X, 0f, center.Z);
         Basis = new Basis(dir3, Vector3.Up, perp3);
 
-        BuildTerracedVoxelWalls();
+        BuildCubicVoxelWalls();
         BuildAbyssFloorAndParticles();
         SetOpenFraction(0.01f, isClosing: false);
     }
 
-    private void BuildTerracedVoxelWalls()
+    private static void ResolveGroundPalette(out Color surface, out Color subLayer, out Color deepRock)
+    {
+        var services = SandboxServices.Instance;
+        SandboxMapKind map = services?.ActiveMap ?? SandboxMapKind.StudioCity;
+        LightingPresetKind mood = services?.Catalog?.Atmosphere?.LightingPreset ?? LightingPresetKind.DaylightPhotoStudio;
+
+        if (map == SandboxMapKind.ForestValley)
+        {
+            surface = new Color(0.32f, 0.56f, 0.24f);   // Lush grass turf matching ForestValley GrassTop
+            subLayer = new Color(0.41f, 0.29f, 0.19f);  // Rich brown DirtSoil strata
+            deepRock = new Color(0.28f, 0.30f, 0.33f);  // Cool grey bedrock beneath soil
+            return;
+        }
+        if (map == SandboxMapKind.StoneCastle)
+        {
+            surface = new Color(0.54f, 0.56f, 0.54f);   // Weathered castle flagstone
+            subLayer = new Color(0.39f, 0.41f, 0.43f);  // Cut granite blocks
+            deepRock = new Color(0.20f, 0.22f, 0.25f);  // Deep dark fortress bedrock
+            return;
+        }
+
+        // StudioCity / GlassSkyscraper / Showcase Arena: match exact TestbedPlate concrete deck color!
+        switch (mood)
+        {
+            case LightingPresetKind.GoldenHourCinematic:
+                surface = new Color(0.74f, 0.70f, 0.65f);
+                subLayer = new Color(0.56f, 0.53f, 0.50f);
+                deepRock = new Color(0.30f, 0.29f, 0.28f);
+                break;
+            case LightingPresetKind.DarkHolodeck:
+                surface = new Color(0.11f, 0.13f, 0.17f);
+                subLayer = new Color(0.08f, 0.10f, 0.13f);
+                deepRock = new Color(0.04f, 0.05f, 0.07f);
+                break;
+            default: // DaylightPhotoStudio: cool architectural blue-grey concrete (matches u_deck_tint 0.73, 0.77, 0.81)
+                surface = new Color(0.71f, 0.75f, 0.79f);
+                subLayer = new Color(0.54f, 0.58f, 0.63f);
+                deepRock = new Color(0.27f, 0.30f, 0.35f);
+                break;
+        }
+    }
+
+    private void BuildCubicVoxelWalls()
     {
         _leftWallRoot = new Node3D { Name = "RavineLeftVoxelWall" };
         _rightWallRoot = new Node3D { Name = "RavineRightVoxelWall" };
@@ -56,104 +106,174 @@ public partial class EarthquakeRavineNode : Node3D
         var wallMat = new StandardMaterial3D
         {
             VertexColorUseAsAlbedo = true,
-            Roughness = 0.88f,
-            Metallic = 0.04f,
+            Roughness = 0.86f,
+            Metallic = 0.03f,
             CullMode = BaseMaterial3D.CullModeEnum.Disabled
         };
 
-        // Build crisp, stratified 0.25m-stepped micro-voxel rock terraces on BOTH cliff faces!
         var leftSt = new SurfaceTool();
         leftSt.Begin(Mesh.PrimitiveType.Triangles);
         var rightSt = new SurfaceTool();
         rightSt.Begin(Mesh.PrimitiveType.Triangles);
 
-        const float stepAlong = 0.25f; // Exact 2-voxel longitudinal blocks matching EarthquakeMath.EvaluateZigzagOffset!
-        const float depth = EarthquakeMath.RavineDepthMeters;
+        // Exact 1:1:1 CUBIC VOXEL GRID (0.25m x 0.25m x 0.25m) — zero stretched vertical rectangles!
+        const float vox = 0.25f;
+        int numCols = (int)MathF.Ceiling((_halfLen * 2.0f) / vox);
+        int numRows = (int)MathF.Ceiling(EarthquakeMath.RavineDepthMeters / vox); // 21 square courses down to -5.25m
 
-        // 5 stratified depth tiers (top concrete lip -> light stone -> mid rock -> dark slate -> deep basalt)
-        (float yTop, float yBot, float inset, Color col)[] strata =
-        [
-            (-0.01f, -0.50f, 0.00f, new Color(0.62f, 0.63f, 0.64f)), // Cut concrete baseplate lip
-            (-0.50f, -1.50f, 0.125f, new Color(0.46f, 0.43f, 0.39f)), // Weathered upper bedrock
-            (-1.50f, -2.75f, 0.25f, new Color(0.34f, 0.31f, 0.28f)), // Dark fractured subsoil rock
-            (-2.75f, -4.00f, 0.375f, new Color(0.22f, 0.20f, 0.19f)), // Deep granite strata
-            (-4.00f, -depth, 0.50f, new Color(0.11f, 0.10f, 0.10f))   // Shadowy basalt abyss wall
-        ];
+        // Precompute exact cubic-stepped face Z for every (col, row) so neighbor step side-faces are sealed crisply!
+        float[,] leftZ = new float[numCols, numRows];
+        float[,] rightZ = new float[numCols, numRows];
+        bool[] colActive = new bool[numCols];
 
-        for (float a = -_halfLen; a < _halfLen; a += stepAlong)
+        for (int c = 0; c < numCols; c++)
         {
-            float a0 = a;
-            float a1 = MathF.Min(_halfLen, a + stepAlong);
-            float midA = (a0 + a1) * 0.5f;
-
+            float midA = -_halfLen + (c + 0.5f) * vox;
             float peakHalfW = EarthquakeMath.EvaluateHalfWidthAt(midA, _halfLen, _maxHalfWidth);
             if (peakHalfW <= 0.04f) continue;
 
+            colActive[c] = true;
             float zig = EarthquakeMath.EvaluateZigzagOffset(midA, _seed);
-            // Subtle deterministic vertical strata jitter per column so it reads unmistakably like real carved voxels!
-            int h = (int)MathF.Floor(midA * 4.0f) * 73856093 ^ (int)(_seed * 997f);
-            float colJitter = ((h & 3) - 1) * 0.0625f;
+            float taperDelta = peakHalfW - _maxHalfWidth;
 
-            for (int s = 0; s < strata.Length; s++)
+            for (int r = 0; r < numRows; r++)
             {
-                var (yTop, yBot, inset, baseCol) = strata[s];
-                float shade = 0.88f + (((h >> (s * 2)) & 7) / 7.0f) * 0.22f;
-                Color faceCol = new(baseCol.R * shade, baseCol.G * shade, baseCol.B * shade);
-                Color ledgeCol = new(faceCol.R * 1.18f, faceCol.G * 1.18f, faceCol.B * 1.18f);
+                // Natural jagged voxel cliff stepping: steps inward 1 voxel every ~3-4 courses with deterministic rock ledges
+                int h = (c * 73856093) ^ (r * 19349663) ^ (int)(_seed * 997f);
+                int baseStep = r / 4; // 0..5 voxel cubes inward from top to bottom
+                int ledgeNudge = (r >= 2 && (h & 7) == 0) ? 1 : 0;
+                float inset = (baseStep + ledgeNudge) * vox;
 
-                // Left wall sits on +Z side (slides +Z from zig), Right wall sits on -Z side (slides -Z from zig)
-                // We build each wall at local Z = zig ± (peakHalfW - _maxHalfWidth) so when root translates by ±openFrac*_maxHalfWidth,
-                // at openFrac = 1.0 the wall lip sits EXACTLY at zig ± peakHalfW!
-                float taperDelta = peakHalfW - _maxHalfWidth;
-                float zLeftFace = zig + taperDelta - inset + colJitter;
-                float zRightFace = zig - taperDelta + inset - colJitter;
-
-                // Vertical cliff face + horizontal voxel terrace ledge on +Z wall
-                AddQuad(leftSt,
-                    new Vector3(a0, yTop, zLeftFace),
-                    new Vector3(a1, yTop, zLeftFace),
-                    new Vector3(a1, yBot, zLeftFace),
-                    new Vector3(a0, yBot, zLeftFace),
-                    Vector3.Forward, faceCol);
-
-                // Top horizontal ledge step
-                AddQuad(leftSt,
-                    new Vector3(a0, yTop, zLeftFace),
-                    new Vector3(a1, yTop, zLeftFace),
-                    new Vector3(a1, yTop, zLeftFace + 0.55f),
-                    new Vector3(a0, yTop, zLeftFace + 0.55f),
-                    Vector3.Up, ledgeCol);
-
-                // Vertical cliff face + horizontal voxel terrace ledge on -Z wall
-                AddQuad(rightSt,
-                    new Vector3(a1, yTop, zRightFace),
-                    new Vector3(a0, yTop, zRightFace),
-                    new Vector3(a0, yBot, zRightFace),
-                    new Vector3(a1, yBot, zRightFace),
-                    Vector3.Back, faceCol);
-
-                AddQuad(rightSt,
-                    new Vector3(a0, yTop, zRightFace - 0.55f),
-                    new Vector3(a1, yTop, zRightFace - 0.55f),
-                    new Vector3(a1, yTop, zRightFace),
-                    new Vector3(a0, yTop, zRightFace),
-                    Vector3.Up, ledgeCol);
+                leftZ[c, r] = zig + taperDelta - inset;
+                rightZ[c, r] = zig - taperDelta + inset;
             }
         }
 
-        leftSt.GenerateNormals();
-        rightSt.GenerateNormals();
+        for (int c = 0; c < numCols; c++)
+        {
+            if (!colActive[c]) continue;
+            float a0 = -_halfLen + c * vox;
+            float a1 = a0 + vox;
+
+            for (int r = 0; r < numRows; r++)
+            {
+                float yTop = -r * vox;
+                float yBot = -(r + 1) * vox;
+
+                // Ground-matched per-voxel cube color (blends smoothly from exact ground surface -> sub-layer -> deep rock)
+                Color baseCol;
+                if (r <= 1)
+                    baseCol = _surfaceColor;
+                else if (r <= 7)
+                    baseCol = _surfaceColor.Lerp(_subLayerColor, (r - 1) / 6.0f);
+                else
+                    baseCol = _subLayerColor.Lerp(_deepRockColor, Math.Clamp((r - 7) / 13.0f, 0f, 1f));
+
+                // Crisp per-cube micro-variation (like individual poured concrete / stone blocks) + depth ambient darkening
+                int h = (c * 374761393) ^ (r * 668265263) ^ (int)(_seed * 409f);
+                float cubeVar = 0.93f + ((h & 15) / 15.0f) * 0.14f;
+                float depthAo = 1.0f - (r / (float)numRows) * 0.42f;
+                Color frontCol = ScaleColor(baseCol, cubeVar * depthAo * 0.90f);
+                Color sideCol = ScaleColor(baseCol, cubeVar * depthAo * 0.78f);
+                Color topCol = ScaleColor(baseCol, cubeVar * depthAo * 1.06f);
+
+                // --- LEFT WALL (+Z side, facing -Z) ---
+                float zl = leftZ[c, r];
+                // 1) Square 0.25x0.25 front face of this voxel cube
+                AddQuad(leftSt,
+                    new Vector3(a0, yTop, zl),
+                    new Vector3(a1, yTop, zl),
+                    new Vector3(a1, yBot, zl),
+                    new Vector3(a0, yBot, zl),
+                    Vector3.Forward, frontCol);
+
+                // 2) Top horizontal 0.25x0.25 ledge face whenever this voxel juts out further than the voxel above it
+                float zlAbove = r > 0 ? leftZ[c, r - 1] : zl + vox;
+                if (r > 0 && zl < zlAbove - 0.01f)
+                {
+                    AddQuad(leftSt,
+                        new Vector3(a0, yTop, zl),
+                        new Vector3(a1, yTop, zl),
+                        new Vector3(a1, yTop, zlAbove),
+                        new Vector3(a0, yTop, zlAbove),
+                        Vector3.Up, topCol);
+                }
+
+                // 3) Side step faces against adjacent columns (c-1 and c+1) so jagged turns are 100% crisp 3D cubes!
+                if (c > 0 && colActive[c - 1] && leftZ[c - 1, r] > zl + 0.01f)
+                {
+                    float zn = leftZ[c - 1, r];
+                    AddQuad(leftSt,
+                        new Vector3(a0, yTop, zn),
+                        new Vector3(a0, yTop, zl),
+                        new Vector3(a0, yBot, zl),
+                        new Vector3(a0, yBot, zn),
+                        Vector3.Left, sideCol);
+                }
+                if (c + 1 < numCols && colActive[c + 1] && leftZ[c + 1, r] > zl + 0.01f)
+                {
+                    float zn = leftZ[c + 1, r];
+                    AddQuad(leftSt,
+                        new Vector3(a1, yTop, zl),
+                        new Vector3(a1, yTop, zn),
+                        new Vector3(a1, yBot, zn),
+                        new Vector3(a1, yBot, zl),
+                        Vector3.Right, sideCol);
+                }
+
+                // --- RIGHT WALL (-Z side, facing +Z) ---
+                float zr = rightZ[c, r];
+                AddQuad(rightSt,
+                    new Vector3(a1, yTop, zr),
+                    new Vector3(a0, yTop, zr),
+                    new Vector3(a0, yBot, zr),
+                    new Vector3(a1, yBot, zr),
+                    Vector3.Back, frontCol);
+
+                float zrAbove = r > 0 ? rightZ[c, r - 1] : zr - vox;
+                if (r > 0 && zr > zrAbove + 0.01f)
+                {
+                    AddQuad(rightSt,
+                        new Vector3(a0, yTop, zrAbove),
+                        new Vector3(a1, yTop, zrAbove),
+                        new Vector3(a1, yTop, zr),
+                        new Vector3(a0, yTop, zr),
+                        Vector3.Up, topCol);
+                }
+
+                if (c > 0 && colActive[c - 1] && rightZ[c - 1, r] < zr - 0.01f)
+                {
+                    float zn = rightZ[c - 1, r];
+                    AddQuad(rightSt,
+                        new Vector3(a0, yTop, zr),
+                        new Vector3(a0, yTop, zn),
+                        new Vector3(a0, yBot, zn),
+                        new Vector3(a0, yBot, zr),
+                        Vector3.Left, sideCol);
+                }
+                if (c + 1 < numCols && colActive[c + 1] && rightZ[c + 1, r] < zr - 0.01f)
+                {
+                    float zn = rightZ[c + 1, r];
+                    AddQuad(rightSt,
+                        new Vector3(a1, yTop, zn),
+                        new Vector3(a1, yTop, zr),
+                        new Vector3(a1, yBot, zr),
+                        new Vector3(a1, yBot, zn),
+                        Vector3.Right, sideCol);
+                }
+            }
+        }
 
         _leftWallRoot.AddChild(new MeshInstance3D
         {
-            Name = "LeftVoxelTerraces",
+            Name = "LeftCubicVoxelWall",
             Mesh = leftSt.Commit(),
             MaterialOverride = wallMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
         });
         _rightWallRoot.AddChild(new MeshInstance3D
         {
-            Name = "RightVoxelTerraces",
+            Name = "RightCubicVoxelWall",
             Mesh = rightSt.Commit(),
             MaterialOverride = wallMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
@@ -164,11 +284,10 @@ public partial class EarthquakeRavineNode : Node3D
     {
         float depth = EarthquakeMath.RavineDepthMeters;
 
-        // Deep dark shadow abyss floor at Y = -5.25m (prevents seeing empty sky through the chasm!)
         var abyssMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            AlbedoColor = new Color(0.05f, 0.045f, 0.045f)
+            AlbedoColor = ScaleColor(_deepRockColor, 0.28f)
         };
         _abyssFloor = new MeshInstance3D
         {
@@ -180,7 +299,6 @@ public partial class EarthquakeRavineNode : Node3D
         };
         AddChild(_abyssFloor);
 
-        // Solid Jolt floor catcher at Y = -5.25m so falling bricks & wall chunks visibly pile inside the ravine!
         _abyssColliderBody = new StaticBody3D
         {
             Name = "RavineAbyssCollider",
@@ -194,7 +312,7 @@ public partial class EarthquakeRavineNode : Node3D
         });
         AddChild(_abyssColliderBody);
 
-        // Billowing seismic concrete & rock dust rising along the tearing fault line
+        // Ground-matched seismic dust rising along the tearing fault line
         var dustMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -203,10 +321,10 @@ public partial class EarthquakeRavineNode : Node3D
         };
         var dustGrad = new Gradient();
         dustGrad.SetOffset(0, 0.0f);
-        dustGrad.SetColor(0, new Color(0.72f, 0.68f, 0.62f, 0.56f));
+        dustGrad.SetColor(0, new Color(_surfaceColor.R, _surfaceColor.G, _surfaceColor.B, 0.54f));
         dustGrad.SetOffset(1, 0.65f);
-        dustGrad.SetColor(1, new Color(0.54f, 0.50f, 0.46f, 0.28f));
-        dustGrad.AddPoint(1.0f, new Color(0.45f, 0.42f, 0.40f, 0.0f));
+        dustGrad.SetColor(1, new Color(_subLayerColor.R, _subLayerColor.G, _subLayerColor.B, 0.26f));
+        dustGrad.AddPoint(1.0f, new Color(_subLayerColor.R, _subLayerColor.G, _subLayerColor.B, 0.0f));
 
         _rimDust = new CpuParticles3D
         {
@@ -215,22 +333,22 @@ public partial class EarthquakeRavineNode : Node3D
             Lifetime = 2.6f,
             Emitting = true,
             LocalCoords = true,
-            Mesh = new SphereMesh { Radius = 0.24f, Height = 0.48f, RadialSegments = 8, Rings = 5, Material = dustMat },
+            Mesh = new SphereMesh { Radius = 0.22f, Height = 0.44f, RadialSegments = 8, Rings = 5, Material = dustMat },
             EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
-            EmissionBoxExtents = new Vector3(_halfLen * 0.92f, 0.25f, 1.25f),
+            EmissionBoxExtents = new Vector3(_halfLen * 0.92f, 0.22f, 1.20f),
             Direction = Vector3.Up,
-            Spread = 42f,
+            Spread = 38f,
             Gravity = new Vector3(0f, 0.45f, 0f),
             InitialVelocityMin = 1.2f,
-            InitialVelocityMax = 3.8f,
+            InitialVelocityMax = 3.6f,
             ScaleAmountMin = 0.7f,
-            ScaleAmountMax = 2.1f,
+            ScaleAmountMax = 2.0f,
             ColorRamp = dustGrad,
             Position = new Vector3(0f, 0.12f, 0f)
         };
         AddChild(_rimDust);
 
-        // Jumping voxel rock pebbles & concrete chips bouncing up from the seismic fissure!
+        // Jumping ground-colored square voxel pebbles bouncing out of the seismic fissure
         var pebbleMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -245,15 +363,15 @@ public partial class EarthquakeRavineNode : Node3D
             LocalCoords = true,
             Mesh = new BoxMesh { Size = new Vector3(0.14f, 0.14f, 0.14f), Material = pebbleMat },
             EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
-            EmissionBoxExtents = new Vector3(_halfLen * 0.88f, 0.15f, 1.15f),
+            EmissionBoxExtents = new Vector3(_halfLen * 0.88f, 0.15f, 1.10f),
             Direction = Vector3.Up,
-            Spread = 52f,
+            Spread = 48f,
             Gravity = new Vector3(0f, -12.5f, 0f),
             InitialVelocityMin = 3.5f,
-            InitialVelocityMax = 8.5f,
+            InitialVelocityMax = 8.2f,
             ScaleAmountMin = 0.55f,
-            ScaleAmountMax = 1.45f,
-            Color = new Color(0.56f, 0.53f, 0.49f),
+            ScaleAmountMax = 1.40f,
+            Color = _subLayerColor,
             Position = new Vector3(0f, 0.08f, 0f)
         };
         AddChild(_pebbleSpray);
@@ -271,11 +389,13 @@ public partial class EarthquakeRavineNode : Node3D
         _rightWallRoot.Visible = visibleChasm;
         _abyssFloor.Visible = visibleChasm;
 
-        // Burst dust & pebbles actively during opening AND closing tectonic grinding!
         bool grinding = (f > 0.04f && f < 0.98f) || isClosing;
         _rimDust.Emitting = grinding;
         _pebbleSpray.Emitting = grinding;
     }
+
+    private static Color ScaleColor(Color c, float s) =>
+        new(Math.Clamp(c.R * s, 0f, 1f), Math.Clamp(c.G * s, 0f, 1f), Math.Clamp(c.B * s, 0f, 1f));
 
     private static void AddQuad(
         SurfaceTool st,
