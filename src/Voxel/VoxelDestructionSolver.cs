@@ -2419,6 +2419,180 @@ public static class VoxelDestructionSolver
         return detachedTotal;
     }
 
+    /// <summary>
+    /// Surgical Plasma Saw capsule cut along [<paramref name="segmentStart"/>, <paramref name="segmentEnd"/>].
+    /// Vaporizes voxels inside <paramref name="kerfRadiusMeters"/> according to each material's thermal cut
+    /// resistance (Glass instant -> Wood fast + ignites -> Brick/Concrete sparks -> StructuralSteel slow but cuttable!),
+    /// scorches/chars the surviving kerf border, and logs every mutation for 100% lossless Time Rewind.
+    /// </summary>
+    public static int ApplyPlasmaSawCut(
+        VoxelWorldCore world,
+        Vector3 segmentStart,
+        Vector3 segmentEnd,
+        float kerfRadiusMeters,
+        float plasmaEnergy,
+        float simTime,
+        out VoxelMaterial dominantCutMaterial,
+        out int scorchedEdgeCount,
+        out int damagedSurvivingCount,
+        List<VoxelCoord>? outBrokenGlassCoords = null,
+        List<VoxelCoord>? outIgnitedCoords = null)
+    {
+        dominantCutMaterial = VoxelMaterial.Air;
+        scorchedEdgeCount = 0;
+        damagedSurvivingCount = 0;
+
+        if (kerfRadiusMeters <= 0.04f || plasmaEnergy <= 0f)
+            return 0;
+
+        float scorchRadius = kerfRadiusMeters + DestructionSandbox.Tools.PlasmaSawMath.ScorchBorderExtraMeters;
+        float kerfSq = kerfRadiusMeters * kerfRadiusMeters;
+        float scorchSq = scorchRadius * scorchRadius;
+
+        Vector3 bbMin = Vector3.Min(segmentStart, segmentEnd) - new Vector3(scorchRadius);
+        Vector3 bbMax = Vector3.Max(segmentStart, segmentEnd) + new Vector3(scorchRadius);
+
+        int minVx = Math.Max(VoxelConstants.MinVoxelX, (int)MathF.Floor(bbMin.X * VoxelConstants.InvVoxelSize));
+        int maxVx = Math.Min(VoxelConstants.MaxVoxelX, (int)MathF.Ceiling(bbMax.X * VoxelConstants.InvVoxelSize));
+        int minVy = Math.Max(VoxelConstants.MinVoxelY, (int)MathF.Floor(bbMin.Y * VoxelConstants.InvVoxelSize));
+        int maxVy = Math.Min(VoxelConstants.MaxVoxelY, (int)MathF.Ceiling(bbMax.Y * VoxelConstants.InvVoxelSize));
+        int minVz = Math.Max(VoxelConstants.MinVoxelZ, (int)MathF.Floor(bbMin.Z * VoxelConstants.InvVoxelSize));
+        int maxVz = Math.Min(VoxelConstants.MaxVoxelZ, (int)MathF.Ceiling(bbMax.Z * VoxelConstants.InvVoxelSize));
+
+        if (minVx > maxVx || minVy > maxVy || minVz > maxVz)
+            return 0;
+
+        int minCx = minVx >> VoxelConstants.ChunkShift;
+        int maxCx = maxVx >> VoxelConstants.ChunkShift;
+        int minCy = minVy >> VoxelConstants.ChunkShift;
+        int maxCy = maxVy >> VoxelConstants.ChunkShift;
+        int minCz = minVz >> VoxelConstants.ChunkShift;
+        int maxCz = maxVz >> VoxelConstants.ChunkShift;
+
+        Span<int> matHistogram = stackalloc int[32];
+        int vaporized = 0;
+
+        for (int cz = minCz; cz <= maxCz; cz++)
+        {
+            for (int cy = minCy; cy <= maxCy; cy++)
+            {
+                for (int cx = minCx; cx <= maxCx; cx++)
+                {
+                    var cc = new ChunkCoord(cx, cy, cz);
+                    if (!world.TryGetChunk(cc, out VoxelChunk chunk) || chunk.SolidCount <= 0)
+                        continue;
+
+                    int baseX = cx << VoxelConstants.ChunkShift;
+                    int baseY = cy << VoxelConstants.ChunkShift;
+                    int baseZ = cz << VoxelConstants.ChunkShift;
+
+                    int lxStart = Math.Max(0, minVx - baseX);
+                    int lxEnd = Math.Min(VoxelConstants.ChunkMask, maxVx - baseX);
+                    int lyStart = Math.Max(chunk.MinLocalY, minVy - baseY);
+                    int lyEnd = Math.Min(chunk.MaxLocalY, maxVy - baseY);
+                    int lzStart = Math.Max(0, minVz - baseZ);
+                    int lzEnd = Math.Min(VoxelConstants.ChunkMask, maxVz - baseZ);
+                    if (lyStart > lyEnd) continue;
+
+                    VoxelCell[] cells = chunk.Cells;
+                    for (int lz = lzStart; lz <= lzEnd; lz++)
+                    {
+                        int vz = baseZ + lz;
+                        int zBase = lz << (VoxelConstants.ChunkShift * 2);
+                        for (int ly = lyStart; ly <= lyEnd; ly++)
+                        {
+                            int vy = baseY + ly;
+                            int yBase = zBase | (ly << VoxelConstants.ChunkShift);
+                            for (int lx = lxStart; lx <= lxEnd; lx++)
+                            {
+                                VoxelCell cell = cells[yBase | lx];
+                                if (!cell.IsSolid) continue;
+
+                                var coord = new VoxelCoord(baseX + lx, vy, vz);
+                                Vector3 center = VoxelConstants.VoxelCenterToWorld(coord);
+                                float dSq = DestructionSandbox.Tools.PlasmaSawMath.DistancePointToSegmentSq(
+                                    center, segmentStart, segmentEnd, out _);
+                                if (dSq > scorchSq) continue;
+
+                                int matIdx = (int)cell.Material;
+
+                                if (dSq <= kerfSq)
+                                {
+                                    float dist = MathF.Sqrt(dSq);
+                                    float falloff = Math.Clamp(1.16f - (dist / kerfRadiusMeters) * 0.44f, 0.38f, 1.0f);
+                                    int dmg = DestructionSandbox.Tools.PlasmaSawMath.ComputeVoxelHpDamage(
+                                        cell.Material, plasmaEnergy, falloff);
+
+                                    if (matIdx > 0 && matIdx < 32)
+                                        matHistogram[matIdx] += 2;
+
+                                    if (cell.Material == VoxelMaterial.Glass || cell.Hp <= dmg)
+                                    {
+                                        if (cell.Material == VoxelMaterial.Glass)
+                                            outBrokenGlassCoords?.Add(coord);
+
+                                        world.SetVoxel(coord, VoxelCell.Air, recordMutation: true, simTime);
+                                        vaporized++;
+                                    }
+                                    else
+                                    {
+                                        VoxelCell damaged = cell;
+                                        damaged.Hp = (byte)Math.Max(1, cell.Hp - dmg);
+                                        damaged.SootLevel = (int)Math.Max(damaged.SootLevel, 2);
+                                        damaged.CharLevel = (int)Math.Max(damaged.CharLevel, 6);
+                                        damaged.Heat = 255;
+                                        world.SetVoxel(coord, damaged, recordMutation: true, simTime);
+                                        damagedSurvivingCount++;
+                                    }
+                                }
+                                else
+                                {
+                                    // Surviving thermal scorch rim directly bordering the plasma kerf
+                                    bool flammable = DestructionSandbox.Tools.PlasmaSawMath.ShouldPlasmaIgnite(cell.Material);
+                                    VoxelCell scorched = cell;
+                                    int targetChar = flammable ? 10 : 4;
+                                    int targetSoot = flammable ? 3 : 2;
+                                    byte targetHeat = flammable ? (byte)255 : (byte)190;
+
+                                    bool changed = false;
+                                    if (scorched.CharLevel < targetChar) { scorched.CharLevel = targetChar; changed = true; }
+                                    if (scorched.SootLevel < targetSoot) { scorched.SootLevel = targetSoot; changed = true; }
+                                    if (scorched.Heat < targetHeat) { scorched.Heat = targetHeat; changed = true; }
+                                    if (flammable && !scorched.IsBurning)
+                                    {
+                                        scorched.IsBurning = true;
+                                        outIgnitedCoords?.Add(coord);
+                                        changed = true;
+                                    }
+
+                                    if (changed)
+                                    {
+                                        world.SetVoxel(coord, scorched, recordMutation: true, simTime);
+                                        scorchedEdgeCount++;
+                                        if (matIdx > 0 && matIdx < 32)
+                                            matHistogram[matIdx] += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        int bestCount = 0;
+        for (int m = 1; m < 32; m++)
+        {
+            if (matHistogram[m] > bestCount)
+            {
+                bestCount = matHistogram[m];
+                dominantCutMaterial = (VoxelMaterial)m;
+            }
+        }
+
+        return vaporized;
+    }
+
     internal static uint HashUInt(VoxelCoord c)
     {
         unchecked

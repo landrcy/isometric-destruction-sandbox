@@ -207,11 +207,13 @@ public partial class SandboxBootstrapper : Node3D
         string? weaponsVerifyDir = ParseCliDirArg("--verify-weapons-shots");
         string? molotovVideoDir = ParseCliDirArg("--record-video-molotov");
         string? godHandArenaVideoDir = ParseCliDirArg("--record-video-godhand-arena");
+        string? plasmaSawVideoDir = ParseCliDirArg("--record-video-plasmasaw");
         string? mapsFeaturesVideoDir = ParseCliDirArg("--record-video-maps-features");
         bool isWeaponsShowcaseLaunch = !string.IsNullOrWhiteSpace(weaponsVideoDir) || !string.IsNullOrWhiteSpace(weaponsVerifyDir);
         bool isMolotovShowcaseLaunch = !isWeaponsShowcaseLaunch && !string.IsNullOrWhiteSpace(molotovVideoDir);
         bool isGodHandArenaLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !string.IsNullOrWhiteSpace(godHandArenaVideoDir);
-        bool isMapsFeaturesLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !string.IsNullOrWhiteSpace(mapsFeaturesVideoDir);
+        bool isPlasmaSawLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !string.IsNullOrWhiteSpace(plasmaSawVideoDir);
+        bool isMapsFeaturesLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !isPlasmaSawLaunch && !string.IsNullOrWhiteSpace(mapsFeaturesVideoDir);
         if (isWeaponsShowcaseLaunch)
         {
             _videoWeaponsChapter = ParseCliIntArg("--weapons-chapter", 0);
@@ -226,6 +228,11 @@ public partial class SandboxBootstrapper : Node3D
         {
             _videoGodHandChapter = ParseCliIntArg("--godhand-chapter", 0);
             InitializeSingleWeaponShowcaseArena(services, ToolKind.GodHand);
+        }
+        else if (isPlasmaSawLaunch)
+        {
+            _videoPlasmaSawChapter = ParseCliIntArg("--plasmasaw-chapter", 0);
+            InitializeSingleWeaponShowcaseArena(services, ToolKind.PlasmaSaw);
         }
         else if (isMapsFeaturesLaunch)
         {
@@ -310,6 +317,23 @@ public partial class SandboxBootstrapper : Node3D
             services.ApplyQualityTier(QualityTier.High);
             ApplySoftwareCaptureRenderBoost();
             GD.Print($"[SandboxBootstrapper] God Hand Standardized Arena Showcase capture armed (chapter={_videoGodHandChapter}, {_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
+            return;
+        }
+
+        if (isPlasmaSawLaunch)
+        {
+            _recordVideoDir = plasmaSawVideoDir;
+            Directory.CreateDirectory(_recordVideoDir!);
+            _recordingVideo = true;
+            _videoPlasmaSawMode = true;
+            _videoTargetFrames = GetPlasmaSawChapterFrameCount(_videoPlasmaSawChapter);
+            _videoFrame = 0;
+            _videoSavedFrames = 0;
+            services.SuppressToolHoverPreviews = true;
+            services.Governor.AutoGovernorEnabled = false;
+            services.ApplyQualityTier(QualityTier.High);
+            ApplySoftwareCaptureRenderBoost();
+            GD.Print($"[SandboxBootstrapper] Plasma Saw Standardized Arena Showcase capture armed (chapter={_videoPlasmaSawChapter}, {_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
             return;
         }
 
@@ -821,6 +845,10 @@ public partial class SandboxBootstrapper : Node3D
         else if (_videoGodHandArenaMode)
         {
             StepGodHandArenaVideoTimeline(services, f);
+        }
+        else if (_videoPlasmaSawMode)
+        {
+            StepPlasmaSawVideoTimeline(services, f);
         }
         else if (_videoMapsFeaturesMode)
         {

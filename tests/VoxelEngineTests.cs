@@ -1642,5 +1642,137 @@ public static class VoxelEngineTests
 
             return $"stressCells={stressMap.Count:N0} (plaza={plazaStress:F2}, balcony={balconyStress:F2}), UV2 preserved all 5 natural materials (15..19) + stress buckets";
         });
+
+        // ---------------------------------------------------------------------
+        // Test 52: Plasma Saw — Material Hierarchy, Surgical Wall Split, Steel Sever, Wood Ignite, Glass Seeds & Rewind
+        // ---------------------------------------------------------------------
+        runner.Run(Suite, "PlasmaSaw_MaterialCutHierarchy_SteelSever_WoodIgnite_GlassSeeds_WallSplitAndRewind", () =>
+        {
+            // 1. Verify monotonic thermal resistance hierarchy
+            float rGlass = DestructionSandbox.Tools.PlasmaSawMath.GetThermalCutResistance(VoxelMaterial.Glass);
+            float rWood = DestructionSandbox.Tools.PlasmaSawMath.GetThermalCutResistance(VoxelMaterial.WoodPlank);
+            float rBrick = DestructionSandbox.Tools.PlasmaSawMath.GetThermalCutResistance(VoxelMaterial.Brick);
+            float rConc = DestructionSandbox.Tools.PlasmaSawMath.GetThermalCutResistance(VoxelMaterial.Concrete);
+            float rSteel = DestructionSandbox.Tools.PlasmaSawMath.GetThermalCutResistance(VoxelMaterial.StructuralSteel);
+            Assert.True(rGlass < rWood && rWood < rBrick && rBrick < rConc && rConc < rSteel,
+                $"Thermal resistance must satisfy Glass < Wood < Brick < Concrete < Steel ({rGlass}, {rWood}, {rBrick}, {rConc}, {rSteel})");
+
+            // 2. Slice horizontally straight through a 16x16x2 Brick wall at mid-height -> upper half must cleanly detach!
+            var world = new VoxelWorldCore();
+            for (int vy = 0; vy < 16; vy++)
+                for (int vx = 0; vx < 16; vx++)
+                    for (int vz = 0; vz < 2; vz++)
+                        world.SetVoxel(new VoxelCoord(vx, vy, vz), VoxelCell.Create(VoxelMaterial.Brick));
+
+            // Stamp flanking WoodPlank, Glass, and StructuralSteel test pillars
+            for (int vy = 0; vy < 12; vy++)
+            {
+                for (int dx = 0; dx < 4; dx++)
+                {
+                    world.SetVoxel(new VoxelCoord(24 + dx, vy, 0), VoxelCell.Create(VoxelMaterial.WoodPlank));
+                    world.SetVoxel(new VoxelCoord(24 + dx, vy, 1), VoxelCell.Create(VoxelMaterial.WoodPlank));
+                    world.SetVoxel(new VoxelCoord(34 + dx, vy, 0), VoxelCell.Create(VoxelMaterial.Glass));
+                    world.SetVoxel(new VoxelCoord(44 + dx, vy, 0), VoxelCell.Create(VoxelMaterial.StructuralSteel));
+                    world.SetVoxel(new VoxelCoord(44 + dx, vy, 1), VoxelCell.Create(VoxelMaterial.StructuralSteel));
+                }
+            }
+
+            int initSolid = world.SolidVoxelCount;
+            var glassSeeds = new List<VoxelCoord>();
+            var woodIgnited = new List<VoxelCoord>();
+
+            // Sweep a horizontal plasma kerf across the Brick wall (vy = 7 -> y = 0.9375m)
+            int brickCut = 0;
+            int brickScorched = 0;
+            for (int sx = 0; sx <= 16; sx += 2)
+            {
+                float wx = sx * VoxelConstants.VoxelSize;
+                brickCut += VoxelDestructionSolver.ApplyPlasmaSawCut(
+                    world,
+                    new Vector3(wx, 0.94f, -0.25f),
+                    new Vector3(wx, 0.94f, 0.75f),
+                    DestructionSandbox.Tools.PlasmaSawMath.PrecisionKerfRadiusMeters,
+                    plasmaEnergy: 260f,
+                    simTime: 1.0f,
+                    out _,
+                    out int sc,
+                    out _,
+                    outBrokenGlassCoords: glassSeeds,
+                    outIgnitedCoords: woodIgnited);
+                brickScorched += sc;
+            }
+            Assert.Greater(brickCut, 60, $"Brick wall horizontal plasma kerf must vaporize a clean slot (got {brickCut})");
+            Assert.Greater(brickScorched, 16, $"Brick kerf rim must be thermally scorched (got {brickScorched})");
+
+            var detachedBrick = new List<DetachedVoxelCluster>();
+            int detachedTopVoxels = VoxelStructuralSolver.SolveConnectivity(world, world.DirtyChunks, 1.0f, detachedBrick);
+            Assert.Greater(detachedTopVoxels, 120, $"Upper half of sliced Brick wall must detach cleanly (got {detachedTopVoxels})");
+
+            // Cut WoodPlank pillar -> must ignite surviving adjacent wood voxels!
+            int woodCut = VoxelDestructionSolver.ApplyPlasmaSawCut(
+                world,
+                new Vector3(3.25f, 0.75f, -0.25f),
+                new Vector3(3.25f, 0.75f, 0.75f),
+                0.28f,
+                plasmaEnergy: 240f,
+                simTime: 1.5f,
+                out VoxelMaterial woodDom,
+                out _,
+                out _,
+                outIgnitedCoords: woodIgnited);
+            Assert.Greater(woodCut, 8, "WoodPlank must slice fast");
+            Assert.Equal(VoxelMaterial.WoodPlank, woodDom, "Dominant cut material on wood pillar");
+            Assert.Greater(woodIgnited.Count, 4, $"Plasma cut must ignite bordering WoodPlank voxels (got {woodIgnited.Count})");
+
+            // Touch Glass pillar -> must collect glass cascade seeds immediately!
+            int glassCut = VoxelDestructionSolver.ApplyPlasmaSawCut(
+                world,
+                new Vector3(4.50f, 0.75f, -0.25f),
+                new Vector3(4.50f, 0.75f, 0.75f),
+                0.24f,
+                plasmaEnergy: 120f,
+                simTime: 2.0f,
+                out _,
+                out _,
+                out _,
+                outBrokenGlassCoords: glassSeeds);
+            Assert.Greater(glassCut, 4, "Glass must vaporize instantaneously");
+            Assert.Greater(glassSeeds.Count, 4, $"Plasma cut on glass must emit cascade seeds (got {glassSeeds.Count})");
+
+            // Sustained plasma cut on StructuralSteel -> first low-energy pass weakens HP, sustained passes sever steel cleanly!
+            int steelPass1 = VoxelDestructionSolver.ApplyPlasmaSawCut(
+                world,
+                new Vector3(5.75f, 0.75f, -0.25f),
+                new Vector3(5.75f, 0.75f, 0.75f),
+                0.30f,
+                plasmaEnergy: 140f,
+                simTime: 2.5f,
+                out _,
+                out _,
+                out int steelDamaged);
+            Assert.Greater(steelDamaged, 4, $"Single low-energy pass on StructuralSteel should weaken surviving steel voxels first (damaged={steelDamaged})");
+
+            int steelSevered = steelPass1;
+            for (int p = 0; p < 4; p++)
+            {
+                steelSevered += VoxelDestructionSolver.ApplyPlasmaSawCut(
+                    world,
+                    new Vector3(5.75f, 0.75f, -0.25f),
+                    new Vector3(5.75f, 0.75f, 0.75f),
+                    0.30f,
+                    plasmaEnergy: 260f,
+                    simTime: 2.6f + p * 0.1f,
+                    out _,
+                    out _,
+                    out _);
+            }
+            Assert.Greater(steelSevered, 12, $"Sustained plasma heat must cleanly sever StructuralSteel (severed={steelSevered})");
+
+            // Lossless Time Rewind restores every single sliced, scorched, and detached voxel!
+            world.CommitAtTime(0.5f);
+            Assert.Equal(initSolid, world.SolidVoxelCount, "Time Rewind must restore 100% of plasma-cut voxels");
+
+            return $"brickCut={brickCut} (topDetached={detachedTopVoxels}, scorched={brickScorched}), woodIgnited={woodIgnited.Count}, glassSeeds={glassSeeds.Count}, steelDamaged={steelDamaged}->severed={steelSevered}, 100% rewind";
+        });
     }
 }

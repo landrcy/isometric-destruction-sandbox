@@ -958,6 +958,106 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         return ok;
     }
 
+    public int ApplyPlasmaSawCut(
+        Vector3 segmentStart,
+        Vector3 segmentEnd,
+        float kerfRadiusMeters,
+        float plasmaEnergy,
+        out VoxelMaterial dominantMaterial,
+        out int damagedSurvivingVoxels,
+        bool solveConnectivityNow = true)
+    {
+        dominantMaterial = VoxelMaterial.Air;
+        damagedSurvivingVoxels = 0;
+        if (IsRewindingNow())
+            return 0;
+
+        _brokenGlassScratch.Clear();
+        var ignitedCoords = new List<VoxelCoord>(24);
+
+        int vaporized = VoxelDestructionSolver.ApplyPlasmaSawCut(
+            World,
+            ToNum(segmentStart),
+            ToNum(segmentEnd),
+            kerfRadiusMeters,
+            plasmaEnergy,
+            _simTime,
+            out dominantMaterial,
+            out _,
+            out damagedSurvivingVoxels,
+            outBrokenGlassCoords: _brokenGlassScratch,
+            outIgnitedCoords: ignitedCoords);
+
+        // Cascade connected glass panes cleanly when the plasma blade touches a window!
+        if (_brokenGlassScratch.Count > 0)
+        {
+            Vector3 cutDir = (segmentEnd - segmentStart);
+            Vector3 pushDir = cutDir.LengthSquared() > 1e-4f ? cutDir.Normalized() : Vector3.Forward;
+            QueueConnectedGlassCascade(_brokenGlassScratch, segmentStart, pushDir, impulseSpeed: 5.4f);
+        }
+
+        // Ignite flammable timber/foliage voxels bordering the superheated plasma kerf!
+        if (ignitedCoords.Count > 0)
+        {
+            Vector3 mid = (segmentStart + segmentEnd) * 0.5f;
+            Fire.IgniteArea(World, ToNum(mid), MathF.Max(0.45f, kerfRadiusMeters + 0.35f), heatIntensity: 2.2f, _simTime);
+            SandboxServices.Instance?.ElementalFire?.IgniteAt(segmentStart, radius: MathF.Max(0.85f, kerfRadiusMeters * 2.8f), heatAmount: 1.55f);
+        }
+
+        // Cut / ablate any loose dynamic voxel chunks along the blade path too
+        Vector3 cutMid = (segmentStart + segmentEnd) * 0.5f;
+        float halfLen = segmentStart.DistanceTo(segmentEnd) * 0.5f;
+        int debrisHit = ApplyDamageToDebrisAt(
+            cutMid,
+            MathF.Min(2.4f, halfLen + kerfRadiusMeters + 0.35f),
+            damage: MathF.Min(160f, plasmaEnergy * 0.45f),
+            impulseForce: 4.5f,
+            allowInstantPulverize: false);
+
+        // Superheat nearby explosive barrels & trigger sympathetic C4 charges!
+        SandboxServices.Instance?.Props?.ApplyHeatToProps(segmentStart, MathF.Max(1.35f, kerfRadiusMeters * 3.5f), heat: 3.2f);
+        DestructionSandbox.Tools.ToolController.Instance?.C4?.ApplyExternalForce(
+            segmentStart, MathF.Max(0.9f, kerfRadiusMeters * 2.4f), forceStrength: 180f);
+
+        if (vaporized > 0 || damagedSurvivingVoxels > 0 || World.DirtyChunks.Count > 0)
+        {
+            if (solveConnectivityNow && vaporized > 0)
+            {
+                _detachScratch.Clear();
+                VoxelStructuralSolver.SolveConnectivity(
+                    World,
+                    World.DirtyChunks,
+                    _simTime,
+                    _detachScratch,
+                    recentVoidCenter: ToNum(segmentStart));
+                if (_detachScratch.Count > 0)
+                    SpawnIslandsFromClusters(_detachScratch);
+                _pressureSolveRequested = true;
+            }
+
+            // Emit subtle material-colored vaporization dust wisps
+            if (vaporized > 0 && dominantMaterial != VoxelMaterial.Air)
+            {
+                NumVec3 tint = VoxelMaterialTable.GetDustTint(dominantMaterial);
+                Vector3 dustNormal = (segmentStart - segmentEnd).LengthSquared() > 1e-4f
+                    ? (segmentStart - segmentEnd).Normalized()
+                    : Vector3.Up;
+                SandboxServices.Instance?.ElementalFire?.SpawnFractureDustParticles(
+                    segmentStart,
+                    dustNormal,
+                    new Color(tint.X, tint.Y, tint.Z, 1.0f),
+                    count: Math.Clamp(2 + vaporized / 6, 2, 10),
+                    spreadRadius: MathF.Max(0.22f, kerfRadiusMeters),
+                    speedScale: 0.72f);
+            }
+
+            RebuildDirtyChunks(24);
+            OccupancyDirty = true;
+        }
+
+        return vaporized + debrisHit;
+    }
+
     public bool IsStaticVoxelSolidAt(Vector3 worldPos)
     {
         VoxelCoord c = VoxelConstants.WorldToVoxel(ToNum(worldPos));

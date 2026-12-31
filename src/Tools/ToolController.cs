@@ -31,6 +31,7 @@ public partial class ToolController : Node3D
     private DynamiteTool _dynamiteTool = null!;
     private AntimatterTool _antimatterTool = null!;
     private MolotovTool _molotovTool = null!;
+    private PlasmaSawTool _plasmaSawTool = null!;
 
     private IDemolitionTool? _activeHandler;
     private PropManager? _boundPropManager;
@@ -43,6 +44,7 @@ public partial class ToolController : Node3D
     public DynamiteTool Dynamite => _dynamiteTool;
     public AntimatterTool Antimatter => _antimatterTool;
     public MolotovTool Molotov => _molotovTool;
+    public PlasmaSawTool PlasmaSaw => _plasmaSawTool;
     public int ArmedC4Count => (_c4Tool?.ArmedCount ?? 0) + (_barrelTool?.PlacedBarrelCount ?? 0);
     public event Action<int>? ArmedC4CountChanged;
 
@@ -65,6 +67,7 @@ public partial class ToolController : Node3D
         _dynamiteTool = new DynamiteTool();
         _antimatterTool = new AntimatterTool();
         _molotovTool = new MolotovTool();
+        _plasmaSawTool = new PlasmaSawTool();
 
         RegisterTool(_cannonTool);
         RegisterTool(_c4Tool);
@@ -78,6 +81,7 @@ public partial class ToolController : Node3D
         RegisterTool(_dynamiteTool);
         RegisterTool(_antimatterTool);
         RegisterTool(_molotovTool);
+        RegisterTool(_plasmaSawTool);
 
         _c4Tool.ArmedCountChanged += OnC4CountChanged;
         _barrelTool.PlacedBarrelCountChanged += OnC4CountChanged;
@@ -291,7 +295,7 @@ public partial class ToolController : Node3D
         if (services.ActiveMode != SandboxMode.Tool)
             return;
 
-        // Quick-select focused voxel tools 1..9 (Barrel, Fire, Anvil, Water, God Hand, Dynamite, Antimatter, C4, Molotov)
+        // Quick-select focused voxel tools 1..0 (Barrel, Fire, Anvil, Water, God Hand, Dynamite, Antimatter, C4, Molotov, Plasma Saw)
         if (@event is InputEventKey key && key.Pressed && !key.Echo && !key.CtrlPressed && !key.AltPressed && !key.MetaPressed)
         {
             ToolKind? hotkeyTool = key.Keycode switch
@@ -305,6 +309,7 @@ public partial class ToolController : Node3D
                 Key.Key7 => ToolKind.AntimatterBomb,
                 Key.Key8 => ToolKind.RemoteC4,
                 Key.Key9 => ToolKind.Molotov,
+                Key.Key0 => ToolKind.PlasmaSaw,
                 _ => null
             };
             if (hotkeyTool.HasValue)
@@ -347,7 +352,8 @@ public partial class ToolController : Node3D
             && !(_activeHandler is GodHandTool gh && gh.IsScriptedOverride)
             && !(_activeHandler is DynamiteTool dyn && dyn.IsScriptedOverride)
             && !(_activeHandler is AntimatterTool am && am.IsScriptedOverride)
-            && !(_activeHandler is MolotovTool mol && mol.IsScriptedOverride))
+            && !(_activeHandler is MolotovTool mol && mol.IsScriptedOverride)
+            && !(_activeHandler is PlasmaSawTool ps && ps.IsScriptedOverride))
         {
             _activeHandler.ClearActiveState();
             return;

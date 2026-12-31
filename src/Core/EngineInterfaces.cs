@@ -107,6 +107,16 @@ public interface IVoxelSandboxEngine : IStructuralEngine
         int maxRimClusters = 7,
         int randomSeed = 0);
 
+    /// <summary>Surgical superheated Plasma Saw cut along a 3D blade segment (material-calibrated thermal ablation, scorches edges, ignites wood, cascades glass, severs steel, lossless rewind).</summary>
+    int ApplyPlasmaSawCut(
+        Vector3 segmentStart,
+        Vector3 segmentEnd,
+        float kerfRadiusMeters,
+        float plasmaEnergy,
+        out DestructionSandbox.Voxel.VoxelMaterial dominantMaterial,
+        out int damagedSurvivingVoxels,
+        bool solveConnectivityNow = true);
+
     /// <summary>Returns true if the static voxel at worldPos is currently solid (used by attached C4 charges).</summary>
     bool IsStaticVoxelSolidAt(Vector3 worldPos);
 

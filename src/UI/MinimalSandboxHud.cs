@@ -1062,6 +1062,12 @@ public partial class MinimalSandboxHud : CanvasLayer
                 "[9] Molotov",
                 "Left-click to throw a flaming Molotov Cocktail (shatters on impact, splashes persistent burning fuel & drips down walls) · Right-click for close lob",
                 new Color(1.00f, 0.44f, 0.08f, 1.0f)
+            ),
+            (
+                ToolKind.PlasmaSaw,
+                "[0] Plasma",
+                "Left-drag to slice clean superheated plasma kerfs through wood, brick, concrete, glass & steel · Right-drag for straight Laser Plane Slice · R toggles kerf width",
+                new Color(0.10f, 0.92f, 1.00f, 1.0f)
             )
         ];
 
@@ -1334,6 +1340,7 @@ public partial class MinimalSandboxHud : CanvasLayer
             ("[7] Antimatter", "Drop Antimatter Bomb · R Radius"),
             ("[8] C4", "LMB Attach (max 15) · RMB / G Detonate"),
             ("[9] Molotov", "Throw Molotov (Shatter + Fire) · RMB Lob"),
+            ("[0] Plasma", "LMB Plasma Saw · RMB Laser Slice · R Kerf"),
             ("G", "Detonate All C4 & Barrels"),
             ("Hold Ctrl+Z", "Time Rewind (15s)"),
             ("Space / [ ]", "Slow-Mo Toggle / Cycle (0.1x–1.0x)"),
