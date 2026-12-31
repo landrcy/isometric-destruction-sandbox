@@ -1260,6 +1260,35 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         return World.GetVoxel(c).IsSolid;
     }
 
+    public bool TryRaycastStaticVoxel(
+        Vector3 origin,
+        Vector3 direction,
+        float maxDistanceMeters,
+        out Vector3 hitPos,
+        out Vector3 hitNormal,
+        out VoxelMaterial hitMaterial)
+    {
+        hitPos = Vector3.Zero;
+        hitNormal = Vector3.Up;
+        hitMaterial = VoxelMaterial.Air;
+
+        if (maxDistanceMeters <= 0.01f || direction.LengthSquared() < 1e-8f)
+            return false;
+
+        VoxelRaycastHit hit = World.Raycast(ToNum(origin), ToNum(direction), maxDistanceMeters);
+        if (!hit.Hit || !hit.Cell.IsSolid)
+            return false;
+
+        hitPos = ToGd(hit.WorldPoint);
+        hitNormal = new Vector3(hit.Normal.X, hit.Normal.Y, hit.Normal.Z);
+        if (hitNormal.LengthSquared() < 1e-4f)
+            hitNormal = -direction.Normalized();
+        else
+            hitNormal = hitNormal.Normalized();
+        hitMaterial = hit.Cell.Material;
+        return true;
+    }
+
     public RigidBody3D? FindNearestDynamicIsland(Vector3 worldPos, float maxDistanceMeters = 0.85f)
     {
         float bestDist = MathF.Max(0.05f, maxDistanceMeters);

@@ -36,5 +36,6 @@
     <Compile Include="../src/Tools/MolotovMath.cs" LinkBase="Engine/Tools" />
     <Compile Include="../src/Tools/PlasmaSawMath.cs" LinkBase="Engine/Tools" />
     <Compile Include="../src/Tools/SuperWeaponMath.cs" LinkBase="Engine/Tools" />
+    <Compile Include="../src/Tools/LaserBombMath.cs" LinkBase="Engine/Tools" />
   </ItemGroup>
 </Project>

@@ -129,6 +129,15 @@ public interface IVoxelSandboxEngine : IStructuralEngine
     /// <summary>Returns true if the static voxel at worldPos is currently solid (used by attached C4 charges).</summary>
     bool IsStaticVoxelSolidAt(Vector3 worldPos);
 
+    /// <summary>Fast 3D DDA raycast against static voxels for multi-spigot laser beams.</summary>
+    bool TryRaycastStaticVoxel(
+        Vector3 origin,
+        Vector3 direction,
+        float maxDistanceMeters,
+        out Vector3 hitPos,
+        out Vector3 hitNormal,
+        out DestructionSandbox.Voxel.VoxelMaterial hitMaterial);
+
     /// <summary>Finds the closest active dynamic VoxelIslandBody within maxDistanceMeters of worldPos, if any.</summary>
     RigidBody3D? FindNearestDynamicIsland(Vector3 worldPos, float maxDistanceMeters = 0.85f);
 

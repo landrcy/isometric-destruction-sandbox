@@ -210,12 +210,14 @@ public partial class SandboxBootstrapper : Node3D
         string? plasmaSawVideoDir = ParseCliDirArg("--record-video-plasmasaw");
         string? mapsFeaturesVideoDir = ParseCliDirArg("--record-video-maps-features");
         string? superWeaponsVideoDir = ParseCliDirArg("--record-video-superweapons");
+        string? laserBombVideoDir = ParseCliDirArg("--record-video-laserbomb");
         bool isWeaponsShowcaseLaunch = !string.IsNullOrWhiteSpace(weaponsVideoDir) || !string.IsNullOrWhiteSpace(weaponsVerifyDir);
         bool isMolotovShowcaseLaunch = !isWeaponsShowcaseLaunch && !string.IsNullOrWhiteSpace(molotovVideoDir);
         bool isGodHandArenaLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !string.IsNullOrWhiteSpace(godHandArenaVideoDir);
         bool isPlasmaSawLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !string.IsNullOrWhiteSpace(plasmaSawVideoDir);
         bool isMapsFeaturesLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !isPlasmaSawLaunch && !string.IsNullOrWhiteSpace(mapsFeaturesVideoDir);
         bool isSuperWeaponsLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !isPlasmaSawLaunch && !isMapsFeaturesLaunch && !string.IsNullOrWhiteSpace(superWeaponsVideoDir);
+        bool isLaserBombLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !isPlasmaSawLaunch && !isMapsFeaturesLaunch && !isSuperWeaponsLaunch && !string.IsNullOrWhiteSpace(laserBombVideoDir);
         if (isWeaponsShowcaseLaunch)
         {
             _videoWeaponsChapter = ParseCliIntArg("--weapons-chapter", 0);
@@ -245,6 +247,11 @@ public partial class SandboxBootstrapper : Node3D
         {
             _videoSuperWeaponsChapter = ParseCliIntArg("--superweapons-chapter", 0);
             InitializeSuperWeaponsVehiclesShowcase(services);
+        }
+        else if (isLaserBombLaunch)
+        {
+            _videoLaserBombChapter = ParseCliIntArg("--laserbomb-chapter", 0);
+            InitializeSingleWeaponShowcaseArena(services, ToolKind.LaserBomb);
         }
         else
         {
@@ -375,6 +382,23 @@ public partial class SandboxBootstrapper : Node3D
             services.ApplyQualityTier(QualityTier.High);
             ApplySoftwareCaptureRenderBoost();
             GD.Print($"[SandboxBootstrapper] SuperWeapons & Voxel Vehicles Showcase capture armed (chapter={_videoSuperWeaponsChapter}, {_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
+            return;
+        }
+
+        if (isLaserBombLaunch)
+        {
+            _recordVideoDir = laserBombVideoDir;
+            Directory.CreateDirectory(_recordVideoDir!);
+            _recordingVideo = true;
+            _videoLaserBombMode = true;
+            _videoTargetFrames = GetLaserBombChapterFrameCount(_videoLaserBombChapter);
+            _videoFrame = 0;
+            _videoSavedFrames = 0;
+            services.SuppressToolHoverPreviews = true;
+            services.Governor.AutoGovernorEnabled = false;
+            services.ApplyQualityTier(QualityTier.High);
+            ApplySoftwareCaptureRenderBoost();
+            GD.Print($"[SandboxBootstrapper] Laser Bomb (Red Plasma + Freeze Variants) Showcase capture armed (chapter={_videoLaserBombChapter}, {_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
             return;
         }
 
@@ -881,6 +905,10 @@ public partial class SandboxBootstrapper : Node3D
         else if (_videoSuperWeaponsMode)
         {
             StepSuperWeaponsVideoTimeline(services, f);
+        }
+        else if (_videoLaserBombMode)
+        {
+            StepLaserBombVideoTimeline(services, f);
         }
         else if (_videoC4Mode)
         {
