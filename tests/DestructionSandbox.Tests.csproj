@@ -42,5 +42,6 @@
     <Compile Include="../src/Tools/EarthquakeMath.cs" LinkBase="Engine/Tools" />
     <Compile Include="../src/Tools/GravityWellMath.cs" LinkBase="Engine/Tools" />
     <Compile Include="../src/Tools/SledgeMath.cs" LinkBase="Engine/Tools" />
+    <Compile Include="../src/Tools/VehicleDriveMath.cs" LinkBase="Engine/Tools" />
   </ItemGroup>
 </Project>

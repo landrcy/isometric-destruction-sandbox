@@ -214,6 +214,7 @@ public partial class SandboxBootstrapper : Node3D
         string? shockwaveVideoDir = ParseCliDirArg("--record-video-shockwave");
         string? nukeVideoDir = ParseCliDirArg("--record-video-nuke");
         string? qgsVideoDir = ParseCliDirArg("--record-video-qgs");
+        string? interactQuakeVideoDir = ParseCliDirArg("--record-video-interact-quake");
         bool isWeaponsShowcaseLaunch = !string.IsNullOrWhiteSpace(weaponsVideoDir) || !string.IsNullOrWhiteSpace(weaponsVerifyDir);
         bool isMolotovShowcaseLaunch = !isWeaponsShowcaseLaunch && !string.IsNullOrWhiteSpace(molotovVideoDir);
         bool isGodHandArenaLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !string.IsNullOrWhiteSpace(godHandArenaVideoDir);
@@ -224,6 +225,7 @@ public partial class SandboxBootstrapper : Node3D
         bool isShockwaveLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !isPlasmaSawLaunch && !isMapsFeaturesLaunch && !isSuperWeaponsLaunch && !isLaserBombLaunch && !string.IsNullOrWhiteSpace(shockwaveVideoDir);
         bool isNukeLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !isPlasmaSawLaunch && !isMapsFeaturesLaunch && !isSuperWeaponsLaunch && !isLaserBombLaunch && !isShockwaveLaunch && !string.IsNullOrWhiteSpace(nukeVideoDir);
         bool isQgsLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !isPlasmaSawLaunch && !isMapsFeaturesLaunch && !isSuperWeaponsLaunch && !isLaserBombLaunch && !isShockwaveLaunch && !isNukeLaunch && !string.IsNullOrWhiteSpace(qgsVideoDir);
+        bool isInteractQuakeLaunch = !isWeaponsShowcaseLaunch && !isMolotovShowcaseLaunch && !isGodHandArenaLaunch && !isPlasmaSawLaunch && !isMapsFeaturesLaunch && !isSuperWeaponsLaunch && !isLaserBombLaunch && !isShockwaveLaunch && !isNukeLaunch && !isQgsLaunch && !string.IsNullOrWhiteSpace(interactQuakeVideoDir);
         if (isWeaponsShowcaseLaunch)
         {
             _videoWeaponsChapter = ParseCliIntArg("--weapons-chapter", 0);
@@ -279,6 +281,11 @@ public partial class SandboxBootstrapper : Node3D
                 _ => ToolKind.Earthquake
             };
             InitializeSingleWeaponShowcaseArena(services, initialTool);
+        }
+        else if (isInteractQuakeLaunch)
+        {
+            _videoIqChapter = ParseCliIntArg("--iq-chapter", 0);
+            InitializeInteractQuakeShowcase(services);
         }
         else
         {
@@ -477,6 +484,23 @@ public partial class SandboxBootstrapper : Node3D
             services.ApplyQualityTier(QualityTier.High);
             ApplySoftwareCaptureRenderBoost();
             GD.Print($"[SandboxBootstrapper] Quake/Gravity/Sledge Showcase capture armed (chapter={_videoQgsChapter}, {_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
+            return;
+        }
+
+        if (isInteractQuakeLaunch)
+        {
+            _recordVideoDir = interactQuakeVideoDir;
+            Directory.CreateDirectory(_recordVideoDir!);
+            _recordingVideo = true;
+            _videoInteractQuakeMode = true;
+            _videoTargetFrames = GetIqChapterFrameCount(_videoIqChapter);
+            _videoFrame = 0;
+            _videoSavedFrames = 0;
+            services.SuppressToolHoverPreviews = true;
+            services.Governor.AutoGovernorEnabled = false;
+            services.ApplyQualityTier(QualityTier.High);
+            ApplySoftwareCaptureRenderBoost();
+            GD.Print($"[SandboxBootstrapper] Interact & Ravine Showcase capture armed (chapter={_videoIqChapter}, {_videoTargetFrames} frames @ {VideoFps}fps) -> {_recordVideoDir}");
             return;
         }
 
@@ -999,6 +1023,10 @@ public partial class SandboxBootstrapper : Node3D
         else if (_videoQgsMode)
         {
             StepQgsVideoTimeline(services, f);
+        }
+        else if (_videoInteractQuakeMode)
+        {
+            StepInteractQuakeVideoTimeline(services, f);
         }
         else if (_videoC4Mode)
         {

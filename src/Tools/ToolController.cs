@@ -41,6 +41,7 @@ public partial class ToolController : Node3D
     private EarthquakeTool _earthquakeTool = null!;
     private GravityWellTool _gravityWellTool = null!;
     private SledgehammerTool _sledgehammerTool = null!;
+    private InteractTool _interactTool = null!;
 
     private IDemolitionTool? _activeHandler;
     private PropManager? _boundPropManager;
@@ -63,6 +64,7 @@ public partial class ToolController : Node3D
     public EarthquakeTool Earthquake => _earthquakeTool;
     public GravityWellTool GravityWell => _gravityWellTool;
     public SledgehammerTool Sledgehammer => _sledgehammerTool;
+    public InteractTool Interact => _interactTool;
     public int ArmedC4Count => (_c4Tool?.ArmedCount ?? 0) + (_barrelTool?.PlacedBarrelCount ?? 0);
     public event Action<int>? ArmedC4CountChanged;
 
@@ -95,6 +97,7 @@ public partial class ToolController : Node3D
         _earthquakeTool = new EarthquakeTool();
         _gravityWellTool = new GravityWellTool();
         _sledgehammerTool = new SledgehammerTool();
+        _interactTool = new InteractTool();
 
         RegisterTool(_cannonTool);
         RegisterTool(_c4Tool);
@@ -118,6 +121,7 @@ public partial class ToolController : Node3D
         RegisterTool(_earthquakeTool);
         RegisterTool(_gravityWellTool);
         RegisterTool(_sledgehammerTool);
+        RegisterTool(_interactTool);
 
         _c4Tool.ArmedCountChanged += OnC4CountChanged;
         _barrelTool.PlacedBarrelCountChanged += OnC4CountChanged;
@@ -420,7 +424,8 @@ public partial class ToolController : Node3D
             && !(_activeHandler is NukeTool nk && nk.IsScriptedOverride)
             && !(_activeHandler is EarthquakeTool eq && eq.IsScriptedOverride)
             && !(_activeHandler is GravityWellTool gw && gw.IsScriptedOverride)
-            && !(_activeHandler is SledgehammerTool sl && sl.IsScriptedOverride))
+            && !(_activeHandler is SledgehammerTool sl && sl.IsScriptedOverride)
+            && !(_activeHandler is InteractTool it && it.IsDriving))
         {
             _activeHandler.ClearActiveState();
             return;

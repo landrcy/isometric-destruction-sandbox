@@ -184,8 +184,8 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         Vector3 perp3 = new(-dir2.Y, 0f, dir2.X);
         var basis = new Basis(dir3, Vector3.Up, perp3);
 
-        float slotHalfW = MathF.Max(0.28f, halfWidth * 0.88f);
-        float slotHalfL = MathF.Max(1.0f, halfLen * 0.90f);
+        float slotHalfW = MathF.Max(0.32f, halfWidth * 0.96f);
+        float slotHalfL = MathF.Max(1.0f, halfLen * 0.95f);
         const float span = 128.0f;
         float yCenter = -SlabThickness * 0.5f;
         Vector3 cFlat = new(center.X, yCenter, center.Z);

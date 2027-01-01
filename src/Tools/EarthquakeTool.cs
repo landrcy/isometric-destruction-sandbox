@@ -299,8 +299,10 @@ public partial class EarthquakeTool : Node3D, IDemolitionTool
 
     private void RestorePlateAndDispose(ActiveQuake q, bool restoreTerrain)
     {
-        if (restoreTerrain && SandboxServices.Instance?.Structural is IVoxelSandboxEngine voxel)
+        if (SandboxServices.Instance?.Structural is IVoxelSandboxEngine voxel)
         {
+            if (!restoreTerrain)
+                q.SavedTerrain.Clear();
             voxel.ApplyEarthquakeRavineClose(
                 q.Center, q.FaultDir, q.HalfLen, 0f, q.Seed, q.SavedTerrain, 1.0f, out _);
         }

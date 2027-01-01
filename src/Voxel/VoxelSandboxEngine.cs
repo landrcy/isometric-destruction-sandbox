@@ -114,8 +114,19 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     private Node3D _islandsRoot = null!;
     private PhysicsMaterial _chunkPhysicsMat = null!;
 
+    private sealed class StampedVehicleMeta
+    {
+        public byte BuildingId;
+        public VoxelVehicleKind Kind;
+        public NumVec3 ForwardDir;
+        public Vector3 ApproxCenter;
+        public List<Node3D> AttachedFuelCores = new();
+    }
+
     private readonly Dictionary<ChunkCoord, ChunkNodeRecord> _chunkNodes = new(256);
     private readonly List<VoxelIslandBody> _islands = new(256);
+    private readonly Dictionary<byte, StampedVehicleMeta> _stampedVehicles = new(32);
+    private byte _nextVehicleBuildingId = 180;
 
     // Double-buffered per-tick external weight loads so 60Hz resting anvil registration never stacks 12x
     private readonly List<ExternalWeightLoad> _pendingExternalLoads = new(16);
@@ -1213,23 +1224,48 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         return vaporized;
     }
 
+    private byte AllocateVehicleBuildingId()
+    {
+        for (int tries = 0; tries < 70; tries++)
+        {
+            byte candidate = _nextVehicleBuildingId;
+            _nextVehicleBuildingId = _nextVehicleBuildingId >= 249 ? (byte)180 : (byte)(_nextVehicleBuildingId + 1);
+            if (!_stampedVehicles.ContainsKey(candidate))
+                return candidate;
+        }
+        return 180;
+    }
+
     public int StampVoxelVehicle(string vehicleKind, Vector3 worldPos, float yawDeg, bool spawnEmbeddedFuelCores = true)
     {
         if (IsRewindingNow())
             return 0;
 
         bool record = _simTime > 0.05f;
+        byte vehicleBuildingId = AllocateVehicleBuildingId();
+        VoxelVehicleKind parsedKind = DestructionSandbox.Tools.VehicleDriveMath.ParseVehicleKind(vehicleKind);
+        NumVec3 fwdDir = DestructionSandbox.Tools.VehicleDriveMath.ComputeStampedForwardDir(yawDeg);
+
         VoxelVehicleBuilder.VehicleStampResult res = VoxelVehicleBuilder.StampVehicle(
             World,
             vehicleKind,
             ToNum(worldPos),
             yawDeg,
-            buildingId: (ushort)(900 + ((Math.Abs((int)MathF.Round(worldPos.X * 3f + worldPos.Z * 7f))) % 80)),
+            buildingId: vehicleBuildingId,
             recordMutation: record,
             simTime: _simTime);
 
+        var meta = new StampedVehicleMeta
+        {
+            BuildingId = vehicleBuildingId,
+            Kind = parsedKind,
+            ForwardDir = fwdDir,
+            ApproxCenter = worldPos
+        };
+
         if (res.VoxelsPlaced > 0)
         {
+            _stampedVehicles[vehicleBuildingId] = meta;
             RebuildDirtyChunks(48);
             OccupancyDirty = true;
             _pressureSolveRequested = true;
@@ -1248,10 +1284,362 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                     rb.Freeze = true; // Nested snugly inside the hollow steel tank until breached or blasted!
                     rb.Visible = false;
                 }
+                meta.AttachedFuelCores.Add(prop);
             }
         }
 
         return res.VoxelsPlaced;
+    }
+
+    public bool TryDetectVehicleAt(
+        Vector3 worldPos,
+        Vector3 surfaceNormal,
+        Node? collider,
+        out VoxelVehicleKind kind,
+        out Vector3 vehicleCenter,
+        out float highlightRadius)
+    {
+        kind = VoxelVehicleKind.None;
+        vehicleCenter = worldPos;
+        highlightRadius = 2.6f;
+
+        if (collider is VoxelIslandBody dynVehicle &&
+            GodotObject.IsInstanceValid(dynVehicle) &&
+            dynVehicle.IsActiveInWorld &&
+            dynVehicle.IsDrivableVehicle)
+        {
+            kind = dynVehicle.VehicleKind;
+            vehicleCenter = dynVehicle.GlobalPosition;
+            highlightRadius = DestructionSandbox.Tools.VehicleDriveMath.GetSpec(kind).HighlightRadiusMeters;
+            return true;
+        }
+
+        if (TryFindStampedVehicleMetaAt(worldPos, surfaceNormal, out StampedVehicleMeta? meta, out _) && meta != null)
+        {
+            kind = meta.Kind;
+            vehicleCenter = meta.ApproxCenter;
+            highlightRadius = DestructionSandbox.Tools.VehicleDriveMath.GetSpec(kind).HighlightRadiusMeters;
+            return true;
+        }
+
+        // Fallback: check nearest active drivable VoxelIslandBody within 2.4m of cursor click
+        VoxelIslandBody? nearDyn = FindNearestDrivableIsland(worldPos, 2.4f);
+        if (nearDyn != null)
+        {
+            kind = nearDyn.VehicleKind;
+            vehicleCenter = nearDyn.GlobalPosition;
+            highlightRadius = DestructionSandbox.Tools.VehicleDriveMath.GetSpec(kind).HighlightRadiusMeters;
+            return true;
+        }
+
+        return false;
+    }
+
+    public RigidBody3D? TryAcquireDrivableVehicle(
+        Vector3 worldPos,
+        Vector3 surfaceNormal,
+        Node? collider,
+        out VoxelVehicleKind kind)
+    {
+        kind = VoxelVehicleKind.None;
+        if (IsRewindingNow())
+            return null;
+
+        // 1. Already a dynamic drivable VoxelIslandBody? Hop right back in!
+        if (collider is VoxelIslandBody dynVehicle &&
+            GodotObject.IsInstanceValid(dynVehicle) &&
+            dynVehicle.IsActiveInWorld &&
+            dynVehicle.IsDrivableVehicle)
+        {
+            kind = dynVehicle.VehicleKind;
+            return dynVehicle;
+        }
+
+        // 2. Clicked a static stamped voxel vehicle? Promote its entire voxel chassis into a live drivable VoxelIslandBody!
+        if (TryFindStampedVehicleMetaAt(worldPos, surfaceNormal, out StampedVehicleMeta? meta, out VoxelCoord seedCoord) && meta != null)
+        {
+            VoxelIslandBody? promoted = PromoteStaticVehicleToDrivableBody(meta, seedCoord);
+            if (promoted != null)
+            {
+                kind = meta.Kind;
+                return promoted;
+            }
+        }
+
+        // 3. Fallback: nearest already-dynamic vehicle within generous click radius
+        VoxelIslandBody? nearDyn = FindNearestDrivableIsland(worldPos, 2.6f);
+        if (nearDyn != null)
+        {
+            kind = nearDyn.VehicleKind;
+            return nearDyn;
+        }
+
+        return null;
+    }
+
+    private VoxelIslandBody? FindNearestDrivableIsland(Vector3 worldPos, float maxDist)
+    {
+        float bestSq = maxDist * maxDist;
+        VoxelIslandBody? best = null;
+        for (int i = 0; i < _islands.Count; i++)
+        {
+            VoxelIslandBody isl = _islands[i];
+            if (!GodotObject.IsInstanceValid(isl) || !isl.IsActiveInWorld || !isl.IsDrivableVehicle)
+                continue;
+            float dSq = isl.GlobalPosition.DistanceSquaredTo(worldPos);
+            if (dSq < bestSq)
+            {
+                bestSq = dSq;
+                best = isl;
+            }
+        }
+        return best;
+    }
+
+    private bool TryFindStampedVehicleMetaAt(
+        Vector3 worldPos,
+        Vector3 surfaceNormal,
+        out StampedVehicleMeta? meta,
+        out VoxelCoord seedCoord)
+    {
+        meta = null;
+        seedCoord = default;
+        if (_stampedVehicles.Count == 0)
+            return false;
+
+        if (TryFindStaticVoxelCoord(worldPos, surfaceNormal, out VoxelCoord hitVc, out VoxelCell hitCell) &&
+            hitCell.IsSolid &&
+            _stampedVehicles.TryGetValue(hitCell.BuildingId, out StampedVehicleMeta? directMeta))
+        {
+            meta = directMeta;
+            seedCoord = hitVc;
+            return true;
+        }
+
+        // Small neighborhood scan around worldPos in case the ray hit a wheel bevel edge
+        VoxelCoord c0 = VoxelConstants.WorldToVoxel(ToNum(worldPos));
+        for (int dy = -2; dy <= 2; dy++)
+        for (int dz = -2; dz <= 2; dz++)
+        for (int dx = -2; dx <= 2; dx++)
+        {
+            var vc = new VoxelCoord(c0.X + dx, c0.Y + dy, c0.Z + dz);
+            VoxelCell cell = World.GetVoxel(vc);
+            if (cell.IsSolid && _stampedVehicles.TryGetValue(cell.BuildingId, out StampedVehicleMeta? nearMeta))
+            {
+                meta = nearMeta;
+                seedCoord = vc;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private VoxelIslandBody? PromoteStaticVehicleToDrivableBody(StampedVehicleMeta meta, VoxelCoord seedCoord)
+    {
+        byte targetBid = meta.BuildingId;
+        int scanR = meta.Kind == VoxelVehicleKind.FuelTanker ? 58 : 34; // voxels (~7.25m semi / ~4.25m car)
+
+        int minVx = Math.Max(VoxelConstants.MinVoxelX, seedCoord.X - scanR);
+        int maxVx = Math.Min(VoxelConstants.MaxVoxelX, seedCoord.X + scanR);
+        int minVy = Math.Max(0, seedCoord.Y - 20);
+        int maxVy = Math.Min(VoxelConstants.MaxVoxelY - 1, seedCoord.Y + 34);
+        int minVz = Math.Max(VoxelConstants.MinVoxelZ, seedCoord.Z - scanR);
+        int maxVz = Math.Min(VoxelConstants.MaxVoxelZ, seedCoord.Z + scanR);
+
+        var collected = new List<(VoxelCoord Coord, VoxelCell Cell)>(4096);
+        int bx0 = int.MaxValue, by0 = int.MaxValue, bz0 = int.MaxValue;
+        int bx1 = int.MinValue, by1 = int.MinValue, bz1 = int.MinValue;
+
+        for (int vx = minVx; vx <= maxVx; vx++)
+        for (int vz = minVz; vz <= maxVz; vz++)
+        for (int vy = minVy; vy <= maxVy; vy++)
+        {
+            var vc = new VoxelCoord(vx, vy, vz);
+            VoxelCell cell = World.GetVoxel(vc);
+            if (!cell.IsSolid || cell.BuildingId != targetBid)
+                continue;
+
+            collected.Add((vc, cell));
+            if (vx < bx0) bx0 = vx; if (vx > bx1) bx1 = vx;
+            if (vy < by0) by0 = vy; if (vy > by1) by1 = vy;
+            if (vz < bz0) bz0 = vz; if (vz > bz1) bz1 = vz;
+        }
+
+        if (collected.Count < 24)
+            return null;
+
+        // Remove all vehicle voxels from the static world with full lossless rewind logging!
+        NumVec3 comAccum = NumVec3.Zero;
+        float rawMassKg = 0f;
+        var localVoxels = new (VoxelCoord LocalCoord, VoxelCell Cell)[collected.Count];
+        VoxelMaterial dominantMat = VoxelMaterial.StructuralSteel;
+
+        for (int i = 0; i < collected.Count; i++)
+        {
+            VoxelCoord wc = collected[i].Coord;
+            VoxelCell cell = collected[i].Cell;
+            World.SetVoxel(wc, VoxelCell.Air, recordMutation: true, simTime: _simTime);
+
+            var lc = new VoxelCoord(wc.X - bx0, wc.Y - by0, wc.Z - bz0);
+            localVoxels[i] = (lc, cell);
+
+            float vm = MathF.Max(0.25f, VoxelMaterialTable.Get(cell.Material).VoxelMassKg);
+            rawMassKg += vm;
+            comAccum += new NumVec3(
+                (lc.X + 0.5f) * VoxelConstants.VoxelSize,
+                (lc.Y + 0.5f) * VoxelConstants.VoxelSize,
+                (lc.Z + 0.5f) * VoxelConstants.VoxelSize) * vm;
+
+            if (cell.Material is VoxelMaterial.CarPaintRed or VoxelMaterial.CarPaintBlue or VoxelMaterial.CarPaintWhite)
+                dominantMat = cell.Material;
+        }
+
+        // Keep COM slightly low (38% of height) so the vehicle handles crisply without tipping over on turns!
+        NumVec3 localCom = comAccum / MathF.Max(1f, rawMassKg);
+        float heightM = (by1 - by0 + 1) * VoxelConstants.VoxelSize;
+        localCom.Y = MathF.Min(localCom.Y, heightM * 0.40f);
+
+        NumVec3 worldOrigin = new(
+            bx0 * VoxelConstants.VoxelSize + localCom.X,
+            by0 * VoxelConstants.VoxelSize + localCom.Y + 0.04f, // tiny clearance off floor seam
+            bz0 * VoxelConstants.VoxelSize + localCom.Z);
+
+        float tunedMassKg = meta.Kind switch
+        {
+            VoxelVehicleKind.FuelTanker => 5800f,
+            VoxelVehicleKind.Pickup => 2350f,
+            _ => 1550f
+        };
+
+        var vehicleCluster = new DetachedVoxelCluster
+        {
+            MinCoord = new VoxelCoord(bx0, by0, bz0),
+            MaxCoord = new VoxelCoord(bx1, by1, bz1),
+            WorldOrigin = worldOrigin,
+            LocalComOffset = localCom,
+            TotalMassKg = tunedMassKg,
+            InitialLinearVelocity = NumVec3.Zero,
+            InitialAngularVelocity = NumVec3.Zero,
+            DominantMaterial = dominantMat,
+            IsWholeBrickUnit = false,
+            FromInternalFracture = false,
+            Voxels = localVoxels
+        };
+
+        _clusterScratch.Clear();
+        _clusterScratch.Add(vehicleCluster);
+        VoxelIslandBody? body = SpawnIslandsFromClusters(_clusterScratch);
+
+        RebuildDirtyChunks(ImmediateImpactChunkBudget);
+        OccupancyDirty = true;
+
+        if (body != null)
+        {
+            body.ConfigureAsDrivableVehicle(meta.Kind, ToGd(meta.ForwardDir));
+            if (meta.AttachedFuelCores.Count > 0)
+            {
+                body.AttachedFuelCoreProps = new List<Node3D>(meta.AttachedFuelCores);
+                meta.AttachedFuelCores.Clear();
+            }
+        }
+
+        _stampedVehicles.Remove(targetBid);
+        return body;
+    }
+
+    public int ApplyVehicleRamImpact(
+        Vector3 bumperWorldPos,
+        Vector3 driveForward,
+        float vehicleMassKg,
+        float speedMps,
+        VoxelVehicleKind kind,
+        out float speedLossFraction)
+    {
+        speedLossFraction = 0f;
+        if (IsRewindingNow() || speedMps < 3.5f)
+            return 0;
+
+        var spec = DestructionSandbox.Tools.VehicleDriveMath.GetSpec(kind);
+        float pressureKpa = DestructionSandbox.Tools.VehicleDriveMath.ComputeRamImpactPressureKpa(
+            vehicleMassKg, speedMps, spec.RamPowerMultiplier);
+        if (pressureKpa <= 1f)
+            return 0;
+
+        float breakRadius = spec.FrontBumperHalfWidthMeters + 0.32f;
+        Vector3 fwd = driveForward.LengthSquared() > 1e-4f ? driveForward.Normalized() : Vector3.Right;
+        NumVec3 origin = ToNum(bumperWorldPos);
+
+        _clusterScratch.Clear();
+        _brokenGlassScratch.Clear();
+
+        int broken = VoxelDestructionSolver.ApplyBlast(
+            World,
+            origin,
+            breakRadius,
+            pressureKpa,
+            impulseStrength: Math.Clamp(speedMps * 0.92f, 5.5f, 20.0f),
+            _simTime,
+            _clusterScratch,
+            outBrokenGlassCoords: _brokenGlassScratch);
+
+        if (_brokenGlassScratch.Count > 0)
+        {
+            QueueConnectedGlassCascade(_brokenGlassScratch, bumperWorldPos, fwd, impulseSpeed: MathF.Max(7.0f, speedMps * 0.75f));
+            _brokenGlassScratch.Clear();
+        }
+
+        if (broken > 0)
+        {
+            // Push fractured debris cleanly forward & outward in the vehicle's driving direction!
+            for (int i = 0; i < _clusterScratch.Count; i++)
+            {
+                DetachedVoxelCluster c = _clusterScratch[i];
+                NumVec3 push = ToNum(fwd * (speedMps * 0.85f) + Vector3.Up * 2.2f);
+                c.InitialLinearVelocity = c.InitialLinearVelocity * 0.45f + push;
+            }
+
+            _detachScratch.Clear();
+            VoxelStructuralSolver.SolveConnectivity(World, World.DirtyChunks, _simTime, _detachScratch, recentVoidCenter: origin);
+
+            RebuildDirtyChunks(ImmediateImpactChunkBudget);
+            OccupancyDirty = true;
+
+            if (_clusterScratch.Count > 0)
+                SpawnIslandsFromClusters(_clusterScratch);
+            if (_detachScratch.Count > 0)
+                SpawnIslandsFromClusters(_detachScratch);
+
+            RunWeightAndPressureSolve();
+
+            // Spray colored fracture dust on bumper smash!
+            var fx = SandboxServices.Instance?.ElementalFire;
+            if (fx != null && _clusterScratch.Count > 0)
+            {
+                NumVec3 tint = VoxelMaterialTable.GetDustTint(_clusterScratch[0].DominantMaterial);
+                fx.SpawnFractureDustParticles(
+                    bumperWorldPos,
+                    fwd,
+                    new Color(tint.X, tint.Y, tint.Z, 1.0f),
+                    count: Math.Clamp(broken / 6, 8, 28),
+                    spreadRadius: 0.65f,
+                    speedScale: 1.35f);
+            }
+
+            // Realistic material slowdown: glass barely slows a car, wood slows slightly, brick/concrete slows firmly
+            VoxelMaterial domMat = _clusterScratch.Count > 0 ? _clusterScratch[0].DominantMaterial : VoxelMaterial.Brick;
+            float matResist = domMat switch
+            {
+                VoxelMaterial.Glass or VoxelMaterial.CryoIce => 0.05f,
+                VoxelMaterial.WoodPlank or VoxelMaterial.WoodBeam or VoxelMaterial.LeafFoliage => 0.14f,
+                VoxelMaterial.Brick => 0.26f,
+                VoxelMaterial.Concrete or VoxelMaterial.Stone => 0.42f,
+                _ => 0.55f
+            };
+            speedLossFraction = Math.Clamp(matResist / MathF.Sqrt(spec.RamPowerMultiplier), 0.03f, 0.55f);
+        }
+
+        return broken;
     }
 
     public bool IsStaticVoxelSolidAt(Vector3 worldPos)
@@ -1896,16 +2284,30 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         d2 = System.Numerics.Vector2.Normalize(d2);
         System.Numerics.Vector2 perp2 = new(-d2.Y, d2.X);
 
-        float scanR = halfLenMeters + currentMaxHalfWidthMeters + 2.4f;
+        // Register the real open ground void on VoxelWorldCore so ALL structural connectivity & weight
+        // solves treat the ravine floor as a genuine physical opening (ZERO disappearing building voxels!).
+        World.ActiveRavineVoid = new SeismicRavineVoid
+        {
+            Active = true,
+            Center = c2,
+            Dir = d2,
+            HalfLengthMeters = halfLenMeters,
+            HalfWidthMeters = currentMaxHalfWidthMeters,
+            Seed = seed
+        };
+
+        float scanR = halfLenMeters + currentMaxHalfWidthMeters + 1.5f;
         int minVx = Math.Max(VoxelConstants.MinVoxelX, (int)MathF.Floor((center.X - scanR) * VoxelConstants.InvVoxelSize));
         int maxVx = Math.Min(VoxelConstants.MaxVoxelX, (int)MathF.Ceiling((center.X + scanR) * VoxelConstants.InvVoxelSize));
         int minVz = Math.Max(VoxelConstants.MinVoxelZ, (int)MathF.Floor((center.Z - scanR) * VoxelConstants.InvVoxelSize));
         int maxVz = Math.Min(VoxelConstants.MaxVoxelZ, (int)MathF.Ceiling((center.Z + scanR) * VoxelConstants.InvVoxelSize));
 
-        int carved = 0;
+        int carvedTerrain = 0;
         int dustEmitted = 0;
         var fx = SandboxServices.Instance?.ElementalFire;
 
+        // ONLY carve actual ground-terrain voxels (Forest grass/dirt/stone, Castle cobblestone) so the terrain opens cleanly
+        // and restores 100% on close — NEVER delete building, wall, bridge, or vehicle voxels above the opening!
         for (int vx = minVx; vx <= maxVx; vx++)
         {
             float wx = (vx + 0.5f) * VoxelConstants.VoxelSize;
@@ -1919,106 +2321,96 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
 
                 float across = System.Numerics.Vector2.Dot(rel, perp2);
                 float halfW = DestructionSandbox.Tools.EarthquakeMath.EvaluateHalfWidthAt(along, halfLenMeters, currentMaxHalfWidthMeters);
-                float zig = DestructionSandbox.Tools.EarthquakeMath.EvaluateZigzagOffset(along, seed);
-                float distFromCenter = MathF.Abs(across - zig);
+                if (halfW <= 0.04f) continue;
 
-                bool insideCut = halfW > 0.04f && distFromCenter <= halfW;
-                bool onTremorRim = !insideCut && halfW > 0.04f && distFromCenter <= halfW + 1.15f;
-                if (!insideCut && !onTremorRim)
+                float zig = DestructionSandbox.Tools.EarthquakeMath.EvaluateZigzagOffset(along, seed);
+                if (MathF.Abs(across - zig) > halfW)
                     continue;
 
-                for (int vy = 0; vy <= 48; vy++)
+                for (int vy = 0; vy <= 8; vy++)
                 {
                     var vc = new VoxelCoord(vx, vy, vz);
                     VoxelCell cell = World.GetVoxel(vc);
                     if (!cell.IsSolid) continue;
 
-                    if (insideCut)
+                    bool isGroundTerrain =
+                        cell.Material == VoxelMaterial.GrassTop ||
+                        cell.Material == VoxelMaterial.DirtSoil ||
+                        cell.Material == VoxelMaterial.Stone ||
+                        cell.Material == VoxelMaterial.Asphalt ||
+                        cell.Material == VoxelMaterial.MossyStone;
+
+                    if (!isGroundTerrain)
+                        continue;
+
+                    savedTerrainCells.TryAdd(vc, cell);
+                    World.SetVoxel(vc, VoxelCell.Air, recordMutation: true, simTime: _simTime);
+                    carvedTerrain++;
+
+                    if (fx != null && dustEmitted < 64 && ((vx * 29 ^ vy * 19 ^ vz * 11) & 31) == 0)
                     {
-                        bool isGroundTerrain = vy <= 8 && (
-                            cell.Material == VoxelMaterial.GrassTop ||
-                            cell.Material == VoxelMaterial.DirtSoil ||
-                            cell.Material == VoxelMaterial.Stone ||
-                            cell.Material == VoxelMaterial.Asphalt ||
-                            cell.Material == VoxelMaterial.MossyStone);
-
-                        if (isGroundTerrain)
-                            savedTerrainCells.TryAdd(vc, cell);
-
-                        if (cell.Material == VoxelMaterial.Glass)
-                            _brokenGlassScratch.Add(vc);
-
-                        World.SetVoxel(vc, VoxelCell.Air, recordMutation: true, simTime: _simTime);
-                        carved++;
-
-                        if (fx != null && dustEmitted < 85 && ((vx * 29 ^ vy * 19 ^ vz * 11) & 31) == 0)
-                        {
-                            dustEmitted++;
-                            NumVec3 tint = VoxelMaterialTable.GetDustTint(cell.Material);
-                            fx.SpawnFractureDustParticles(
-                                new Vector3(wx, (vy + 0.5f) * VoxelConstants.VoxelSize, wz),
-                                Vector3.Up,
-                                new Color(tint.X, tint.Y, tint.Z, 1.0f),
-                                count: 4,
-                                spreadRadius: 0.34f,
-                                speedScale: 1.25f);
-                        }
-                    }
-                    else if (onTremorRim)
-                    {
-                        // Seismic shear shakes loose glass windows and cracks ground-level mortar/brick/wood supports on the cliff edge!
-                        if (cell.Material == VoxelMaterial.Glass && ((vx * 13 + vy * 7 + vz * 17) & 3) == 0)
-                        {
-                            _brokenGlassScratch.Add(vc);
-                            World.SetVoxel(vc, VoxelCell.Air, recordMutation: true, simTime: _simTime);
-                            carved++;
-                        }
-                        else if (vy <= 3 && cell.Material != VoxelMaterial.StructuralSteel && ((vx * 31 ^ vz * 17 ^ vy * 5) & 7) == 0)
-                        {
-                            World.SetVoxel(vc, VoxelCell.Air, recordMutation: true, simTime: _simTime);
-                            carved++;
-                        }
+                        dustEmitted++;
+                        NumVec3 tint = VoxelMaterialTable.GetDustTint(cell.Material);
+                        fx.SpawnFractureDustParticles(
+                            new Vector3(wx, (vy + 0.5f) * VoxelConstants.VoxelSize, wz),
+                            Vector3.Up,
+                            new Color(tint.X, tint.Y, tint.Z, 1.0f),
+                            count: 3,
+                            spreadRadius: 0.30f,
+                            speedScale: 1.1f);
                     }
                 }
             }
         }
 
-        if (_brokenGlassScratch.Count > 0)
+        // Wake any sleeping dynamic islands/vehicles resting over the opening so gravity drops them straight into the chasm!
+        for (int i = 0; i < _islands.Count; i++)
         {
-            QueueConnectedGlassCascade(_brokenGlassScratch, center, Vector3.Up, impulseSpeed: 6.5f);
-            _brokenGlassScratch.Clear();
+            VoxelIslandBody island = _islands[i];
+            if (!GodotObject.IsInstanceValid(island) || !island.IsActiveInWorld)
+                continue;
+            Vector3 p = island.GlobalPosition;
+            if (World.ActiveRavineVoid.ContainsPoint(p.X, p.Z))
+            {
+                island.Sleeping = false;
+                if (island.LinearVelocity.Y > -0.25f)
+                    island.LinearVelocity += new Vector3(0f, -0.45f, 0f);
+            }
         }
 
-        if (carved > 0 || World.DirtyChunks.Count > 0)
+        // Run real structural connectivity + weight/span collapse with ActiveRavineVoid:
+        //  - Structures completely over the opening lose 100% of ground support and detach INTACT to fall right in!
+        //  - Structures bridging across solid flanking ground STAY SUPPORTED if structurally sound, or sag/break naturally under real load!
+        _detachScratch.Clear();
+        VoxelStructuralSolver.SolveConnectivity(World, World.DirtyChunks, _simTime, _detachScratch, recentVoidCenter: ToNum(center));
+
+        for (int i = 0; i < _detachScratch.Count; i++)
         {
-            _detachScratch.Clear();
-            VoxelStructuralSolver.SolveConnectivity(World, World.DirtyChunks, _simTime, _detachScratch, recentVoidCenter: ToNum(center));
+            DetachedVoxelCluster dc = _detachScratch[i];
+            var rel = new System.Numerics.Vector2(dc.WorldOrigin.X - c2.X, dc.WorldOrigin.Z - c2.Y);
+            float along = System.Numerics.Vector2.Dot(rel, d2);
+            float across = System.Numerics.Vector2.Dot(rel, perp2);
+            float zig = DestructionSandbox.Tools.EarthquakeMath.EvaluateZigzagOffset(along, seed);
+            float signToCenter = (across - zig) >= 0f ? -1f : 1f;
+            var gentleTilt = perp2 * (signToCenter * 0.65f);
+            dc.InitialLinearVelocity = new NumVec3(gentleTilt.X, -1.35f, gentleTilt.Y);
+            dc.InitialAngularVelocity = new NumVec3(d2.X * signToCenter * 0.95f, 0.12f, d2.Y * signToCenter * 0.95f);
+            detachedClusters++;
+        }
 
-            // Nudge detached wall & floor chunks inward & downward so they tumble dramatically INTO the voxel ravine!
-            for (int i = 0; i < _detachScratch.Count; i++)
-            {
-                DetachedVoxelCluster dc = _detachScratch[i];
-                var rel = new System.Numerics.Vector2(dc.WorldOrigin.X - c2.X, dc.WorldOrigin.Z - c2.Y);
-                float along = System.Numerics.Vector2.Dot(rel, d2);
-                float across = System.Numerics.Vector2.Dot(rel, perp2);
-                float zig = DestructionSandbox.Tools.EarthquakeMath.EvaluateZigzagOffset(along, seed);
-                float signToCenter = (across - zig) >= 0f ? -1f : 1f;
-                var pullIn = perp2 * (signToCenter * 2.8f);
-                dc.InitialLinearVelocity = new NumVec3(pullIn.X, -2.2f, pullIn.Y);
-                dc.InitialAngularVelocity = new NumVec3(d2.X * signToCenter * 2.4f, 0.35f, d2.Y * signToCenter * 2.4f);
-                detachedClusters++;
-            }
-
+        if (carvedTerrain > 0 || detachedClusters > 0 || World.DirtyChunks.Count > 0)
+        {
             RebuildDirtyChunks(ImmediateImpactChunkBudget);
             OccupancyDirty = true;
-
-            if (_detachScratch.Count > 0)
-                SpawnIslandsFromClusters(_detachScratch);
-
-            RunWeightAndPressureSolve();
         }
 
-        return carved;
+        if (_detachScratch.Count > 0)
+            SpawnIslandsFromClusters(_detachScratch);
+
+        // Run real weight/cantilever/bridge span solve so overhanging spans break only if truly unsupported!
+        RunWeightAndPressureSolve();
+
+        return carvedTerrain + detachedClusters;
     }
 
     public int ApplyEarthquakeRavineClose(
@@ -2041,6 +2433,19 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         d2 = System.Numerics.Vector2.Normalize(d2);
         System.Numerics.Vector2 perp2 = new(-d2.Y, d2.X);
 
+        bool forceAll = closeProgress >= 0.96f || currentMaxHalfWidthMeters <= 0.08f;
+        World.ActiveRavineVoid = forceAll
+            ? default
+            : new SeismicRavineVoid
+            {
+                Active = true,
+                Center = c2,
+                Dir = d2,
+                HalfLengthMeters = halfLenMeters,
+                HalfWidthMeters = currentMaxHalfWidthMeters,
+                Seed = seed
+            };
+
         int restored = 0;
         var fx = SandboxServices.Instance?.ElementalFire;
 
@@ -2048,7 +2453,6 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         if (savedTerrainCells.Count > 0)
         {
             var toRestore = new List<VoxelCoord>();
-            bool forceAll = closeProgress >= 0.96f || currentMaxHalfWidthMeters <= 0.08f;
             foreach (var kv in savedTerrainCells)
             {
                 if (forceAll)
@@ -2081,7 +2485,8 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             }
         }
 
-        // 2. Pinch & eject (or crush into dust) any dynamic voxel islands trapped below ground inside the closing ravine!
+        // 2. Smoothly lift & eject dynamic chunks/buildings trapped inside the closing chasm back onto solid ground
+        //    (NEVER delete or vanish fallen buildings — everything stays physical!)
         for (int i = 0; i < _islands.Count; i++)
         {
             VoxelIslandBody island = _islands[i];
@@ -2089,18 +2494,23 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                 continue;
 
             Vector3 pos = island.GlobalPosition;
-            if (pos.Y > 0.35f)
+            if (pos.Y > 0.45f)
                 continue;
 
             var rel = new System.Numerics.Vector2(pos.X - c2.X, pos.Z - c2.Y);
             float along = System.Numerics.Vector2.Dot(rel, d2);
             float across = System.Numerics.Vector2.Dot(rel, perp2);
-            if (MathF.Abs(along) > halfLenMeters + 1.0f || MathF.Abs(across) > DestructionSandbox.Tools.EarthquakeMath.RavineMaxHalfWidthMeters + 1.2f)
+            if (MathF.Abs(along) > halfLenMeters + 1.2f || MathF.Abs(across) > DestructionSandbox.Tools.EarthquakeMath.RavineMaxHalfWidthMeters + 1.4f)
                 continue;
 
-            if (closeProgress >= 0.86f && pos.Y < 0.02f)
+            island.Sleeping = false;
+            float minSafeY = MathF.Max(0.42f, island.BoundingRadiusMeters * 0.55f);
+            if (forceAll && pos.Y < minSafeY)
             {
-                // Final tectonic pinch: crush deeply swallowed chunks into a huge upward stone/brick dust burst so nothing clips underground!
+                // Final seal: heave cleanly above the restored baseplate surface so zero chunks clip underground or vanish!
+                island.GlobalPosition = new Vector3(pos.X, minSafeY + 0.12f, pos.Z);
+                island.LinearVelocity = new Vector3(island.LinearVelocity.X * 0.4f, 2.8f, island.LinearVelocity.Z * 0.4f);
+                crushedIslands++;
                 if (fx != null)
                 {
                     NumVec3 tint = VoxelMaterialTable.GetDustTint(island.DominantMaterial);
@@ -2108,19 +2518,16 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                         new Vector3(pos.X, 0.25f, pos.Z),
                         Vector3.Up,
                         new Color(tint.X, tint.Y, tint.Z, 1.0f),
-                        count: 10,
-                        spreadRadius: 0.45f,
-                        speedScale: 1.45f);
+                        count: 6,
+                        spreadRadius: 0.40f,
+                        speedScale: 1.15f);
                 }
-                island.MarkRetiredBySplit(_simTime);
-                crushedIslands++;
             }
-            else if (pos.Y < 0.25f)
+            else if (pos.Y < minSafeY)
             {
-                // Squeeze rubble upward as the voxel canyon walls close together!
-                island.Sleeping = false;
+                // Progressively heave rubble upward as the tectonic ravine walls squeeze shut!
                 Vector3 v = island.LinearVelocity;
-                island.LinearVelocity = new Vector3(v.X * 0.65f, MathF.Max(v.Y, 5.8f + closeProgress * 4.5f), v.Z * 0.65f);
+                island.LinearVelocity = new Vector3(v.X * 0.72f, MathF.Max(v.Y, 5.2f + closeProgress * 5.0f), v.Z * 0.72f);
             }
         }
 
@@ -3508,6 +3915,9 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     public void ClearAll(bool clearRubble = true)
     {
         World.ClearAll();
+        World.ActiveRavineVoid = default;
+        _stampedVehicles.Clear();
+        _nextVehicleBuildingId = 180;
         Fire.Clear();
         _pendingGlassRipples.Clear();
         _pendingExternalLoads.Clear();

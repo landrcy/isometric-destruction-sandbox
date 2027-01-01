@@ -52,7 +52,22 @@ public enum ToolKind
     Nuke = 18,
     Earthquake = 19,
     GravityWell = 20,
-    Sledgehammer = 21
+    Sledgehammer = 21,
+    Interact = 22
+}
+
+public enum VoxelVehicleKind
+{
+    None = 0,
+    Sedan = 1,
+    Pickup = 2,
+    FuelTanker = 3
+}
+
+public enum VehicleCameraMode
+{
+    SandboxView = 0,
+    ThirdPersonFollow = 1
 }
 
 public enum WaterMode

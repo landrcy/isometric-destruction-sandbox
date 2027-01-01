@@ -86,16 +86,50 @@ public partial class VoxelIslandBody : RigidBody3D
 
     public bool IsRetired => RetiredByDissolve || RetiredBySplit;
     public bool IsActiveInWorld => !IsRetired && !HiddenForRewind && !IsVoidParked && Visible;
+    public bool IsDrivableVehicle { get; private set; }
+    public VoxelVehicleKind VehicleKind { get; private set; } = VoxelVehicleKind.None;
+    public Vector3 VehicleLocalForward { get; private set; } = Vector3.Right;
+    public bool IsPlayerDriving { get; set; }
+    public List<Node3D>? AttachedFuelCoreProps { get; set; }
+
     public int MaxAllowedSplitGeneration => Voxels.Length >= LargeSlabMinVoxels ? 2 : 1;
     public float EffectiveHardImpactSpeedMps =>
-        Voxels.Length >= LargeSlabMinVoxels ? LargeSlabHardImpactSpeedMps : HardImpactMinSpeedMps;
+        IsPlayerDriving
+            ? 24.0f
+            : (IsDrivableVehicle
+                ? 15.5f
+                : (Voxels.Length >= LargeSlabMinVoxels ? LargeSlabHardImpactSpeedMps : HardImpactMinSpeedMps));
     public bool CanSecondarySplit =>
         !IsRetired &&
         !DissolvingToDust &&
         !HiddenForRewind &&
         !IsVoidParked &&
+        !IsPlayerDriving &&
         Voxels.Length >= HardImpactMinVoxels &&
         SplitGeneration < MaxAllowedSplitGeneration;
+
+    public void ConfigureAsDrivableVehicle(VoxelVehicleKind kind, Vector3 localForward)
+    {
+        IsDrivableVehicle = true;
+        VehicleKind = kind;
+        Vector3 f = new(localForward.X, 0f, localForward.Z);
+        VehicleLocalForward = f.LengthSquared() > 1e-6f ? f.Normalized() : Vector3.Right;
+        ContinuousCd = true;
+        LinearDamp = 0.08f;
+        AngularDamp = 3.6f;
+        PhysicsMaterialOverride = new PhysicsMaterial
+        {
+            Friction = 0.06f,
+            Bounce = 0.02f
+        };
+    }
+
+    public Vector3 GetWorldForwardFlat()
+    {
+        Vector3 wf = GlobalTransform.Basis * VehicleLocalForward;
+        wf.Y = 0f;
+        return wf.LengthSquared() > 1e-6f ? wf.Normalized() : Vector3.Right;
+    }
 
     private Action<VoxelIslandBody, Vector3, float, Vector3>? _onHardImpact;
     private Vector3 _prevLinearVelocity;

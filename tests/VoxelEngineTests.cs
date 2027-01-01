@@ -2287,6 +2287,129 @@ public static class VoxelEngineTests
 
             return $"arc={angWindup:F0}°->{angImpact:F0}°->{angRest:F0}°, knock={knockNormal.Length():F1}/{knockHeavy.Length():F1}m/s, broken={broken}vox, 100% rewind";
         });
+
+        runner.Run(Suite, "Earthquake_RealOpening_UnsupportedFallsIntact_SupportedBridges_ZeroDeleted", () =>
+        {
+            var world = new VoxelWorldCore();
+            // 1. Small brick pillar sitting COMPLETELY inside the open ravine at Z = 0 (X = -0.25..+0.25, Z = -0.25..+0.25)
+            int unsupportedCount = 0;
+            for (int vy = 0; vy < 10; vy++)
+            for (int vx = -2; vx <= 2; vx++)
+            for (int vz = -2; vz <= 2; vz++)
+            {
+                world.SetVoxel(new VoxelCoord(vx, vy, vz), VoxelCell.Create(VoxelMaterial.Brick));
+                unsupportedCount++;
+            }
+
+            // 2. Steel-reinforced arch/bridge at X = +3.0..+3.5 spanning ACROSS the ravine from Z = -3.0 (solid) to Z = +3.0 (solid)!
+            int bridgeCount = 0;
+            for (int vx = 24; vx <= 27; vx++)
+            {
+                // Grounded left & right piers outside the +-1.75m ravine opening (vz = -24..-20 -> -3.0..-2.5m; vz = +20..+24 -> +2.5..+3.0m)
+                for (int vy = 0; vy < 12; vy++)
+                {
+                    for (int vz = -24; vz <= -20; vz++) { world.SetVoxel(new VoxelCoord(vx, vy, vz), VoxelCell.Create(VoxelMaterial.StructuralSteel)); bridgeCount++; }
+                    for (int vz = 20; vz <= 24; vz++) { world.SetVoxel(new VoxelCoord(vx, vy, vz), VoxelCell.Create(VoxelMaterial.StructuralSteel)); bridgeCount++; }
+                }
+                // Top steel lintel spanning right over the open ravine (vy = 9..11, vz = -19..+19)
+                for (int vy = 9; vy <= 11; vy++)
+                    for (int vz = -19; vz <= 19; vz++)
+                    {
+                        world.SetVoxel(new VoxelCoord(vx, vy, vz), VoxelCell.Create(VoxelMaterial.StructuralSteel));
+                        bridgeCount++;
+                    }
+            }
+
+            int totalBefore = world.SolidVoxelCount;
+            Assert.Equal(unsupportedCount + bridgeCount, totalBefore, "Total stamped voxels must match");
+
+            // Open the real seismic ravine void along X at Z = 0 (halfWidth = 1.75m, ZERO building voxels deleted!)
+            world.ActiveRavineVoid = new SeismicRavineVoid
+            {
+                Active = true,
+                Center = Vector2.Zero,
+                Dir = Vector2.UnitX,
+                HalfLengthMeters = 9.5f,
+                HalfWidthMeters = 1.75f,
+                Seed = 0.0f
+            };
+
+            var detached = new List<DetachedVoxelCluster>();
+            int detachedVox = VoxelStructuralSolver.SolveConnectivity(world, hintChunks: null, simTime: 1.0f, detached);
+
+            // Unsupported pillar MUST detach 100% INTACT (zero disappearing voxels!), while the grounded steel bridge STAYS UP!
+            Assert.Equal(unsupportedCount, detachedVox, $"Unsupported pillar must detach 100% intact ({unsupportedCount} vox, got {detachedVox})");
+            Assert.Equal(bridgeCount, world.SolidVoxelCount, $"Supported steel bridge spanning the open ravine must stay 100% standing ({bridgeCount} vox, got {world.SolidVoxelCount})");
+
+            // Verify zero overloaded cells on the supported steel bridge over the open ravine
+            var extraDetached = new List<DetachedVoxelCluster>();
+            VoxelStructuralSolver.SolveWeightAndPressure(world, Array.Empty<ExternalWeightLoad>(), simTime: 1.2f, extraDetached, out int overloaded);
+            Assert.Equal(0, overloaded, $"Supported steel bridge over open ravine must hold with 0 overloaded macro-cells (got {overloaded})");
+            Assert.Equal(bridgeCount, world.SolidVoxelCount, "Steel bridge must stay 100% intact under real weight/span solve");
+
+            // Rewind restores 100% of voxels
+            world.ActiveRavineVoid = default;
+            world.CommitAtTime(0.5f);
+            Assert.Equal(totalBefore, world.SolidVoxelCount, "Rewind must restore 100% of voxels");
+
+            return $"unsupportedDetachedIntact={detachedVox}/{unsupportedCount}, supportedBridgeHeld={bridgeCount}/{bridgeCount} (0 overloaded), 0 deleted";
+        });
+
+        runner.Run(Suite, "InteractVehicle_Kinematics_F5ThirdPersonCamera_AndRamImpact", () =>
+        {
+            var sedanSpec = DestructionSandbox.Tools.VehicleDriveMath.GetSpec(DestructionSandbox.Data.VoxelVehicleKind.Sedan);
+            var tankerSpec = DestructionSandbox.Tools.VehicleDriveMath.GetSpec(DestructionSandbox.Data.VoxelVehicleKind.FuelTanker);
+
+            // 1. Accelerate Sedan forward along +X for 1.0s with W held -> reaches crisp forward speed with 0 lateral drift
+            var vel = Vector3.Zero;
+            float yaw = 0f;
+            for (int step = 0; step < 60; step++)
+            {
+                var fwd = new Vector3(MathF.Cos(yaw), 0f, MathF.Sin(yaw));
+                DestructionSandbox.Tools.VehicleDriveMath.StepPlanarDriveKinematics(
+                    vel, fwd, throttleInput: 1.0f, steerInput: 0f, handbrake: false, dt: 1f / 60f, sedanSpec,
+                    out vel, out float yawRate);
+                yaw += yawRate / 60f;
+            }
+            Assert.Greater(vel.X, 14.0f, $"Sedan must accelerate smoothly forward under W (got {vel.X:F2} m/s)");
+            Assert.True(MathF.Abs(vel.Z) < 0.05f, $"Straight throttle must keep zero sideways drift (got Z={vel.Z:F3})");
+
+            // 2. Steer left (A = +1) while moving -> produces clean positive yaw rate & lateral tire grip
+            DestructionSandbox.Tools.VehicleDriveMath.StepPlanarDriveKinematics(
+                vel, Vector3.UnitX, throttleInput: 0.8f, steerInput: 1.0f, handbrake: false, dt: 1f / 60f, sedanSpec,
+                out _, out float turnRate);
+            Assert.Greater(turnRate, 1.2f, $"Steering left at speed must produce crisp yaw rate (got {turnRate:F2} rad/s)");
+
+            // 3. Minecraft F5-style third-person camera sits cleanly behind rear bumper & above roof looking ahead
+            var carPos = new Vector3(10f, 0.7f, 4f);
+            DestructionSandbox.Tools.VehicleDriveMath.ComputeThirdPersonFollowPose(
+                carPos, Vector3.UnitX, sedanSpec, out Vector3 camPos, out Vector3 lookTarget);
+            Assert.True(camPos.X < carPos.X - 5.0f && camPos.Y > carPos.Y + 2.0f,
+                $"F5 follow cam must trail behind rear bumper & above roof (cam={camPos}, car={carPos})");
+            Assert.True(lookTarget.X > carPos.X + 2.0f,
+                $"F5 follow cam must look ahead over the vehicle hood (look={lookTarget}, car={carPos})");
+
+            // 4. Fuel Tanker ramming pressure substantially exceeds Sedan at equal speed & smashes brick wall
+            float sedanP = DestructionSandbox.Tools.VehicleDriveMath.ComputeRamImpactPressureKpa(1550f, 14f, sedanSpec.RamPowerMultiplier);
+            float tankerP = DestructionSandbox.Tools.VehicleDriveMath.ComputeRamImpactPressureKpa(5800f, 14f, tankerSpec.RamPowerMultiplier);
+            Assert.Greater(tankerP, sedanP * 2.5f, $"Fuel Tanker ram pressure ({tankerP:F0}kPa) must far exceed Sedan ({sedanP:F0}kPa)");
+
+            var world = new VoxelWorldCore();
+            for (int vy = 0; vy < 12; vy++)
+            for (int vz = -6; vz <= 6; vz++)
+            {
+                world.SetVoxel(new VoxelCoord(16, vy, vz), VoxelCell.Create(VoxelMaterial.Brick));
+                world.SetVoxel(new VoxelCoord(17, vy, vz), VoxelCell.Create(VoxelMaterial.Brick));
+            }
+            var clusters = new List<DetachedVoxelCluster>();
+            int ramBroken = VoxelDestructionSolver.ApplyBlast(
+                world, new Vector3(2.05f, 0.75f, 0f), tankerSpec.FrontBumperHalfWidthMeters + 0.32f,
+                tankerP, impulseStrength: 12f, simTime: 1.0f, clusters);
+            Assert.Greater(ramBroken, 100, $"Fuel Tanker ramming must punch clean hole through brick wall (broken={ramBroken})");
+
+            return $"sedan1s={vel.X:F1}m/s, steer={turnRate:F2}rad/s, F5cam=behind {carPos.X - camPos.X:F1}m/+Y {camPos.Y - carPos.Y:F1}m, ramP={sedanP:F0}/{tankerP:F0}kPa (broken={ramBroken}vox)";
+        });
     }
 }
+
 

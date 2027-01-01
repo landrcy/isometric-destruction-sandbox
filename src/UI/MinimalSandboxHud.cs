@@ -113,6 +113,12 @@ public partial class MinimalSandboxHud : CanvasLayer
     private float _toastDuration;
     private bool _toastActive;
 
+    // 4b. Live Vehicle Driving Controls & Tooltips Banner (auto-shown when entering any car/truck!)
+    private PanelContainer _vehicleTooltipPanel = null!;
+    private Label _vehicleHeaderLabel = null!;
+    private Label _vehicleCamBadgeLabel = null!;
+    private Label _vehicleHintsLabel = null!;
+
     // 5. Top-Left Cinema Mood, Lens, Stress X-Ray & 4-Map Switcher Strip
     private PanelContainer _cinemaStripCard = null!;
     private readonly Dictionary<LightingPresetKind, Button> _lightingButtons = new();
@@ -165,6 +171,7 @@ public partial class MinimalSandboxHud : CanvasLayer
             svc.StatusToastRequested += OnStatusToastRequested;
             svc.LightingPresetChanged += OnLightingPresetChanged;
             svc.LensModeChanged += OnLensModeChanged;
+            svc.VehicleDriveStateChanged += OnVehicleDriveStateChanged;
 
             _root.Visible = svc.HudVisible;
             _drawerShiftT = svc.CustomizerOpen ? 1f : 0f;
@@ -208,6 +215,7 @@ public partial class MinimalSandboxHud : CanvasLayer
             svc.StatusToastRequested -= OnStatusToastRequested;
             svc.LightingPresetChanged -= OnLightingPresetChanged;
             svc.LensModeChanged -= OnLensModeChanged;
+            svc.VehicleDriveStateChanged -= OnVehicleDriveStateChanged;
         }
     }
 
@@ -368,10 +376,19 @@ public partial class MinimalSandboxHud : CanvasLayer
 
         bool noMods = !keyEvt.CtrlPressed && !keyEvt.AltPressed && !keyEvt.MetaPressed;
 
-        if (keyEvt.Keycode == Key.Escape && CloseAllPopovers())
+        if (keyEvt.Keycode == Key.Escape)
         {
-            GetViewport()?.SetInputAsHandled();
-            return;
+            if (svc.IsDrivingVehicle)
+            {
+                DestructionSandbox.Tools.ToolController.Instance?.Interact?.ExitVehicle(showToast: true);
+                GetViewport()?.SetInputAsHandled();
+                return;
+            }
+            if (CloseAllPopovers())
+            {
+                GetViewport()?.SetInputAsHandled();
+                return;
+            }
         }
 
         if (keyEvt.IsActionPressed("toggle_customizer") || keyEvt.Keycode == Key.F1)
@@ -413,6 +430,8 @@ public partial class MinimalSandboxHud : CanvasLayer
 
         if (keyEvt.IsActionPressed("toggle_slowmo") || keyEvt.Keycode == Key.Space)
         {
+            if (svc.IsDrivingVehicle)
+                return; // Space acts as Handbrake while driving a car/truck!
             svc.ToggleSlowMo();
             GetViewport()?.SetInputAsHandled();
             return;
@@ -779,6 +798,7 @@ public partial class MinimalSandboxHud : CanvasLayer
         _root.AddChild(_bottomCenterAnchor);
 
         BuildPrebuiltPopovers();
+        BuildVehicleDriveTooltipPanel();
 
         _dockPanel = new PanelContainer
         {
@@ -1145,6 +1165,13 @@ public partial class MinimalSandboxHud : CanvasLayer
                 "Sledge",
                 "Left-click (or hold) to swing a heavy 3D forged-steel Sledgehammer through brick, glass, wood & concrete · Right-click for Heavy Overhead Smash",
                 new Color(0.76f, 0.78f, 0.84f, 1.0f),
+                1
+            ),
+            (
+                ToolKind.Interact,
+                "Interact",
+                "Left-click any car or truck (Sedan, Pickup, Fuel Tanker) to hop in & drive! WASD move · R swaps into Minecraft-F5 3rd-person follow cam · Space brake · Esc/RMB exit",
+                new Color(0.18f, 0.90f, 0.56f, 1.0f),
                 1
             )
         ];
@@ -2562,6 +2589,102 @@ public partial class MinimalSandboxHud : CanvasLayer
         var words = raw.Replace('_', ' ').Replace('-', ' ').Split(' ', StringSplitOptions.RemoveEmptyEntries);
         return string.Join(' ', words.Select(w =>
             char.ToUpper(w[0], CultureInfo.InvariantCulture) + (w.Length > 1 ? w[1..] : "")));
+    }
+
+    private void BuildVehicleDriveTooltipPanel()
+    {
+        _vehicleTooltipPanel = new PanelContainer
+        {
+            Name = "VehicleDriveTooltipPanel",
+            Visible = false,
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        var panelStyle = UiThemeFactory.CreateGlassPanelStyle(
+            new Color(0.08f, 0.10f, 0.13f, 0.90f),
+            12,
+            16,
+            8,
+            withShadow: true);
+        panelStyle.BorderWidthLeft = 1;
+        panelStyle.BorderWidthRight = 1;
+        panelStyle.BorderWidthTop = 1;
+        panelStyle.BorderWidthBottom = 1;
+        panelStyle.BorderColor = new Color(0.20f, 0.92f, 0.60f, 0.62f);
+        _vehicleTooltipPanel.AddThemeStyleboxOverride("panel", panelStyle);
+
+        var vbox = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        vbox.AddThemeConstantOverride("separation", 3);
+        _vehicleTooltipPanel.AddChild(vbox);
+
+        var topRow = new HBoxContainer
+        {
+            Alignment = BoxContainer.AlignmentMode.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        topRow.AddThemeConstantOverride("separation", 12);
+        vbox.AddChild(topRow);
+
+        _vehicleHeaderLabel = new Label
+        {
+            Text = "DRIVING: RED SPORT SEDAN  ·  0 km/h",
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _vehicleHeaderLabel.AddThemeFontSizeOverride("font_size", 12);
+        _vehicleHeaderLabel.AddThemeColorOverride("font_color", new Color(0.95f, 0.98f, 1.00f, 1.0f));
+        topRow.AddChild(_vehicleHeaderLabel);
+
+        _vehicleCamBadgeLabel = new Label
+        {
+            Text = "[VIEW: SANDBOX CAM]",
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _vehicleCamBadgeLabel.AddThemeFontSizeOverride("font_size", 11);
+        _vehicleCamBadgeLabel.AddThemeColorOverride("font_color", new Color(0.28f, 0.96f, 0.68f, 1.0f));
+        topRow.AddChild(_vehicleCamBadgeLabel);
+
+        _vehicleHintsLabel = new Label
+        {
+            Text = "[WASD] Drive & Steer   ·   [R] Swap 3rd-Person Follow Cam (F5 Style)   ·   [SPACE] Handbrake   ·   [ESC / Right-Click] Exit",
+            HorizontalAlignment = HorizontalAlignment.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        _vehicleHintsLabel.AddThemeFontSizeOverride("font_size", 11);
+        _vehicleHintsLabel.AddThemeColorOverride("font_color", new Color(0.76f, 0.84f, 0.90f, 0.96f));
+        vbox.AddChild(_vehicleHintsLabel);
+
+        _bottomCenterAnchor.AddChild(_vehicleTooltipPanel);
+    }
+
+    private void OnVehicleDriveStateChanged(bool driving, VoxelVehicleKind kind, VehicleCameraMode camMode, float speedKmh)
+    {
+        if (_vehicleTooltipPanel == null || !IsInstanceValid(_vehicleTooltipPanel))
+            return;
+
+        bool wasVisible = _vehicleTooltipPanel.Visible;
+        _vehicleTooltipPanel.Visible = driving;
+
+        if (driving)
+        {
+            string name = DestructionSandbox.Tools.VehicleDriveMath.GetSpec(kind).DisplayName.ToUpperInvariant();
+            _vehicleHeaderLabel.Text = $"DRIVING: {name}   ·   {speedKmh:F0} km/h";
+
+            if (camMode == VehicleCameraMode.ThirdPersonFollow)
+            {
+                _vehicleCamBadgeLabel.Text = "VIEW: 3RD-PERSON FOLLOW (F5)";
+                _vehicleCamBadgeLabel.AddThemeColorOverride("font_color", new Color(0.26f, 0.92f, 1.00f, 1.0f));
+                _vehicleHintsLabel.Text = "[WASD] Drive & Steer   ·   [R] Swap to Sandbox View   ·   [SPACE] Handbrake   ·   [ESC / Right-Click] Exit";
+            }
+            else
+            {
+                _vehicleCamBadgeLabel.Text = "VIEW: SANDBOX CAM";
+                _vehicleCamBadgeLabel.AddThemeColorOverride("font_color", new Color(0.28f, 0.96f, 0.68f, 1.0f));
+                _vehicleHintsLabel.Text = "[WASD] Drive & Steer   ·   [R] Swap to 3rd-Person Follow Cam (F5 Style)   ·   [SPACE] Handbrake   ·   [ESC / Right-Click] Exit";
+            }
+        }
+
+        if (wasVisible != driving)
+            QueueResponsiveLayout();
     }
 
     private static string SanitizeFileName(string? input, string fallback)

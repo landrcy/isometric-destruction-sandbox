@@ -5,6 +5,31 @@ using System.Numerics;
 namespace DestructionSandbox.Voxel;
 
 /// <summary>
+/// Active open seismic ravine corridor in XZ world space.
+/// While active, static voxels at vy == 0 inside this opening have NO ground-floor support underneath them,
+/// allowing unsupported buildings to detach intact and fall into the chasm while structures anchored on
+/// solid flanking ground naturally bridge across or break under real span/cantilever load!
+/// </summary>
+public readonly struct SeismicRavineVoid
+{
+    public bool Active { get; init; }
+    public Vector2 Center { get; init; }
+    public Vector2 Dir { get; init; }
+    public float HalfLengthMeters { get; init; }
+    public float HalfWidthMeters { get; init; }
+    public float Seed { get; init; }
+
+    public bool ContainsPoint(float wx, float wz)
+    {
+        if (!Active || HalfWidthMeters <= 0.04f)
+            return false;
+
+        return DestructionSandbox.Tools.EarthquakeMath.IsInsideRavineCorridor(
+            new Vector2(wx, wz), Center, Dir, HalfLengthMeters, HalfWidthMeters, Seed);
+    }
+}
+
+/// <summary>
 /// Sparse pure-C# micro-voxel world container implementing <see cref="IVoxelGridAccess"/>:
 /// 16^3 chunk dictionary, boundary-aware dirty propagation (for seamless cross-chunk faces &amp; corner AO),
 /// unit ID allocator (bricks/planks/panes), 6-neighbor unit flood-fill, fast 3D DDA raycast,
@@ -37,6 +62,7 @@ public sealed class VoxelWorldCore : IVoxelGridAccess
     public int MutationCount => _mutations.Count;
     public int AppliedMutationCount => _mutationCursor;
     public IReadOnlyList<VoxelMutationRecord> Mutations => _mutations;
+    public SeismicRavineVoid ActiveRavineVoid { get; set; }
 
     public bool TryGetChunk(ChunkCoord coord, out VoxelChunk chunk) =>
         _chunks.TryGetValue(coord, out chunk!);

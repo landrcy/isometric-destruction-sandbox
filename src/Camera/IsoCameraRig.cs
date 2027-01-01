@@ -66,6 +66,13 @@ public partial class IsoCameraRig : Node3D, ICameraController
     private float _lastSyncedBudgetDist = -1f;
     private float _lastSyncedBudgetSize = -1f;
     private ulong _lastWallUsec;
+    private bool _vehiclePiloting;
+    private bool _thirdPersonFollowActive;
+    private bool _followPoseInitialized;
+    private Vector3 _followCamPos;
+    private Vector3 _followLookTarget;
+    private Vector3 _followDesiredCamPos;
+    private Vector3 _followDesiredLookTarget;
 
     public Camera3D Camera
     {
@@ -79,6 +86,7 @@ public partial class IsoCameraRig : Node3D, ICameraController
     public int ActiveSliceLayer => _activeSliceLayer;
     public int YawStep => _yawStep;
     public CameraLensMode LensMode => _lensMode;
+    public bool IsThirdPersonFollowActive => _thirdPersonFollowActive;
 
     public event Action<int>? SliceLayerChanged;
     public event Action<int>? YawStepChanged;
@@ -268,11 +276,115 @@ public partial class IsoCameraRig : Node3D, ICameraController
         float unscaledDt = wallDt > 0.0001f ? wallDt : fallbackDt;
         unscaledDt = Mathf.Clamp(unscaledDt, 0.0f, 0.1f);
 
+        if (_thirdPersonFollowActive)
+        {
+            UpdateThirdPersonFollow(unscaledDt);
+            UpdateTraumaShake(unscaledDt);
+            return;
+        }
+
         UpdateYawAnimation(unscaledDt);
         UpdateKeyboardPan(unscaledDt);
         UpdatePositionAndZoom(unscaledDt);
         UpdateTraumaShake(unscaledDt);
         SyncDepthFogAndShadows(force: false);
+    }
+
+    public void SetVehiclePiloting(bool piloting)
+    {
+        _vehiclePiloting = piloting;
+        if (!piloting)
+            ClearThirdPersonFollow();
+    }
+
+    public void SetThirdPersonFollowPose(Vector3 camPos, Vector3 lookTarget, float dt)
+    {
+        EnsureHierarchy();
+        _followDesiredCamPos = camPos;
+        _followDesiredLookTarget = lookTarget;
+
+        bool wasActive = _thirdPersonFollowActive;
+        _thirdPersonFollowActive = true;
+
+        if (!wasActive || !_followPoseInitialized)
+        {
+            _followCamPos = camPos;
+            _followLookTarget = lookTarget;
+            _followPoseInitialized = true;
+            ApplyThirdPersonCameraTransform();
+            SyncThirdPersonFogAndShadows();
+        }
+        else if (dt > 0f)
+        {
+            UpdateThirdPersonFollow(Mathf.Clamp(dt, 0.001f, 0.08f));
+        }
+    }
+
+    public void ClearThirdPersonFollow()
+    {
+        if (!_thirdPersonFollowActive && !_followPoseInitialized)
+            return;
+
+        _thirdPersonFollowActive = false;
+        _followPoseInitialized = false;
+        EnsureHierarchy();
+
+        _yawPivot.RotationDegrees = new Vector3(0f, _currentYawDeg, 0f);
+        _pitchPivot.RotationDegrees = new Vector3(TrueIsoPitchDeg, 0f, 0f);
+        _camera.Rotation = Vector3.Zero;
+        ApplyLensAndFramingImmediate();
+        SyncDepthFogAndShadows(force: true);
+    }
+
+    private void UpdateThirdPersonFollow(float dt)
+    {
+        if (!_followPoseInitialized) return;
+
+        float posBlend = 1.0f - MathF.Exp(-9.5f * dt);
+        float lookBlend = 1.0f - MathF.Exp(-14.0f * dt);
+        _followCamPos = _followCamPos.Lerp(_followDesiredCamPos, posBlend);
+        _followLookTarget = _followLookTarget.Lerp(_followDesiredLookTarget, lookBlend);
+
+        ApplyThirdPersonCameraTransform();
+        SyncThirdPersonFogAndShadows();
+    }
+
+    private void ApplyThirdPersonCameraTransform()
+    {
+        if (_camera == null || !IsInstanceValid(_camera)) return;
+
+        _camera.Projection = Camera3D.ProjectionType.Perspective;
+        _camera.Fov = 58.0f;
+        _camera.Near = 0.20f;
+        _camera.Far = CameraFar;
+
+        Vector3 dir = _followLookTarget - _followCamPos;
+        if (dir.LengthSquared() < 1e-4f)
+            dir = Vector3.Forward;
+
+        _camera.GlobalTransform = new Transform3D(Basis.LookingAt(dir.Normalized(), Vector3.Up), _followCamPos);
+    }
+
+    private void SyncThirdPersonFogAndShadows()
+    {
+        var services = SandboxServices.Instance;
+        if (services == null) return;
+
+        var env = services.StudioEnvironment?.Environment;
+        if (env != null && env.FogEnabled && env.FogMode == Godot.Environment.FogModeEnum.Depth)
+        {
+            env.FogDepthBegin = 72.0f;
+            env.FogDepthEnd = 260.0f;
+        }
+
+        var sun = services.StudioSun;
+        if (sun != null)
+        {
+            sun.DirectionalShadowMaxDistance = 155.0f;
+            sun.DirectionalShadowSplit1 = 0.12f;
+            sun.DirectionalShadowSplit2 = 0.32f;
+            sun.DirectionalShadowSplit3 = 0.62f;
+        }
     }
 
     public void AddTrauma(float amount)
@@ -599,6 +711,7 @@ public partial class IsoCameraRig : Node3D, ICameraController
 
     private void UpdateKeyboardPan(float unscaledDt)
     {
+        if (_vehiclePiloting || _thirdPersonFollowActive) return;
         if (IsTextInputFocused()) return;
         if (Input.IsKeyPressed(Key.Ctrl) || Input.IsKeyPressed(Key.Alt) || Input.IsKeyPressed(Key.Meta))
             return;

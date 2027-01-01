@@ -62,6 +62,8 @@ public static class VoxelStructuralSolver
         public float AreaFraction;
         public bool IsPureGlass;
         public bool HadAnyStressedVoxel;
+        public bool HasSolidFloorContact;
+        public bool IsGroundedOnFloor;
         public bool VerticalColSupport;
         public bool IsBridged;
 
@@ -134,7 +136,10 @@ public static class VoxelStructuralSolver
         int qHead = 0;
         int qTail = 0;
 
-        // Seed all grounded solid voxels at world vy == 0 (chunk.Coord.Y == 0 && ly == 0).
+        SeismicRavineVoid ravineVoid = world.ActiveRavineVoid;
+        bool hasRavineVoid = ravineVoid.Active && ravineVoid.HalfWidthMeters > 0.04f;
+
+        // Seed all grounded solid voxels at world vy == 0 (chunk.Coord.Y == 0 && ly == 0) NOT sitting over an open ravine!
         for (int ci = 0; ci < chunkCount; ci++)
         {
             VoxelChunk chunk = activeChunks[ci];
@@ -142,14 +147,24 @@ public static class VoxelStructuralSolver
 
             VoxelCell[] cells = chunk.Cells;
             int bitBase = ci * 64;
+            int chunkWorldBaseX = chunk.Coord.X << VoxelConstants.ChunkShift;
+            int chunkWorldBaseZ = chunk.Coord.Z << VoxelConstants.ChunkShift;
 
             for (int lz = 0; lz < VoxelConstants.ChunkSize; lz++)
             {
                 int zBase = lz << (VoxelConstants.ChunkShift * 2);
+                float wz = (chunkWorldBaseZ + lz + 0.5f) * VoxelConstants.VoxelSize;
                 for (int lx = 0; lx < VoxelConstants.ChunkSize; lx++)
                 {
                     int localIdx = zBase | lx; // ly == 0
                     if (!cells[localIdx].IsSolid) continue;
+
+                    if (hasRavineVoid)
+                    {
+                        float wx = (chunkWorldBaseX + lx + 0.5f) * VoxelConstants.VoxelSize;
+                        if (ravineVoid.ContainsPoint(wx, wz))
+                            continue; // Real open chasm underneath — NO ground anchor here!
+                    }
 
                     visitedBits[bitBase + (localIdx >> 6)] |= 1UL << (localIdx & 63);
                     Enqueue(ref queue, ref qTail, (ci << 12) | localIdx);
@@ -288,6 +303,9 @@ public static class VoxelStructuralSolver
         var macroList = new List<MacroCell>(Math.Max(128, world.Chunks.Count * 16));
         var localMacros = new MacroCell[64];
 
+        SeismicRavineVoid ravineVoid = world.ActiveRavineVoid;
+        bool hasRavineVoid = ravineVoid.Active && ravineVoid.HalfWidthMeters > 0.04f;
+
         foreach (VoxelChunk chunk in world.Chunks.Values)
         {
             if (chunk.SolidCount <= 0) continue;
@@ -297,6 +315,9 @@ public static class VoxelStructuralSolver
             int baseMx = chunk.Coord.X << 2;
             int baseMy = chunk.Coord.Y << 2;
             int baseMz = chunk.Coord.Z << 2;
+            int chunkWorldBaseX = chunk.Coord.X << VoxelConstants.ChunkShift;
+            int chunkWorldBaseZ = chunk.Coord.Z << VoxelConstants.ChunkShift;
+            bool isGroundChunk = chunk.Coord.Y == 0;
             VoxelCell[] cells = chunk.Cells;
 
             Array.Clear(localMacros, 0, 64);
@@ -309,12 +330,14 @@ public static class VoxelStructuralSolver
                 int subZ = lz & 3;
                 int zBase = lz << (VoxelConstants.ChunkShift * 2);
                 int mzSlotBase = lMz << 4;
+                float wz = (chunkWorldBaseZ + lz + 0.5f) * VoxelConstants.VoxelSize;
 
                 for (int ly = minY; ly <= maxY; ly++)
                 {
                     int lMy = ly >> 2;
                     int yBase = zBase | (ly << VoxelConstants.ChunkShift);
                     int mySlotBase = mzSlotBase | (lMy << 2);
+                    bool isGroundRow = isGroundChunk && ly == 0;
 
                     for (int lx = 0; lx < VoxelConstants.ChunkSize; lx++)
                     {
@@ -332,6 +355,11 @@ public static class VoxelStructuralSolver
                         m.VoxelCount++;
                         if (cell.Material == VoxelMaterial.Glass) m.GlassCount++;
                         if (cell.IsStressed) m.HadAnyStressedVoxel = true;
+                        if (isGroundRow)
+                        {
+                            if (!hasRavineVoid || !ravineVoid.ContainsPoint((chunkWorldBaseX + lx + 0.5f) * VoxelConstants.VoxelSize, wz))
+                                m.HasSolidFloorContact = true;
+                        }
                         m.ColumnMask |= (ushort)(1 << ((subZ << 2) | (lx & 3)));
                         m.SelfMassKg += MathF.Max(0.05f, props.VoxelMassKg);
                         m.CompWeightSum += comp;
@@ -354,6 +382,7 @@ public static class VoxelStructuralSolver
 
                         var mc = new MacroCoord(baseMx + lMx, baseMy + lMy, baseMz + lMz);
                         m.Coord = mc;
+                        m.IsGroundedOnFloor = mc.Y == 0 && (!hasRavineVoid || m.HasSolidFloorContact);
                         macroMap[mc] = macroList.Count;
                         macroList.Add(m);
                     }
@@ -474,7 +503,7 @@ public static class VoxelStructuralSolver
         {
             int idx = sortedAscY[k];
             ref MacroCell m = ref cellsArr[idx];
-            if (m.Coord.Y == 0)
+            if (m.IsGroundedOnFloor)
             {
                 m.VerticalColSupport = true;
             }
@@ -494,12 +523,12 @@ public static class VoxelStructuralSolver
             }
         }
 
-        // 4. Multi-source Dijkstra from my == 0 computing SupportDist (for acyclic topological load flow)
+        // 4. Multi-source Dijkstra from grounded floor cells computing SupportDist (for acyclic topological load flow)
         //    and HorizontalSpanM (true horizontal overhang distance from nearest vertical support column).
         var pq = new PriorityQueue<int, float>(n);
         for (int i = 0; i < n; i++)
         {
-            if (cellsArr[i].Coord.Y == 0)
+            if (cellsArr[i].IsGroundedOnFloor)
             {
                 cellsArr[i].SupportDist = 0f;
                 cellsArr[i].HorizontalSpanM = 0f;
@@ -597,7 +626,7 @@ public static class VoxelStructuralSolver
         for (int k = 0; k < n; k++)
         {
             int u = loadOrder[k];
-            if (cellsArr[u].Coord.Y == 0 || cellsArr[u].SupportDist >= UnreachableSpan * 0.5f) continue;
+            if (cellsArr[u].IsGroundedOnFloor || cellsArr[u].SupportDist >= UnreachableSpan * 0.5f) continue;
 
             MacroCoord cu = cellsArr[u].Coord;
             float distU = cellsArr[u].SupportDist;

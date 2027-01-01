@@ -207,6 +207,31 @@ public interface IVoxelSandboxEngine : IStructuralEngine
     /// <summary>Finds the closest active dynamic VoxelIslandBody within maxDistanceMeters of worldPos, if any.</summary>
     RigidBody3D? FindNearestDynamicIsland(Vector3 worldPos, float maxDistanceMeters = 0.85f);
 
+    /// <summary>Detects whether a cursor raycast hit a drivable voxel car/truck (static stamped or already-dynamic).</summary>
+    bool TryDetectVehicleAt(
+        Vector3 worldPos,
+        Vector3 surfaceNormal,
+        Node? collider,
+        out VoxelVehicleKind kind,
+        out Vector3 vehicleCenter,
+        out float highlightRadius);
+
+    /// <summary>Promotes a clicked static voxel vehicle into a live drivable VoxelIslandBody (or returns an existing dynamic vehicle).</summary>
+    RigidBody3D? TryAcquireDrivableVehicle(
+        Vector3 worldPos,
+        Vector3 surfaceNormal,
+        Node? collider,
+        out VoxelVehicleKind kind);
+
+    /// <summary>Applies kinetic front-bumper ramming impact from a driving voxel vehicle smashing into static voxel structures.</summary>
+    int ApplyVehicleRamImpact(
+        Vector3 bumperWorldPos,
+        Vector3 driveForward,
+        float vehicleMassKg,
+        float speedMps,
+        VoxelVehicleKind kind,
+        out float speedLossFraction);
+
     int TotalSolidVoxels { get; }
     int ActiveVoxelIslandCount { get; }
     int WholeBricksPoppedCount { get; }
@@ -296,7 +321,11 @@ public interface ICameraController
     int ActiveSliceLayer { get; }
     int YawStep { get; }
     CameraLensMode LensMode { get; }
+    bool IsThirdPersonFollowActive { get; }
     void SetLensMode(CameraLensMode mode);
+    void SetVehiclePiloting(bool piloting);
+    void SetThirdPersonFollowPose(Vector3 camPos, Vector3 lookTarget, float dt);
+    void ClearThirdPersonFollow();
     void ResetView();
     void FocusOn(Vector3 worldPos, float orthoSize);
 }
