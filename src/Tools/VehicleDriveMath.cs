@@ -104,10 +104,6 @@ public static class VehicleDriveMath
 
     public const float TurboSpeedMultiplier = 1.55f;
     public const float TurboAccelMultiplier = 1.65f;
-    public const float JumpImpulseMps = 8.2f;
-    public const float FlightThrustAccelMps2 = 22.0f;
-    public const float MaxClimbSpeedMps = 8.8f;
-    public const float MaxFlightAltitudeMeters = 24.0f;
     public const float ClimbStepUpSpeedMps = 5.4f;
 
     /// <summary>
@@ -132,7 +128,6 @@ public static class VehicleDriveMath
             steerInput,
             handbrake,
             boost: false,
-            isAirborne: false,
             dt,
             spec,
             out nextVel,
@@ -140,8 +135,8 @@ public static class VehicleDriveMath
     }
 
     /// <summary>
-    /// Full planar + mid-air steering &amp; turbo-boost kinematics for drivable &amp; flyable vehicles.
-    /// Supports full WASD air-thrust &amp; air-steering while flying and 1.55x turbo boost on SHIFT.
+    /// Full ground-vehicle planar driving kinematics with optional SHIFT turbo boost (1.55x top speed &amp; accel)
+    /// and SPACE handbrake drift control.
     /// </summary>
     public static void StepPlanarDriveKinematics(
         Vector3 currentVel,
@@ -150,7 +145,6 @@ public static class VehicleDriveMath
         float steerInput,
         bool handbrake,
         bool boost,
-        bool isAirborne,
         float dt,
         in VehicleSpec spec,
         out Vector3 nextVel,
@@ -171,7 +165,7 @@ public static class VehicleDriveMath
         float maxFwd = spec.MaxForwardSpeedMps * (boost ? TurboSpeedMultiplier : 1.0f);
         float accelBase = spec.AccelMps2 * (boost ? TurboAccelMultiplier : 1.0f);
 
-        if (handbrake && !isAirborne)
+        if (handbrake)
         {
             float brakeStep = spec.BrakeDecelMps2 * 1.35f * safeDt;
             fwdSpeed = MoveToward(fwdSpeed, 0f, brakeStep);
@@ -181,95 +175,50 @@ public static class VehicleDriveMath
             bool braking = (clampedThrottle > 0f && fwdSpeed < -0.5f) ||
                            (clampedThrottle < 0f && fwdSpeed > 0.5f);
             float accel = braking ? spec.BrakeDecelMps2 : accelBase;
-            if (isAirborne) accel *= 0.85f;
             fwdSpeed += clampedThrottle * accel * safeDt;
         }
         else
         {
-            float drag = isAirborne ? spec.CoastDragPerSec * 0.42f : spec.CoastDragPerSec;
-            fwdSpeed *= MathF.Exp(-drag * safeDt);
+            fwdSpeed *= MathF.Exp(-spec.CoastDragPerSec * safeDt);
             if (MathF.Abs(fwdSpeed) < 0.06f) fwdSpeed = 0f;
         }
 
         fwdSpeed = Math.Clamp(fwdSpeed, -spec.MaxReverseSpeedMps, maxFwd);
 
-        // Strong lateral tire grip on ground; smooth aerodynamic side-damping while flying
-        float grip = isAirborne
-            ? spec.LateralTireGripPerSec * 0.40f
-            : (handbrake ? spec.LateralTireGripPerSec * 0.42f : spec.LateralTireGripPerSec);
+        // Strong lateral tire grip eliminates ice-skating while allowing crisp controllable drifts on handbrake
+        float grip = handbrake ? spec.LateralTireGripPerSec * 0.42f : spec.LateralTireGripPerSec;
         latSpeed *= MathF.Exp(-grip * safeDt);
 
         nextVel = fwd * fwdSpeed + right * latSpeed + new Vector3(0f, currentVel.Y, 0f);
 
-        // Speed-scaled steering on ground; responsive yaw thrusters even while hovering/flying!
+        // Speed-scaled steering (smooth ramp from 0 -> full authority by 2.2 m/s; reverses cleanly when backing up)
         float absSpeed = MathF.Abs(fwdSpeed);
-        float steerAuthority = isAirborne
-            ? Math.Clamp(0.68f + absSpeed / 4.5f, 0.68f, 1.0f)
-            : Math.Clamp(absSpeed / 2.2f, 0f, 1.0f);
-        float highSpeedFactor = 1.0f - 0.22f * Math.Clamp((absSpeed - 12f) / 18f, 0f, 1f);
-        float dirSign = (!isAirborne && fwdSpeed < -0.15f) ? -1.0f : 1.0f;
+        float steerAuthority = Math.Clamp(absSpeed / 2.2f, 0f, 1f);
+        float highSpeedFactor = 1.0f - 0.25f * Math.Clamp((absSpeed - 10f) / 16f, 0f, 1f);
+        float dirSign = fwdSpeed >= -0.15f ? 1.0f : -1.0f;
         // Positive steerInput = A (left turn = +Y yaw in Godot right-handed space); D = right turn = -Y yaw
         yawRateRadPerSec = clampedSteer * spec.TurnRateRadPerSec * steerAuthority * highSpeedFactor * dirSign;
     }
 
     /// <summary>
-    /// Computes vertical velocity for rubble/curb climbing, SPACE tap-to-jump, and SPACE hold-to-fly rocket thrusters.
+    /// Computes active wheel-height step-up climb velocity when driving forward into low curbs, wall sills,
+    /// or fallen rubble piles (&lt;= 0.85 m) so ground vehicles roll smoothly OVER debris without snagging.
     /// </summary>
-    public static float StepVerticalFlightAndClimb(
+    public static float ComputeClimbStepUpSpeed(
         float currentVelY,
-        float currentAltMeters,
         bool grounded,
-        bool jumpJustPressed,
-        bool flyHeld,
-        bool boostHeld,
         bool lowObstacleAhead,
         float forwardThrottle,
-        float dt,
-        out bool thrustersFiring)
+        bool boostHeld)
     {
-        float safeDt = Math.Clamp(dt, 0.001f, 0.05f);
-        thrustersFiring = false;
-        float nextVy = currentVelY;
-
-        if (jumpJustPressed && grounded)
-        {
-            nextVy = MathF.Max(nextVy, JumpImpulseMps * (boostHeld ? 1.18f : 1.0f));
-            thrustersFiring = true;
-            return nextVy;
-        }
-
-        if (flyHeld)
-        {
-            thrustersFiring = true;
-            if (currentAltMeters < MaxFlightAltitudeMeters)
-            {
-                float thrust = FlightThrustAccelMps2 * (boostHeld ? 1.24f : 1.0f);
-                float maxClimb = MaxClimbSpeedMps * (boostHeld ? 1.20f : 1.0f);
-                // Arrest downward falls snappily so players can recover & hover cleanly mid-air
-                if (nextVy < 0f)
-                    nextVy = MathF.Min(nextVy + thrust * 1.45f * safeDt, maxClimb);
-                else
-                    nextVy = MathF.Min(nextVy + thrust * safeDt, maxClimb);
-            }
-            else
-            {
-                nextVy = MathF.Min(nextVy, 0.4f);
-            }
-            return nextVy;
-        }
-
         if (grounded && lowObstacleAhead && forwardThrottle > 0.10f)
-        {
-            // Active rubble / curb / fallen-chunk step-up climb so vehicles roll smoothly OVER obstacles!
-            nextVy = MathF.Max(nextVy, ClimbStepUpSpeedMps * (boostHeld ? 1.18f : 1.0f));
-        }
-
-        return nextVy;
+            return MathF.Max(currentVelY, ClimbStepUpSpeedMps * (boostHeld ? 1.18f : 1.0f));
+        return currentVelY;
     }
 
     /// <summary>
     /// Computes the Minecraft F5-style third-person trailing camera position &amp; look-at target
-    /// smoothly behind the vehicle's rear bumper looking over the hood ahead (tracks cleanly into the sky too!).
+    /// smoothly behind the vehicle's rear bumper looking over the hood ahead.
     /// </summary>
     public static void ComputeThirdPersonFollowPose(
         Vector3 vehiclePos,
@@ -294,17 +243,6 @@ public static class VehicleDriveMath
         float speedFactor = (speedMps - 2.5f) * (speedMps - 2.5f);
         float massScale = Math.Clamp(MathF.Sqrt(MathF.Max(400f, massKg) / 1400f), 0.7f, 2.8f);
         return Math.Clamp(speedFactor * 2.85f * massScale * ramPowerMultiplier, 0f, 1150f);
-    }
-
-    /// <summary>
-    /// Computes kinetic roof-crushing pressure (kPa) when a flying vehicle slams downward onto a building roof!
-    /// </summary>
-    public static float ComputeSkySlamPressureKpa(float massKg, float downwardSpeedMps, float ramPowerMultiplier)
-    {
-        if (downwardSpeedMps < 5.5f) return 0f;
-        float speedFactor = (downwardSpeedMps - 3.0f) * (downwardSpeedMps - 3.0f);
-        float massScale = Math.Clamp(MathF.Sqrt(MathF.Max(400f, massKg) / 1400f), 0.75f, 3.0f);
-        return Math.Clamp(speedFactor * 3.45f * massScale * ramPowerMultiplier, 0f, 1380f);
     }
 
     /// <summary>

@@ -42,6 +42,8 @@ public partial class ToolController : Node3D
     private GravityWellTool _gravityWellTool = null!;
     private SledgehammerTool _sledgehammerTool = null!;
     private InteractTool _interactTool = null!;
+    private RopeTool _ropeTool = null!;
+    private BalloonTool _balloonTool = null!;
 
     private IDemolitionTool? _activeHandler;
     private PropManager? _boundPropManager;
@@ -65,6 +67,8 @@ public partial class ToolController : Node3D
     public GravityWellTool GravityWell => _gravityWellTool;
     public SledgehammerTool Sledgehammer => _sledgehammerTool;
     public InteractTool Interact => _interactTool;
+    public RopeTool Rope => _ropeTool;
+    public BalloonTool Balloon => _balloonTool;
     public int ArmedC4Count => (_c4Tool?.ArmedCount ?? 0) + (_barrelTool?.PlacedBarrelCount ?? 0);
     public event Action<int>? ArmedC4CountChanged;
 
@@ -98,6 +102,8 @@ public partial class ToolController : Node3D
         _gravityWellTool = new GravityWellTool();
         _sledgehammerTool = new SledgehammerTool();
         _interactTool = new InteractTool();
+        _ropeTool = new RopeTool();
+        _balloonTool = new BalloonTool();
 
         RegisterTool(_cannonTool);
         RegisterTool(_c4Tool);
@@ -122,6 +128,8 @@ public partial class ToolController : Node3D
         RegisterTool(_gravityWellTool);
         RegisterTool(_sledgehammerTool);
         RegisterTool(_interactTool);
+        RegisterTool(_ropeTool);
+        RegisterTool(_balloonTool);
 
         _c4Tool.ArmedCountChanged += OnC4CountChanged;
         _barrelTool.PlacedBarrelCountChanged += OnC4CountChanged;
@@ -237,6 +245,8 @@ public partial class ToolController : Node3D
         _nukeTool?.ClearAllNukes();
         _earthquakeTool?.ClearAllQuakes();
         _gravityWellTool?.ClearAllWells();
+        _ropeTool?.ClearAllRopes();
+        _balloonTool?.ClearAllBalloons();
     }
 
     /// <summary>
@@ -425,7 +435,8 @@ public partial class ToolController : Node3D
             && !(_activeHandler is EarthquakeTool eq && eq.IsScriptedOverride)
             && !(_activeHandler is GravityWellTool gw && gw.IsScriptedOverride)
             && !(_activeHandler is SledgehammerTool sl && sl.IsScriptedOverride)
-            && !(_activeHandler is InteractTool it && it.IsDriving))
+            && !(_activeHandler is InteractTool it && it.IsDriving)
+            && !(_activeHandler is RopeTool rp && rp.IsScriptedOverride))
         {
             _activeHandler.ClearActiveState();
             return;
@@ -440,6 +451,12 @@ public partial class ToolController : Node3D
 
     public override void _PhysicsProcess(double delta)
     {
+        float dt = (float)delta;
+
+        // Always simulate active voxel ropes & buoyant multi-colored balloons regardless of active tool!
+        _ropeTool?.TickActiveRopesPhysics(dt);
+        _balloonTool?.TickActiveBalloonsPhysics(dt);
+
         var services = SandboxServices.Instance;
         if (services == null || services.ActiveMode != SandboxMode.Tool || _activeHandler == null)
             return;
@@ -448,7 +465,7 @@ public partial class ToolController : Node3D
         if (cam == null) return;
 
         bool pointerOverUi = GetViewport().GuiGetHoveredControl() != null;
-        _activeHandler.TickPhysics((float)delta, cam, pointerOverUi);
+        _activeHandler.TickPhysics(dt, cam, pointerOverUi);
     }
 
     private Camera3D? ResolveActiveCamera()

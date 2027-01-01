@@ -2471,51 +2471,108 @@ public static class VoxelEngineTests
             return $"calmMax={calmMaxStress:F2} -> quakeMax={quakeMaxStress:F2}, highStressCells={highStressCells}, overloaded={overloaded}, detachedClusters={quakeDetached.Count}";
         });
 
-        runner.Run(Suite, "InteractVehicle_ClimbOverRubble_RocketFlight_TurboBoost_AndSkySlam", () =>
+        runner.Run(Suite, "InteractVehicle_ClimbOverRubble_AndTurboBoost_GroundOnly", () =>
         {
             var pickupSpec = DestructionSandbox.Tools.VehicleDriveMath.GetSpec(DestructionSandbox.Data.VoxelVehicleKind.Pickup);
-            var tankerSpec = DestructionSandbox.Tools.VehicleDriveMath.GetSpec(DestructionSandbox.Data.VoxelVehicleKind.FuelTanker);
 
             // 1. Active rubble / curb step-up climbing when driving forward into a low obstacle
-            float climbVy = DestructionSandbox.Tools.VehicleDriveMath.StepVerticalFlightAndClimb(
-                currentVelY: 0f, currentAltMeters: 0.1f, grounded: true,
-                jumpJustPressed: false, flyHeld: false, boostHeld: false,
-                lowObstacleAhead: true, forwardThrottle: 1.0f, dt: 1f / 60f, out bool climbThrusters);
+            float climbVy = DestructionSandbox.Tools.VehicleDriveMath.ComputeClimbStepUpSpeed(
+                currentVelY: 0f, grounded: true, lowObstacleAhead: true, forwardThrottle: 1.0f, boostHeld: false);
             Assert.Greater(climbVy, 4.5f, $"Low rubble obstacle ahead must trigger upward climb lift (got {climbVy:F2} m/s)");
-            Assert.True(!climbThrusters, "Normal rubble climbing should not ignite rocket flight thrusters");
 
-            // 2. SPACE tap jump + hold-to-fly climbs smoothly skyward with thrusters active & full mid-air WASD steering!
-            float alt = 0f;
+            // 2. Flat ground with no obstacle keeps vertical velocity at 0 (no flying cars!)
+            float flatVy = DestructionSandbox.Tools.VehicleDriveMath.ComputeClimbStepUpSpeed(
+                currentVelY: 0f, grounded: true, lowObstacleAhead: false, forwardThrottle: 1.0f, boostHeld: true);
+            Assert.Equal(0f, flatVy, "Flat ground must never launch vehicles into the air (no flying cars)");
+
+            // 3. SHIFT turbo boost reaches higher forward speed than standard driving while preserving Y=0
             var vel = Vector3.Zero;
-            bool thrustersEverFired = false;
-            float airTurnRate = 0f;
-            for (int step = 0; step < 60; step++)
+            for (int step = 0; step < 90; step++)
             {
-                bool jumpEdge = step == 0;
                 DestructionSandbox.Tools.VehicleDriveMath.StepPlanarDriveKinematics(
-                    vel, Vector3.UnitX, throttleInput: 1.0f, steerInput: 1.0f,
-                    handbrake: false, boost: true, isAirborne: alt > 0.25f, dt: 1f / 60f, pickupSpec,
-                    out vel, out airTurnRate);
-                float nextVy = DestructionSandbox.Tools.VehicleDriveMath.StepVerticalFlightAndClimb(
-                    vel.Y - 9.81f / 60f, alt, grounded: step == 0,
-                    jumpJustPressed: jumpEdge, flyHeld: true, boostHeld: true,
-                    lowObstacleAhead: false, forwardThrottle: 1.0f, dt: 1f / 60f, out bool firing);
-                vel = new Vector3(vel.X, nextVy, vel.Z);
-                alt += vel.Y / 60f;
-                if (firing) thrustersEverFired = true;
+                    vel, Vector3.UnitX, throttleInput: 1.0f, steerInput: 0f,
+                    handbrake: false, boost: true, dt: 1f / 60f, pickupSpec,
+                    out vel, out _);
             }
-            Assert.True(thrustersEverFired, "Holding SPACE must ignite rocket thrusters");
-            Assert.Greater(alt, 8.0f, $"1s rocket flight must lift vehicle well above buildings (got alt={alt:F2}m)");
-            Assert.Greater(vel.X, pickupSpec.MaxForwardSpeedMps * 1.05f,
+            Assert.Greater(vel.X, pickupSpec.MaxForwardSpeedMps * 1.15f,
                 $"SHIFT turbo boost must exceed base top speed (got {vel.X:F2} vs base {pickupSpec.MaxForwardSpeedMps:F2})");
-            Assert.Greater(airTurnRate, 1.0f, $"Mid-air steering must remain responsive while flying (got {airTurnRate:F2} rad/s)");
+            Assert.Equal(0f, vel.Y, "Ground turbo boost must keep vertical Y=0");
 
-            // 3. Sky-slam downward impact from flight produces massive roof-crushing pressure
-            float slamKpa = DestructionSandbox.Tools.VehicleDriveMath.ComputeSkySlamPressureKpa(
-                5800f, downwardSpeedMps: 13.5f, tankerSpec.RamPowerMultiplier);
-            Assert.Greater(slamKpa, 800f, $"Fuel Tanker sky-slam must generate roof-crushing kPa (got {slamKpa:F0})");
+            return $"climbVy={climbVy:F1}m/s, flatVy={flatVy:F1}m/s, boostSpd={vel.X:F1}m/s (ground-only)";
+        });
 
-            return $"climbVy={climbVy:F1}m/s, 1sFlightAlt={alt:F1}m, boostSpd={vel.X:F1}m/s, airTurn={airTurnRate:F2}rad/s, skySlam={slamKpa:F0}kPa";
+        runner.Run(Suite, "RopeTool_LengthScaledVoxelLimbs_VerletCatenary_AndTwoWayTensionPull", () =>
+        {
+            // 1. Limb count scales directly with rope length between clicked Point A and Point B
+            int shortLimbs = DestructionSandbox.Tools.RopeMath.ComputeLimbCount(1.8f);
+            int medLimbs = DestructionSandbox.Tools.RopeMath.ComputeLimbCount(5.5f);
+            int longLimbs = DestructionSandbox.Tools.RopeMath.ComputeLimbCount(11.0f);
+            Assert.True(shortLimbs < medLimbs && medLimbs < longLimbs,
+                $"Voxel rope limb count must scale monotonically with length (short={shortLimbs}, med={medLimbs}, long={longLimbs})");
+
+            // 2. Multi-limb Verlet chain pinned at A & B sags naturally into a smooth catenary & conserves limb lengths
+            var a = new Vector3(0f, 4.0f, 0f);
+            var b = new Vector3(6.0f, 4.0f, 0f);
+            var chain = new DestructionSandbox.Tools.RopeMath.VoxelRopeChain(a, b);
+            Assert.Equal(DestructionSandbox.Tools.RopeMath.ComputeLimbCount(6.0f), chain.LimbCount, "Chain limb count must match length formula");
+
+            for (int step = 0; step < 90; step++)
+                chain.StepVerlet(1f / 60f, a, pinA: true, b, pinB: true, floorY: 0.09f);
+
+            int midIdx = chain.Nodes.Length / 2;
+            Assert.True(chain.Nodes[midIdx].Y < 3.75f && chain.Nodes[midIdx].Y > 1.0f,
+                $"Suspended voxel rope midpoint must sag cleanly into catenary curve (midY={chain.Nodes[midIdx].Y:F2}m)");
+
+            float maxLimbErr = 0f;
+            for (int i = 0; i < chain.LimbCount; i++)
+            {
+                float segLen = Vector3.Distance(chain.Nodes[i], chain.Nodes[i + 1]);
+                maxLimbErr = MathF.Max(maxLimbErr, MathF.Abs(segLen - chain.LimbLength));
+            }
+            Assert.True(maxLimbErr < 0.06f, $"Each voxel rope limb must preserve its rest length closely (maxErr={maxLimbErr:F4}m)");
+
+            // 3. Taut endpoint separation generates crisp pulling tension; slack endpoints exert 0 pull
+            float slackPull = DestructionSandbox.Tools.RopeMath.ComputeEndpointTensionPull(a, b, chain.TotalRestLength, out _, out _);
+            float tautPull = DestructionSandbox.Tools.RopeMath.ComputeEndpointTensionPull(a, b + new Vector3(1.2f, 0f, 0f), chain.TotalRestLength, out Vector3 pullDir, out float stretch);
+            Assert.Equal(0f, slackPull, "Slack rope must apply 0 endpoint pull");
+            Assert.Greater(tautPull, 25f, $"Stretched rope must generate strong pulling force (got {tautPull:F1})");
+            Assert.Greater(pullDir.X, 0.99f, "Tension pull direction must point straight from A toward B");
+
+            return $"limbs(1.8/5.5/11m)={shortLimbs}/{medLimbs}/{longLimbs}, catenaryMidY={chain.Nodes[midIdx].Y:F2}m, limbErr={maxLimbErr:F4}m, tautPull={tautPull:F1} (stretch={stretch:F2}m)";
+        });
+
+        runner.Run(Suite, "BalloonTool_MultiColorPalette_BouquetSpread_AndUpwardBuoyancyLift", () =>
+        {
+            // 1. Verify 10 distinct vibrant colors in palette & non-overlapping staggered bouquet layout
+            Assert.True(DestructionSandbox.Tools.BalloonMath.Palette.Length >= 10, "Balloon palette must offer >= 10 distinct colors");
+            var seen = new HashSet<string>();
+            for (int i = 0; i < DestructionSandbox.Tools.BalloonMath.Palette.Length; i++)
+                seen.Add(DestructionSandbox.Tools.BalloonMath.GetColor(i).Name);
+            Assert.Equal(DestructionSandbox.Tools.BalloonMath.Palette.Length, seen.Count, "All balloon palette color names must be unique");
+
+            float len0 = DestructionSandbox.Tools.BalloonMath.ComputeStringLength(0);
+            float len3 = DestructionSandbox.Tools.BalloonMath.ComputeStringLength(3);
+            Assert.Greater(len3, len0 + 0.5f, $"Clustered balloons must stagger string lengths into a lush bouquet ({len0:F2}m vs {len3:F2}m)");
+
+            // 2. Verify real upward buoyancy pull: 1 balloon lifts 120kg barrel; 4 balloons lift 1550kg Sedan cleanly!
+            float barrelLift = DestructionSandbox.Tools.BalloonMath.ComputeUpwardLiftAccelMps2(1, 120f, currentAltMeters: 0.5f, currentVelY: 0f);
+            float sedanLift4 = DestructionSandbox.Tools.BalloonMath.ComputeUpwardLiftAccelMps2(4, 1550f, currentAltMeters: 0.8f, currentVelY: 0f);
+            Assert.Greater(barrelLift, 14.0f, $"1 balloon must easily lift a 120kg barrel past 9.81 gravity (got {barrelLift:F2} m/s^2)");
+            Assert.Greater(sedanLift4, 15.0f, $"4 balloons must cleanly lift a 1550kg Red Sport Sedan past 9.81 gravity (got {sedanLift4:F2} m/s^2)");
+
+            // 3. Soft hover ceiling & floating head tether constraint keep balloons gracefully within string length
+            float ceilingLift = DestructionSandbox.Tools.BalloonMath.ComputeUpwardLiftAccelMps2(5, 500f, currentAltMeters: 23.0f, currentVelY: 2.0f);
+            Assert.True(ceilingLift < 9.81f, $"Above hover ceiling, upward lift must ease below gravity so objects hover gently (got {ceilingLift:F2})");
+
+            var anchor = new Vector3(2f, 1f, 3f);
+            var head = anchor + new Vector3(0f, 1.5f, 0f);
+            for (int step = 0; step < 60; step++)
+                head = DestructionSandbox.Tools.BalloonMath.StepBalloonHeadPosition(head, anchor, new Vector3(0.4f, 0f, 0.2f), 3.2f, step / 60f, 1.1f, 1f / 60f);
+            float tetherDist = Vector3.Distance(head, anchor);
+            Assert.True(head.Y > anchor.Y + 2.5f && tetherDist <= 3.21f,
+                $"Floating balloon head must pull straight up while staying strictly within string length (dY={head.Y - anchor.Y:F2}m, dist={tetherDist:F2}m)");
+
+            return $"colors={seen.Count}, barrel1Lift={barrelLift:F1}m/s2, sedan4Lift={sedanLift4:F1}m/s2, ceilingLift={ceilingLift:F1}m/s2, tether={tetherDist:F2}/3.20m";
         });
     }
 }

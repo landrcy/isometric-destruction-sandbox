@@ -9,14 +9,12 @@ using NumVec3 = System.Numerics.Vector3;
 namespace DestructionSandbox.Tools;
 
 /// <summary>
-/// Interact &amp; Vehicle Driving / Flight Tool (<see cref="ToolKind.Interact"/>):
+/// Interact &amp; Vehicle Driving Tool (<see cref="ToolKind.Interact"/>):
 ///  - Hover any voxel car or truck (Sedan, Pickup, Fuel Tanker Semi) for a crisp emerald selection ring.
-///  - Left-Click to hop in and drive immediately with WASD (drives over rubble/curbs AND steers mid-air!).
-///  - SPACE = Tap to Jump / Hold to Fly with glowing underbody rocket thrusters · SHIFT = Turbo Boost!
-///  - Slamming down from flight onto a building roof triggers a kinetic Sky-Slam roof breach.
-///  - Press R anytime while driving/flying to swap into Minecraft-F5-style 3rd-person follow camera trailing behind the vehicle.
+///  - Left-Click to hop in and drive immediately with WASD (climbs smoothly over rubble, curbs &amp; fallen debris!).
+///  - SHIFT = Turbo Boost · SPACE = Handbrake · Press R anytime to swap into Minecraft-F5 3rd-person follow cam.
 ///  - Right-Click or Esc = Exit vehicle cleanly.
-///  - Automatically displays live vehicle telemetry (speed + altitude) &amp; keybind tooltips on MinimalSandboxHud!
+///  - Automatically displays live vehicle telemetry &amp; keybind tooltips on MinimalSandboxHud!
 /// </summary>
 public partial class InteractTool : Node3D, IDemolitionTool
 {
@@ -32,28 +30,18 @@ public partial class InteractTool : Node3D, IDemolitionTool
     private float _ramCooldown;
     private float _hudSyncAccum;
     private float _prevForwardSpeedMps;
-    private float _prevVerticalSpeedMps;
-    private bool _prevFlyHeld;
-    private float _altitudeMeters;
-
-    // Underbody rocket thruster VFX attached while driving/flying
-    private Node3D? _thrusterRig;
-    private CpuParticles3D? _thrusterFlameL;
-    private CpuParticles3D? _thrusterFlameR;
-    private OmniLight3D? _thrusterGlowLight;
 
     // Optional scripted inputs for deterministic automated video showcase
     private bool _scriptedDriveActive;
     private float _scriptedThrottle;
     private float _scriptedSteer;
-    private bool _scriptedFly;
+    private bool _scriptedHandbrake;
     private bool _scriptedBoost;
 
     public bool IsDriving => _drivingBody != null && GodotObject.IsInstanceValid(_drivingBody) && _drivingBody.IsActiveInWorld;
     public VoxelVehicleKind DrivingKind => IsDriving ? _drivingKind : VoxelVehicleKind.None;
     public VehicleCameraMode ActiveCameraMode => _cameraMode;
     public VoxelIslandBody? DrivingBody => IsDriving ? _drivingBody : null;
-    public float AltitudeMeters => IsDriving ? _altitudeMeters : 0f;
 
     public override void _Ready()
     {
@@ -130,7 +118,7 @@ public partial class InteractTool : Node3D, IDemolitionTool
                     }
                     else
                     {
-                        SandboxServices.Instance?.NotifyStatusToast("Interact: Click any car or truck (Sedan, Pickup, or Fuel Tanker) to drive & fly!");
+                        SandboxServices.Instance?.NotifyStatusToast("Interact: Click any car or truck (Sedan, Pickup, or Fuel Tanker) to drive!");
                         SandboxServices.Instance?.Audio?.PlayUiClick(0.82f);
                     }
                 }
@@ -191,6 +179,7 @@ public partial class InteractTool : Node3D, IDemolitionTool
 
         VoxelIslandBody body = _drivingBody!;
         body.Sleeping = false;
+        body.GravityScale = 1.0f;
 
         float simDt = MathF.Min(dt, 1.0f / 24.0f);
         if (_ramCooldown > 0f)
@@ -198,14 +187,14 @@ public partial class InteractTool : Node3D, IDemolitionTool
 
         float throttle = 0f;
         float steer = 0f;
-        bool flyHeld = false;
+        bool handbrake = false;
         bool boostHeld = false;
 
         if (_scriptedDriveActive)
         {
             throttle = _scriptedThrottle;
             steer = _scriptedSteer;
-            flyHeld = _scriptedFly;
+            handbrake = _scriptedHandbrake;
             boostHeld = _scriptedBoost;
         }
         else if (!IsTextInputFocused())
@@ -214,36 +203,15 @@ public partial class InteractTool : Node3D, IDemolitionTool
             if (Input.IsKeyPressed(Key.S) || Input.IsKeyPressed(Key.Down)) throttle -= 1f;
             if (Input.IsKeyPressed(Key.A) || Input.IsKeyPressed(Key.Left)) steer += 1f;
             if (Input.IsKeyPressed(Key.D) || Input.IsKeyPressed(Key.Right)) steer -= 1f;
-            flyHeld = Input.IsKeyPressed(Key.Space);
+            handbrake = Input.IsKeyPressed(Key.Space);
             boostHeld = Input.IsKeyPressed(Key.Shift);
         }
-
-        bool jumpJustPressed = flyHeld && !_prevFlyHeld;
-        _prevFlyHeld = flyHeld;
 
         VehicleDriveMath.VehicleSpec spec = VehicleDriveMath.GetSpec(_drivingKind);
         Vector3 flatFwd = body.GetWorldForwardFlat();
         var voxelEngine = SandboxServices.Instance?.Structural as IVoxelSandboxEngine;
 
-        // Live altitude above baseplate floor (~0.75m chassis center rests at alt 0)
-        float restingY = _drivingKind == VoxelVehicleKind.FuelTanker ? 1.15f : 0.72f;
-        _altitudeMeters = MathF.Max(0f, body.GlobalPosition.Y - restingY);
-
-        // Ground contact check (near floor or resting on rubble/roof with low vertical motion)
-        bool nearSurface = _altitudeMeters <= 0.55f || (MathF.Abs(body.LinearVelocity.Y) < 1.35f && HasSurfaceBelow(body, voxelEngine));
-        bool isAirborne = !nearSurface || flyHeld;
-
-        // 1. Sky-Slam Roof Breach check when diving/dropping from flight onto a building roof!
-        float downwardSpeed = MathF.Max(-body.LinearVelocity.Y, -_prevVerticalSpeedMps);
-        if (downwardSpeed >= 5.5f && _ramCooldown <= 0f && voxelEngine != null)
-        {
-            if (TryPerformSkySlam(body, downwardSpeed, spec, voxelEngine))
-            {
-                body.LinearVelocity = new Vector3(body.LinearVelocity.X * 0.72f, MathF.Max(body.LinearVelocity.Y, -2.5f), body.LinearVelocity.Z * 0.72f);
-            }
-        }
-
-        // 2. Predictive front-bumper kinetic wall-ramming check BEFORE Jolt collision stalls speed!
+        // 1. Predictive front-bumper kinetic wall-ramming check BEFORE Jolt collision stalls speed!
         float curFwdSpeed = new Vector3(body.LinearVelocity.X, 0f, body.LinearVelocity.Z).Dot(flatFwd);
         float ramSpeed = MathF.Max(curFwdSpeed, _prevForwardSpeedMps) * (boostHeld ? 1.25f : 1.0f);
         if (ramSpeed >= 3.8f && _ramCooldown <= 0f && voxelEngine != null)
@@ -254,59 +222,50 @@ public partial class InteractTool : Node3D, IDemolitionTool
             }
         }
 
-        // 3. Detect climbable low rubble / curb / debris pile ahead so vehicles smoothly roll OVER obstacles!
-        bool lowObstacleAhead = nearSurface && throttle > 0.10f && HasClimbableObstacleAhead(body, flatFwd, spec, voxelEngine);
+        // 2. Ground contact check (near baseplate floor or resting on rubble/structure)
+        float restingY = _drivingKind == VoxelVehicleKind.FuelTanker ? 1.15f : 0.72f;
+        bool nearSurface = (body.GlobalPosition.Y - restingY) <= 0.65f ||
+                           (MathF.Abs(body.LinearVelocity.Y) < 1.8f && HasSurfaceBelow(body, voxelEngine));
 
-        // 4. Full planar drive + mid-air WASD steering & SHIFT turbo boost (works seamlessly on ground AND in sky!)
-        VehicleDriveMath.StepPlanarDriveKinematics(
-            new NumVec3(body.LinearVelocity.X, body.LinearVelocity.Y, body.LinearVelocity.Z),
-            new NumVec3(flatFwd.X, 0f, flatFwd.Z),
-            throttle,
-            steer,
-            handbrake: false,
-            boost: boostHeld,
-            isAirborne: isAirborne,
-            simDt,
-            spec,
-            out NumVec3 nextVel,
-            out float yawRate);
-
-        // 5. Vertical climb / jump / SPACE hold-to-fly rocket lift!
-        // Disable gravity while rocket thrusters actively fire so even the 5.8-ton Fuel Tanker lifts off effortlessly!
-        body.GravityScale = flyHeld ? 0.0f : 1.0f;
-
-        float nextVy = VehicleDriveMath.StepVerticalFlightAndClimb(
-            nextVel.Y,
-            _altitudeMeters,
-            grounded: nearSurface,
-            jumpJustPressed,
-            flyHeld,
-            boostHeld,
-            lowObstacleAhead,
-            throttle,
-            simDt,
-            out bool thrustersFiring);
-
-        body.LinearVelocity = new Vector3(nextVel.X, nextVy, nextVel.Z);
-
-        // Smooth upright stabilization (with subtle nose-up pitch when climbing/flying for dynamic feel!)
-        Vector3 upAxis = body.GlobalTransform.Basis.Y;
-        Vector3 desiredUp = Vector3.Up;
-        if (thrustersFiring || lowObstacleAhead)
+        if (nearSurface)
         {
-            float pitchAmt = lowObstacleAhead ? 0.14f : 0.10f;
-            desiredUp = (Vector3.Up - flatFwd * pitchAmt).Normalized();
+            // Detect climbable low rubble / curb / debris pile ahead so ground cars roll smoothly OVER obstacles!
+            bool lowObstacleAhead = !handbrake && throttle > 0.10f && HasClimbableObstacleAhead(body, flatFwd, spec, voxelEngine);
+
+            VehicleDriveMath.StepPlanarDriveKinematics(
+                new NumVec3(body.LinearVelocity.X, body.LinearVelocity.Y, body.LinearVelocity.Z),
+                new NumVec3(flatFwd.X, 0f, flatFwd.Z),
+                throttle,
+                steer,
+                handbrake,
+                boost: boostHeld,
+                simDt,
+                spec,
+                out NumVec3 nextVel,
+                out float yawRate);
+
+            float nextVy = VehicleDriveMath.ComputeClimbStepUpSpeed(
+                nextVel.Y,
+                grounded: true,
+                lowObstacleAhead,
+                throttle,
+                boostHeld);
+
+            body.LinearVelocity = new Vector3(nextVel.X, nextVy, nextVel.Z);
+
+            // Smooth upright stabilization + crisp steering yaw around world Up
+            Vector3 upAxis = body.GlobalTransform.Basis.Y;
+            Vector3 desiredUp = lowObstacleAhead
+                ? (Vector3.Up - flatFwd * 0.14f).Normalized()
+                : Vector3.Up;
+            Vector3 tiltCorrection = upAxis.Cross(desiredUp) * 9.8f;
+            body.AngularVelocity = new Vector3(
+                Mathf.Lerp(body.AngularVelocity.X, tiltCorrection.X, 0.36f),
+                yawRate,
+                Mathf.Lerp(body.AngularVelocity.Z, tiltCorrection.Z, 0.36f));
         }
-        Vector3 tiltCorrection = upAxis.Cross(desiredUp) * (isAirborne ? 11.0f : 9.8f);
-        body.AngularVelocity = new Vector3(
-            Mathf.Lerp(body.AngularVelocity.X, tiltCorrection.X, 0.38f),
-            yawRate,
-            Mathf.Lerp(body.AngularVelocity.Z, tiltCorrection.Z, 0.38f));
 
-        // Toggle glowing underbody cyan/amber thruster exhaust when flying, jumping, or boosting!
-        UpdateThrusterVfx(thrustersFiring || (boostHeld && MathF.Abs(throttle) > 0.1f), boostHeld);
-
-        // Sync any embedded hidden Fuel Tanker explosive cores with the moving/flying semi-truck
+        // Sync any embedded hidden Fuel Tanker explosive cores with the moving semi-truck
         if (body.AttachedFuelCoreProps != null && body.AttachedFuelCoreProps.Count > 0)
         {
             for (int i = 0; i < body.AttachedFuelCoreProps.Count; i++)
@@ -325,15 +284,14 @@ public partial class InteractTool : Node3D, IDemolitionTool
 
         Vector3 postHoriz = new(body.LinearVelocity.X, 0f, body.LinearVelocity.Z);
         _prevForwardSpeedMps = MathF.Max(0f, postHoriz.Dot(flatFwd));
-        _prevVerticalSpeedMps = body.LinearVelocity.Y;
 
-        // Keep HUD driving/flight telemetry & speed/altitude readout live (~15 Hz)
+        // Keep HUD driving telemetry & speed readout live (~15 Hz)
         _hudSyncAccum += simDt;
         if (_hudSyncAccum >= 0.065f)
         {
             _hudSyncAccum = 0f;
             float kmh = postHoriz.Length() * 3.6f;
-            SandboxServices.Instance?.UpdateVehicleDriveState(true, _drivingKind, _cameraMode, kmh, _altitudeMeters);
+            SandboxServices.Instance?.UpdateVehicleDriveState(true, _drivingKind, _cameraMode, kmh);
         }
     }
 
@@ -359,12 +317,12 @@ public partial class InteractTool : Node3D, IDemolitionTool
         return TryEnterVehicleAt(worldPos, Vector3.Up, null, showToast);
     }
 
-    public void SetScriptedDriveInput(float throttle, float steer, bool flyOrJump = false, bool boost = false)
+    public void SetScriptedDriveInput(float throttle, float steer, bool handbrake = false, bool boost = false)
     {
         _scriptedDriveActive = true;
         _scriptedThrottle = throttle;
         _scriptedSteer = steer;
-        _scriptedFly = flyOrJump;
+        _scriptedHandbrake = handbrake;
         _scriptedBoost = boost;
     }
 
@@ -373,7 +331,7 @@ public partial class InteractTool : Node3D, IDemolitionTool
         _scriptedDriveActive = false;
         _scriptedThrottle = 0f;
         _scriptedSteer = 0f;
-        _scriptedFly = false;
+        _scriptedHandbrake = false;
         _scriptedBoost = false;
     }
 
@@ -397,7 +355,7 @@ public partial class InteractTool : Node3D, IDemolitionTool
 
         SandboxServices.Instance?.Audio?.PlayUiClick(mode == VehicleCameraMode.ThirdPersonFollow ? 1.24f : 0.96f);
         float kmh = _drivingBody != null ? new Vector2(_drivingBody.LinearVelocity.X, _drivingBody.LinearVelocity.Z).Length() * 3.6f : 0f;
-        SandboxServices.Instance?.UpdateVehicleDriveState(true, _drivingKind, _cameraMode, kmh, _altitudeMeters);
+        SandboxServices.Instance?.UpdateVehicleDriveState(true, _drivingKind, _cameraMode, kmh);
     }
 
     public void ToggleCameraMode()
@@ -411,7 +369,6 @@ public partial class InteractTool : Node3D, IDemolitionTool
     public void ExitVehicle(bool showToast = true)
     {
         ClearScriptedDriveInput();
-        DetachThrusterRig();
 
         if (_drivingBody != null && GodotObject.IsInstanceValid(_drivingBody))
         {
@@ -427,13 +384,10 @@ public partial class InteractTool : Node3D, IDemolitionTool
         _drivingBody = null;
         _drivingKind = VoxelVehicleKind.None;
         _cameraMode = VehicleCameraMode.SandboxView;
-        _prevFlyHeld = false;
         _prevForwardSpeedMps = 0f;
-        _prevVerticalSpeedMps = 0f;
-        _altitudeMeters = 0f;
 
         SandboxServices.Instance?.Camera?.SetVehiclePiloting(false);
-        SandboxServices.Instance?.UpdateVehicleDriveState(false, VoxelVehicleKind.None, VehicleCameraMode.SandboxView, 0f, 0f);
+        SandboxServices.Instance?.UpdateVehicleDriveState(false, VoxelVehicleKind.None, VehicleCameraMode.SandboxView, 0f);
 
         if (showToast)
         {
@@ -457,142 +411,21 @@ public partial class InteractTool : Node3D, IDemolitionTool
         _ramCooldown = 0f;
         _hudSyncAccum = 0f;
         _prevForwardSpeedMps = 0f;
-        _prevVerticalSpeedMps = 0f;
-        _prevFlyHeld = false;
-        _altitudeMeters = 0f;
 
         body.IsPlayerDriving = true;
         body.GravityScale = 1.0f;
         body.CanSleep = false;
         body.Sleeping = false;
 
-        AttachThrusterRig(body, kind);
-
         SandboxServices.Instance?.Camera?.SetVehiclePiloting(true);
-        SandboxServices.Instance?.UpdateVehicleDriveState(true, _drivingKind, _cameraMode, 0f, 0f);
+        SandboxServices.Instance?.UpdateVehicleDriveState(true, _drivingKind, _cameraMode, 0f);
 
         if (showToast)
         {
             string name = VehicleDriveMath.GetSpec(kind).DisplayName;
-            SandboxServices.Instance?.NotifyStatusToast($"Driving {name} · WASD Drive · SPACE Jump/Fly · SHIFT Boost · R F5 Cam · ESC Exit");
+            SandboxServices.Instance?.NotifyStatusToast($"Driving {name} · WASD Move · SHIFT Boost · SPACE Brake · R F5 Cam · ESC Exit");
             SandboxServices.Instance?.Audio?.PlayUiClick(1.28f);
         }
-    }
-
-    private void AttachThrusterRig(VoxelIslandBody body, VoxelVehicleKind kind)
-    {
-        DetachThrusterRig();
-
-        _thrusterRig = new Node3D { Name = "VehicleThrusterRig" };
-        body.AddChild(_thrusterRig);
-
-        // Align symmetrical hover/rocket thrusters to the vehicle's actual baked local forward axis!
-        Vector3 lFwd = body.VehicleLocalForward;
-        lFwd.Y = 0f;
-        lFwd = lFwd.LengthSquared() > 1e-6f ? lFwd.Normalized() : Vector3.Right;
-        Vector3 lRight = new(-lFwd.Z, 0f, lFwd.X);
-
-        float sideHalf = kind == VoxelVehicleKind.FuelTanker ? 0.88f : 0.62f;
-        float rearDist = kind == VoxelVehicleKind.FuelTanker ? 3.20f : 1.15f;
-        float yUnder = kind == VoxelVehicleKind.FuelTanker ? -0.78f : -0.42f;
-        Vector3 exhaustDir = (-lFwd * 0.42f + Vector3.Down).Normalized();
-
-        Vector3 rearLeft = -lFwd * rearDist - lRight * sideHalf + Vector3.Up * yUnder;
-        Vector3 rearRight = -lFwd * rearDist + lRight * sideHalf + Vector3.Up * yUnder;
-
-        _thrusterFlameL = CreateThrusterEmitter(rearLeft, exhaustDir, kind == VoxelVehicleKind.FuelTanker ? 0.72f : 0.52f);
-        _thrusterFlameR = CreateThrusterEmitter(rearRight, exhaustDir, kind == VoxelVehicleKind.FuelTanker ? 0.72f : 0.52f);
-        _thrusterRig.AddChild(_thrusterFlameL);
-        _thrusterRig.AddChild(_thrusterFlameR);
-
-        _thrusterGlowLight = new OmniLight3D
-        {
-            Name = "ThrusterUnderGlow",
-            Position = -lFwd * (rearDist * 0.85f) + Vector3.Up * (yUnder - 0.35f),
-            LightColor = new Color(0.28f, 0.88f, 1.00f),
-            LightEnergy = 3.2f,
-            OmniRange = 7.5f,
-            OmniAttenuation = 1.3f,
-            ShadowEnabled = false,
-            Visible = false
-        };
-        _thrusterRig.AddChild(_thrusterGlowLight);
-    }
-
-    private static CpuParticles3D CreateThrusterEmitter(Vector3 localPos, Vector3 exhaustDir, float quadSize)
-    {
-        var flameMat = new StandardMaterial3D
-        {
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
-            BillboardMode = BaseMaterial3D.BillboardModeEnum.Particles,
-            VertexColorUseAsAlbedo = true,
-            AlbedoColor = Colors.White
-        };
-
-        var mesh = new QuadMesh
-        {
-            Size = new Vector2(quadSize, quadSize),
-            Material = flameMat
-        };
-
-        var ramp = new Gradient();
-        ramp.SetColor(0, new Color(0.95f, 1.00f, 1.00f, 0.98f));
-        ramp.AddPoint(0.32f, new Color(0.20f, 0.88f, 1.00f, 0.90f));
-        ramp.AddPoint(0.72f, new Color(1.00f, 0.54f, 0.14f, 0.50f));
-        ramp.SetColor(1, new Color(1.00f, 0.28f, 0.05f, 0.0f));
-
-        var scaleCurve = new Curve();
-        scaleCurve.AddPoint(new Vector2(0.0f, 0.80f));
-        scaleCurve.AddPoint(new Vector2(0.35f, 1.35f));
-        scaleCurve.AddPoint(new Vector2(1.0f, 0.20f));
-
-        return new CpuParticles3D
-        {
-            Position = localPos,
-            Emitting = false,
-            Amount = 32,
-            Lifetime = 0.26,
-            Randomness = 0.22f,
-            LocalCoords = false,
-            Mesh = mesh,
-            Direction = exhaustDir,
-            Spread = 14.0f,
-            Gravity = new Vector3(0f, -2.0f, 0f),
-            InitialVelocityMin = 7.5f,
-            InitialVelocityMax = 12.0f,
-            ScaleAmountMin = 0.80f,
-            ScaleAmountMax = 1.35f,
-            ScaleAmountCurve = scaleCurve,
-            ColorRamp = ramp
-        };
-    }
-
-    private void UpdateThrusterVfx(bool active, bool boost)
-    {
-        if (_thrusterFlameL != null && GodotObject.IsInstanceValid(_thrusterFlameL))
-            _thrusterFlameL.Emitting = active;
-        if (_thrusterFlameR != null && GodotObject.IsInstanceValid(_thrusterFlameR))
-            _thrusterFlameR.Emitting = active;
-        if (_thrusterGlowLight != null && GodotObject.IsInstanceValid(_thrusterGlowLight))
-        {
-            _thrusterGlowLight.Visible = active;
-            _thrusterGlowLight.LightEnergy = boost ? 4.4f : 2.8f;
-            _thrusterGlowLight.LightColor = boost
-                ? new Color(1.00f, 0.64f, 0.20f)
-                : new Color(0.24f, 0.88f, 1.00f);
-        }
-    }
-
-    private void DetachThrusterRig()
-    {
-        if (_thrusterRig != null && GodotObject.IsInstanceValid(_thrusterRig))
-            _thrusterRig.QueueFree();
-        _thrusterRig = null;
-        _thrusterFlameL = null;
-        _thrusterFlameR = null;
-        _thrusterGlowLight = null;
     }
 
     private void UpdateFollowCamera(float dt)
@@ -684,63 +517,6 @@ public partial class InteractTool : Node3D, IDemolitionTool
         Vector3 highTo = highFrom + flatFwd * (reach + 0.35f);
         var highHit = space.IntersectRay(PhysicsRayQueryParameters3D.Create(highFrom, highTo, PhysicsLayers.SolidWorld, exclude));
         return highHit.Count == 0;
-    }
-
-    private bool TryPerformSkySlam(
-        VoxelIslandBody body,
-        float downwardSpeedMps,
-        VehicleDriveMath.VehicleSpec spec,
-        IVoxelSandboxEngine voxel)
-    {
-        float slamPressure = VehicleDriveMath.ComputeSkySlamPressureKpa(body.Mass, downwardSpeedMps, spec.RamPowerMultiplier);
-        if (slamPressure <= 1f)
-            return false;
-
-        Vector3 flatFwd = body.GetWorldForwardFlat();
-        float underDrop = _drivingKind == VoxelVehicleKind.FuelTanker ? 1.35f : 0.85f;
-        Vector3[] underProbes =
-        {
-            body.GlobalPosition + Vector3.Down * underDrop,
-            body.GlobalPosition + Vector3.Down * (underDrop + 0.55f),
-            body.GlobalPosition + flatFwd * (spec.FrontBumperReachMeters * 0.55f) + Vector3.Down * (underDrop + 0.25f),
-            body.GlobalPosition - flatFwd * (spec.FrontBumperReachMeters * 0.55f) + Vector3.Down * (underDrop + 0.25f)
-        };
-
-        Vector3 hitSpot = Vector3.Zero;
-        bool hitRoof = false;
-        for (int i = 0; i < underProbes.Length; i++)
-        {
-            if (underProbes[i].Y >= 0.55f && voxel.IsStaticVoxelSolidAt(underProbes[i]))
-            {
-                hitSpot = underProbes[i];
-                hitRoof = true;
-                break;
-            }
-        }
-        if (!hitRoof)
-            return false;
-
-        // Deliver amplified downward kinetic roof smash!
-        int broken = voxel.ApplyVehicleRamImpact(
-            hitSpot,
-            Vector3.Down,
-            body.Mass * 1.55f,
-            downwardSpeedMps * 1.45f,
-            _drivingKind,
-            out _);
-
-        if (broken > 0)
-        {
-            _ramCooldown = 0.14f;
-            SandboxServices.Instance?.Camera?.AddTrauma(Math.Clamp(0.35f + broken / 130f, 0.35f, 0.78f));
-            SandboxServices.Instance?.Audio?.PlayImpact(new ImpactAudioEvent(
-                "concrete",
-                new NumVec3(hitSpot.X, hitSpot.Y, hitSpot.Z),
-                Math.Clamp(downwardSpeedMps * 3.2f, 18f, 56f),
-                true));
-            return true;
-        }
-        return false;
     }
 
     private bool TryPerformBumperRam(

@@ -53,7 +53,9 @@ public enum ToolKind
     Earthquake = 19,
     GravityWell = 20,
     Sledgehammer = 21,
-    Interact = 22
+    Interact = 22,
+    Rope = 23,
+    Balloon = 24
 }
 
 public enum VoxelVehicleKind

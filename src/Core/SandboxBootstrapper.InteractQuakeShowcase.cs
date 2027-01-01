@@ -45,17 +45,26 @@ public partial class SandboxBootstrapper
 
     private void InitializeInteractQuakeShowcase(SandboxServices services)
     {
-        ToolKind initialTool = _videoIqChapter == 2 ? ToolKind.Interact : ToolKind.Earthquake;
+        ToolKind initialTool = _videoIqChapter == 2 ? ToolKind.Balloon : ToolKind.Rope;
         InitializeSingleWeaponShowcaseArena(services, initialTool);
 
-        // Stamp all 3 drivable micro-voxel vehicles cleanly spaced with open runways facing the 5 material test walls!
-        if (_videoIqChapter != 1 && services.Structural is IVoxelSandboxEngine voxel && _singleWeaponLayout != null)
+        // Stamp vehicles cleanly in both chapters so Ch1 shows Rope + Ground-Only Towing and Ch2 shows Balloons lifting cars & structures!
+        if (services.Structural is IVoxelSandboxEngine voxel && _singleWeaponLayout != null)
         {
             float laneZ = _singleWeaponLayout.GlassWallCenter.Z + 7.2f;
-            // Facing -Z (yawDeg = 270 -> rotSteps=3 -> forward = (0, 0, -1)) aimed right at the 5 walls & mini-houses!
-            voxel.StampVoxelVehicle("sedan", new Vector3(_singleWeaponLayout.GlassWallCenter.X, 0f, laneZ), yawDeg: 270f, spawnEmbeddedFuelCores: false);
-            voxel.StampVoxelVehicle("pickup", new Vector3(_singleWeaponLayout.WoodWallCenter.X, 0f, laneZ + 0.4f), yawDeg: 270f, spawnEmbeddedFuelCores: false);
-            voxel.StampVoxelVehicle("tanker", new Vector3(_singleWeaponLayout.BrickWallCenter.X, 0f, laneZ + 4.4f), yawDeg: 270f, spawnEmbeddedFuelCores: true);
+            if (_videoIqChapter == 1)
+            {
+                // Line Sedan ahead of Pickup on the left runway for live Voxel Rope towing!
+                voxel.StampVoxelVehicle("sedan", new Vector3(_singleWeaponLayout.GlassWallCenter.X, 0f, laneZ - 1.2f), yawDeg: 270f, spawnEmbeddedFuelCores: false);
+                voxel.StampVoxelVehicle("pickup", new Vector3(_singleWeaponLayout.GlassWallCenter.X, 0f, laneZ + 6.4f), yawDeg: 270f, spawnEmbeddedFuelCores: false);
+            }
+            else
+            {
+                // Space Sedan, Pickup & Fuel Tanker cleanly in front of the arena for multi-colored Balloon lifting!
+                voxel.StampVoxelVehicle("sedan", new Vector3(_singleWeaponLayout.GlassWallCenter.X, 0f, laneZ), yawDeg: 270f, spawnEmbeddedFuelCores: false);
+                voxel.StampVoxelVehicle("pickup", new Vector3(_singleWeaponLayout.WoodWallCenter.X, 0f, laneZ + 0.4f), yawDeg: 270f, spawnEmbeddedFuelCores: false);
+                voxel.StampVoxelVehicle("tanker", new Vector3(_singleWeaponLayout.BrickWallCenter.X + 2.2f, 0f, laneZ + 4.4f), yawDeg: 270f, spawnEmbeddedFuelCores: true);
+            }
         }
     }
 
@@ -68,196 +77,202 @@ public partial class SandboxBootstrapper
 
         var (chapter, lf) = ResolveIqChapterFrame(f);
         if (chapter == 1)
-            StepIqChapter1RealRavineOpening(services, tc.Earthquake, layout, lf);
+            StepIqChapter1VoxelRopeAndGroundTow(services, tc, layout, lf);
         else
-            StepIqChapter2InteractVehicles(services, tc.Interact, layout, lf);
+            StepIqChapter2MultiColorBalloons(services, tc, layout, lf);
     }
 
     // =========================================================================
-    // Chapter 1: Earthquake Seismic Stress Wave (Stress X-Ray) & Real Ravine Opening
+    // Chapter 1: Multi-Limb Voxel Rope Tool (Length-Scaled Limbs + Car Towing, Ground-Only!)
     // =========================================================================
-    private void StepIqChapter1RealRavineOpening(
+    private void StepIqChapter1VoxelRopeAndGroundTow(
         SandboxServices services,
-        EarthquakeTool quake,
+        ToolController tc,
         SingleWeaponShowcaseLayout layout,
         int lf)
     {
-        Vector3 miniCenter = ToGdVec(layout.MiniBrickCenter);
-        Vector3 heroCenter = ToGdVec(layout.HeroBuildingCenter);
+        RopeTool rope = tc.Rope;
+        InteractTool interact = tc.Interact;
 
-        // 0..145: Open clean single-color ravine under 5 mini-structures with live Stress X-Ray showing
-        // seismic shear stress lighting up neighboring walls while unsupported mini-houses fall intact into the chasm!
-        if (lf <= 145)
+        float laneZ = layout.GlassWallCenter.Z + 7.2f;
+        Vector3 sedanPos = new(layout.GlassWallCenter.X, 0.55f, laneZ - 1.2f);
+        Vector3 pickupPos = new(layout.GlassWallCenter.X, 0.65f, laneZ + 6.4f);
+
+        Vector3 woodRoof = ToGdVec(layout.MiniWoodCenter) + new Vector3(0f, 1.45f, 0f);
+        Vector3 brickRoof = ToGdVec(layout.MiniBrickCenter) + new Vector3(0f, 1.45f, 0f);
+        Vector3 heroTop = ToGdVec(layout.HeroBuildingCenter) + new Vector3(-2.6f, 2.2f, 2.5f);
+        Vector3 concreteTop = ToGdVec(layout.ConcreteWallCenter) + new Vector3(0f, 1.35f, 0f);
+
+        // 0..95: Tie a short voxel rope (between Wood & Brick mini-houses) and a long voxel rope (Hero Building -> Concrete Wall)
+        // to clearly show discrete braided voxel limbs scaling automatically with distance!
+        if (lf == 0)
         {
-            if (lf == 0)
-            {
-                services.SetTool(ToolKind.Earthquake);
-                services.SetStressOverlay(false, showToast: false);
-                quake.ClearAllQuakes();
-                SetShowcaseBanner(
-                    "EARTHQUAKE · LIVE SEISMIC STRUCTURAL STRESS & RAVINE",
-                    "Placing a Quake Surges Real Seismic Load Through Nearby & Spanning Structures!");
-            }
-            if (lf is >= 5 and <= 13)
-                quake.SetScriptedAimPreview(miniCenter, yawDeg: 0f);
-            if (lf == 14)
-            {
-                quake.ClearScriptedAimPreview();
-                services.SetStressOverlay(true, showToast: false);
-                quake.TriggerEarthquake(miniCenter, faultYawDeg: 0f, customHalfLen: 14.5f, customMaxHalfWidth: 2.05f);
-                SetShowcaseBanner(
-                    "STRESS X-RAY [V] · SEISMIC SHEAR & FATIGUE WAVE",
-                    "Yellow/Orange/Crimson Stress Spikes Across Flanking Walls · Unsupported Mini-Houses Drop Into the Chasm!");
-            }
-            if (lf == 74)
-            {
-                services.SetStressOverlay(false, showToast: false);
-                SetShowcaseBanner(
-                    "NATURAL PBR VIEW · REAL CHASM & ZERO VANISHING VOXELS",
-                    "Clean Single-Color Opening Closes Back Shut & Restores the Ground!");
-            }
+            services.SetTool(ToolKind.Rope);
+            services.SetStressOverlay(false, showToast: false);
+            rope.ClearAllRopes();
+            interact.ExitVehicle(showToast: false);
+            SetShowcaseBanner(
+                "NEW TOOL: VOXEL ROPE · CLICK 2 POINTS TO TIE!",
+                "Chunky Multi-Limb Voxel Rope — Limb Count Scales Automatically With Length Between Points!");
+        }
+        if (lf is >= 8 and <= 24)
+            rope.SetScriptedPreview(woodRoof, brickRoof);
+        if (lf == 25)
+        {
+            rope.ClearScriptedPreview();
+            int limbs1 = rope.ScriptedCreateRope(woodRoof, brickRoof);
+            SetShowcaseBanner(
+                $"SHORT SPAN: {limbs1} VOXEL LIMBS · REAL CATENARY SAG",
+                "Click Point A -> Point B Anywhere on Walls, Roofs, Rubble, or Cars!");
+        }
+        if (lf is >= 42 and <= 60)
+            rope.SetScriptedPreview(heroTop, concreteTop);
+        if (lf == 61)
+        {
+            rope.ClearScriptedPreview();
+            int limbs2 = rope.ScriptedCreateRope(heroTop, concreteTop);
+            SetShowcaseBanner(
+                $"LONG SPAN: {limbs2} VOXEL LIMBS · SCALES WITH LENGTH",
+                "More Voxel Limbs Automatically Generated for Longer Spans With Full Gravity Sag!");
+        }
 
-            float camT = SmoothStep01(lf / 140.0f);
+        if (lf <= 95)
+        {
+            float t = SmoothStep01(lf / 95.0f);
             services.Camera?.FocusOn(
-                new Vector3(Mathf.Lerp(-1.2f, 1.4f, camT), 1.3f, miniCenter.Z + 1.0f),
-                Mathf.Lerp(30.0f, 33.5f, camT));
+                new Vector3(Mathf.Lerp(-1.5f, 0.8f, t), 1.6f, Mathf.Lerp(layout.MiniBrickCenter.Z, layout.ConcreteWallCenter.Z - 1.0f, t)),
+                Mathf.Lerp(26.0f, 30.0f, t));
             return;
         }
 
-        // 146..287: Open seismic fault directly beneath the 2-Story Hero Building!
-        // Stress X-Ray reveals vivid yellow/orange/crimson seismic stress surging up both stories,
-        // shattering glass windows & cracking overloaded masonry spans right into the real chasm!
-        int hLf = lf - 146;
-        if (hLf == 0)
+        // 96..287: Tie a voxel rope between the Red Sport Sedan (rear bumper) & Blue Pickup Truck (front bumper),
+        // then drive the Red Sedan with Interact (GROUND-ONLY — NO FLYING!) towing the Pickup straight through the Glass Wall!
+        if (lf is >= 96 and <= 116)
         {
-            services.SetStressOverlay(false, showToast: false);
-            SetShowcaseBanner(
-                "SEISMIC STRESS ON 2-STORY HERO BUILDING",
-                "Watch Real Structural Stress Surge Through the Building as the Fault Opens Underneath!");
+            rope.SetScriptedPreview(sedanPos + new Vector3(0f, 0.15f, 2.0f), pickupPos + new Vector3(0f, 0.15f, -2.2f));
+            if (lf == 96)
+            {
+                SetShowcaseBanner(
+                    "TYING VOXEL ROPE BETWEEN TWO VEHICLES",
+                    "Click Rear Bumper of Red Sedan -> Front Bumper of Blue Pickup Truck!");
+            }
         }
-        if (hLf is >= 5 and <= 13)
-            quake.SetScriptedAimPreview(heroCenter, yawDeg: 0f);
-        if (hLf == 14)
+        if (lf == 117)
         {
-            quake.ClearScriptedAimPreview();
-            services.SetStressOverlay(true, showToast: false);
-            quake.TriggerEarthquake(heroCenter, faultYawDeg: 0f, customHalfLen: 10.5f, customMaxHalfWidth: 1.85f);
+            rope.ClearScriptedPreview();
+            int towLimbs = rope.ScriptedCreateRope(sedanPos + new Vector3(0f, 0.15f, 2.0f), pickupPos + new Vector3(0f, 0.15f, -2.2f));
             SetShowcaseBanner(
-                "HERO BUILDING UNDER PEAK SEISMIC LOAD (STRESS X-RAY ON)",
-                "Amplified Gravity + Lateral Shear Shatter Glass & Overload Bridging Masonry Spans!");
+                $"TOW ROPE TIED ({towLimbs} VOXEL LIMBS) · GROUND-ONLY DRIVING!",
+                "Driving Red Sedan With WASD + SHIFT Boost — Physically Tows the Blue Pickup Behind It!");
         }
-        if (hLf == 84)
+        if (lf == 124)
         {
-            services.SetStressOverlay(false, showToast: false);
-            SetShowcaseBanner(
-                "SEISMIC AFTERMATH & RAVINE CLOSURE",
-                "Stress Relaxes Smoothly as the Fault Seals · Damaged Masonry Remains Physical!");
+            services.SetTool(ToolKind.Interact);
+            interact.ScriptedEnterVehicleAt(sedanPos, showToast: false);
+        }
+        if (lf is >= 126 and <= 246)
+        {
+            // Drive straight forward & gentle right turn (GROUND-ONLY, zero flying!) pulling the roped Pickup behind!
+            float steer = lf >= 198 ? -0.45f : 0.0f;
+            interact.SetScriptedDriveInput(throttle: 1.0f, steer: steer, handbrake: false, boost: true);
+        }
+        if (lf >= 247)
+        {
+            interact.SetScriptedDriveInput(throttle: 0f, steer: 0f, handbrake: true, boost: false);
+            if (lf == 250)
+            {
+                SetShowcaseBanner(
+                    "SPACE HANDBRAKE · ROPE STAYS PHYSICALLY COUPLED!",
+                    "Zero Flying Cars — Clean Ground Driving, Rubble Climbing & Two-Way Voxel Rope Physics!");
+            }
         }
 
-        float hCamT = SmoothStep01(hLf / 138.0f);
+        float towT = SmoothStep01((lf - 96) / 185.0f);
         services.Camera?.FocusOn(
-            new Vector3(heroCenter.X, 2.2f, heroCenter.Z + 0.8f),
-            Mathf.Lerp(26.0f, 29.5f, hCamT));
+            new Vector3(Mathf.Lerp(sedanPos.X + 1.5f, sedanPos.X + 4.0f, towT), 1.4f, Mathf.Lerp(laneZ + 2.0f, layout.MiniWoodCenter.Z - 2.0f, towT)),
+            Mathf.Lerp(26.5f, 31.0f, towT));
     }
 
     // =========================================================================
-    // Chapter 2: Interact Vehicles — Climb Over Rubble, SPACE Rocket Flight & Sky-Slam!
+    // Chapter 2: Multi-Colored Voxel Balloon Tool (10 Vibrant Colors Pulling Up!)
     // =========================================================================
-    private void StepIqChapter2InteractVehicles(
+    private void StepIqChapter2MultiColorBalloons(
         SandboxServices services,
-        InteractTool interact,
+        ToolController tc,
         SingleWeaponShowcaseLayout layout,
         int lf)
     {
+        BalloonTool balloon = tc.Balloon;
         float laneZ = layout.GlassWallCenter.Z + 7.2f;
-        Vector3 sedanStart = new(layout.GlassWallCenter.X, 0.55f, laneZ);
-        Vector3 pickupStart = new(layout.WoodWallCenter.X, 0.65f, laneZ + 0.4f);
-        Vector3 tankerStart = new(layout.BrickWallCenter.X, 0.95f, laneZ + 4.4f);
+        Vector3 sedanPos = new(layout.GlassWallCenter.X, 0.95f, laneZ);
+        Vector3 pickupPos = new(layout.WoodWallCenter.X, 1.05f, laneZ + 0.4f);
+        Vector3 tankerPos = new(layout.BrickWallCenter.X + 2.2f, 1.65f, laneZ + 4.4f);
+        Vector3 brickMiniTop = ToGdVec(layout.MiniBrickCenter) + new Vector3(0f, 1.35f, 0f);
+        Vector3 woodMiniTop = ToGdVec(layout.MiniWoodCenter) + new Vector3(0f, 1.35f, 0f);
 
-        // Phase A (0..82, 3.4s): Red Sport Sedan in Sandbox View — SHIFT Boost + Climb Cleanly Over Rubble & Glass Wall!
         if (lf == 0)
         {
-            services.SetTool(ToolKind.Interact);
+            services.SetTool(ToolKind.Balloon);
             services.SetStressOverlay(false, showToast: false);
-            interact.ExitVehicle(showToast: false);
-            services.Camera?.FocusOn(new Vector3(layout.WoodWallCenter.X, 1.4f, layout.GlassWallCenter.Z + 1.0f), 30.0f);
+            balloon.ClearAllBalloons();
+            tc.Rope.ClearAllRopes();
+            tc.Interact.ExitVehicle(showToast: false);
             SetShowcaseBanner(
-                "INTERACT VEHICLES · CLIMB RUBBLE, JUMP & ROCKET FLIGHT!",
-                "WASD Drive/Air-Steer · SPACE Jump / Hold to Fly · SHIFT Boost · R F5 Follow Cam!");
-        }
-        if (lf == 8)
-        {
-            interact.ScriptedEnterVehicleAt(sedanStart, showToast: false);
-            SetShowcaseBanner(
-                "RED SPORT SEDAN · SHIFT TURBO BOOST + RUBBLE CLIMBING",
-                "Smashes Glass Wall & Climbs Smoothly Right Over Fallen Rubble Without Snagging!");
-        }
-        if (lf is >= 10 and <= 64)
-        {
-            interact.SetScriptedDriveInput(throttle: 1.0f, steer: 0.0f, flyOrJump: false, boost: true);
-        }
-        if (lf is >= 65 and <= 81)
-        {
-            interact.SetScriptedDriveInput(throttle: 0.45f, steer: 0.0f, flyOrJump: false, boost: false);
+                "NEW TOOL: MULTI-COLORED VOXEL BALLOONS!",
+                "10 Vibrant Candy Colors — Left-Click Ties 1 Balloon · Right-Click Ties a 5-Balloon Bouquet That Pulls Up!");
         }
 
-        // Phase B (82..182, 4.2s): Blue Pickup Truck in Minecraft F5 3rd-Person Follow Cam [R] —
-        // Holds SPACE to fly cleanly OVER the Wood Wall & Wood Mini-Cabin with the arena visible below!
-        if (lf == 82)
+        // Phase A (10..80): Attach colorful 5-balloon bouquet to Red Sport Sedan AND single balloons onto Wood Mini-Cabin!
+        if (lf == 14)
         {
-            interact.ExitVehicle(showToast: false);
-            interact.ScriptedEnterVehicleAt(pickupStart, showToast: false);
-            interact.SetCameraMode(VehicleCameraMode.ThirdPersonFollow, showToast: false);
+            balloon.ScriptedAttachBalloons(sedanPos, count: 5);
             SetShowcaseBanner(
-                "HOLD [SPACE] TO FLY · BLUE PICKUP IN F5 FOLLOW CAM [R]!",
-                "Glowing Underbody Rocket Thrusters Lift You Cleanly Over Walls & Houses With Full Air-Steering!");
+                "5-BALLOON BOUQUET LIFTING THE RED SPORT SEDAN!",
+                "Multi-Colored Voxel Balloons Pull Upward With Real Buoyancy & Swaying Strings!");
         }
-        if (lf is >= 84 and <= 104)
+        if (lf == 36)
         {
-            // Crisp rocket climb right up & over the Wood Wall & Wood Mini-Cabin (~7-9m altitude)!
-            interact.SetScriptedDriveInput(throttle: 0.90f, steer: -0.15f, flyOrJump: true, boost: true);
+            balloon.ScriptedAttachBalloons(pickupPos, count: 6);
+            SetShowcaseBanner(
+                "LIFTING BOTH CARS STRAIGHT INTO THE SKY!",
+                "6 Colorful Balloons Hoist the Blue Pickup Truck Right Off the Ground!");
         }
-        if (lf is >= 105 and <= 140)
+        if (lf == 64)
         {
-            // Glide & bank gracefully across the arena right above the rooftops!
-            interact.SetScriptedDriveInput(throttle: 0.65f, steer: -0.45f, flyOrJump: false, boost: false);
+            // Right-click 5-balloon cluster on the Brick Mini-House roof -> rips a brick chunk right off & carries it skyward!
+            balloon.ScriptedAttachBalloons(brickMiniTop, count: 5);
+            SetShowcaseBanner(
+                "BALLOONS RIPPING A BRICK CHUNK OFF THE HOUSE!",
+                "3+ Balloons on a Static Structure Pull a Voxel Chunk Loose & Float It Skyward!");
         }
-        if (lf is >= 141 and <= 181)
+        if (lf == 92)
         {
-            // Touch down & steer smoothly back into the arena!
-            interact.SetScriptedDriveInput(throttle: 0.70f, steer: -0.55f, flyOrJump: false, boost: false);
+            // Tie 10 colorful balloons (two 5-packs!) onto the massive 5.8-ton Fuel Tanker Semi!
+            balloon.ScriptedAttachBalloons(tankerPos + new Vector3(0f, 0f, -1.8f), count: 5);
+            balloon.ScriptedAttachBalloons(tankerPos + new Vector3(0f, 0f, +2.0f), count: 5);
+            SetShowcaseBanner(
+                "10 COLORFUL BALLOONS LIFTING THE FUEL TANKER SEMI!",
+                "Every Object Responds to Real Mass-Aware Upward Buoyancy Pull!");
+        }
+        if (lf == 124)
+        {
+            // Tie a festive bouquet to the Wood Mini-Cabin too!
+            balloon.ScriptedAttachBalloons(woodMiniTop, count: 4);
         }
 
-        // Phase C (182..287, 4.4s): Massive 10-Wheel Fuel Tanker Semi in F5 Follow Cam [R] —
-        // Rocket-launches over the Brick Wall & Brick House and SKY-SLAMS directly into the 2-Story Hero Building roof!
-        if (lf == 182)
+        // Phase C (205..287): Press R to POP ALL BALLOONS -> colorful confetti bursts & everything crashes back down!
+        if (lf == 205)
         {
-            interact.ExitVehicle(showToast: false);
-            interact.ScriptedEnterVehicleAt(tankerStart, showToast: false);
-            interact.SetCameraMode(VehicleCameraMode.ThirdPersonFollow, showToast: false);
+            balloon.PopAllBalloons();
             SetShowcaseBanner(
-                "FLYING FUEL TANKER SEMI · ROCKET LAUNCH & SKY-SLAM!",
-                "Hold [SPACE] + [SHIFT] to Launch Over the Brick House & Slam Straight Through the Hero Building Roof!");
+                "PRESSED [R] · POPPED ALL BALLOONS!",
+                "Colorful Confetti Bursts Mid-Air — Floating Cars, Truck & Brick Chunks Crash Back Down!");
         }
-        if (lf is >= 184 and <= 200)
-        {
-            // Controlled rocket climb (~7-9m) straight over Brick Wall & Mini-House toward Hero Building!
-            interact.SetScriptedDriveInput(throttle: 0.92f, steer: 0.0f, flyOrJump: true, boost: true);
-        }
-        if (lf is >= 201 and <= 268)
-        {
-            // Cut thrusters right above the 2-Story Hero Building -> massive kinetic SKY-SLAM into the roof!
-            interact.SetScriptedDriveInput(throttle: 0.25f, steer: 0.0f, flyOrJump: false, boost: false);
-            if (lf == 216)
-            {
-                SetShowcaseBanner(
-                    "SKY-SLAM IMPACT · CRUSHING RIGHT THROUGH THE ROOF!",
-                    "High-Altitude Vehicle Drops Deliver Kinetic Impact Smashes Through Multi-Story Roofs!");
-            }
-        }
-        if (lf >= 269)
-        {
-            interact.SetScriptedDriveInput(throttle: 0f, steer: 0f, flyOrJump: false, boost: false);
-        }
+
+        float camT = SmoothStep01(lf / 220.0f);
+        float lookY = lf < 205 ? Mathf.Lerp(1.6f, 6.2f, camT) : Mathf.Lerp(6.2f, 2.2f, SmoothStep01((lf - 205) / 55.0f));
+        services.Camera?.FocusOn(
+            new Vector3(Mathf.Lerp(-1.2f, 0.8f, camT), lookY, Mathf.Lerp(laneZ - 1.5f, layout.MiniWoodCenter.Z + 2.5f, camT)),
+            Mathf.Lerp(30.0f, 38.0f, camT));
     }
 }

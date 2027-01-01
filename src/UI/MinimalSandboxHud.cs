@@ -1170,8 +1170,22 @@ public partial class MinimalSandboxHud : CanvasLayer
             (
                 ToolKind.Interact,
                 "Interact",
-                "Left-click any car or truck (Sedan, Pickup, Fuel Tanker) to drive & fly! WASD drive/air-steer · SPACE jump/hold to fly · SHIFT boost · R 3rd-Person Follow Cam (F5) · Esc/RMB exit",
+                "Left-click any car or truck (Sedan, Pickup, Fuel Tanker) to drive & climb over rubble! WASD move · SHIFT boost · SPACE brake · R 3rd-Person Follow Cam (F5) · Esc/RMB exit",
                 new Color(0.18f, 0.90f, 0.56f, 1.0f),
+                1
+            ),
+            (
+                ToolKind.Rope,
+                "Rope",
+                "Click Point A then Point B to tie a multi-limb voxel rope (limb count scales with length) · Tethers cars, rubble & walls with real physics · RMB snips nearest · R cuts all",
+                new Color(0.84f, 0.67f, 0.40f, 1.0f),
+                1
+            ),
+            (
+                ToolKind.Balloon,
+                "Balloon",
+                "Left-click to tie a bright multi-colored voxel balloon that pulls upward! Right-click ties a 5-balloon bouquet (floats cars, barrels & rips chunks skyward) · R pops all",
+                new Color(0.98f, 0.34f, 0.62f, 1.0f),
                 1
             )
         ];
@@ -2645,7 +2659,7 @@ public partial class MinimalSandboxHud : CanvasLayer
 
         _vehicleHintsLabel = new Label
         {
-            Text = "[WASD] Drive / Air Steer   ·   [SPACE] Jump / Hold to Fly   ·   [SHIFT] Boost   ·   [R] 3rd-Person Cam (F5)   ·   [ESC / RMB] Exit",
+            Text = "[WASD] Drive & Steer   ·   [SHIFT] Boost   ·   [SPACE] Handbrake   ·   [R] 3rd-Person Cam (F5)   ·   [ESC / RMB] Exit",
             HorizontalAlignment = HorizontalAlignment.Center,
             MouseFilter = Control.MouseFilterEnum.Ignore
         };
@@ -2660,8 +2674,7 @@ public partial class MinimalSandboxHud : CanvasLayer
         bool driving,
         VoxelVehicleKind kind,
         VehicleCameraMode camMode,
-        float speedKmh,
-        float altitudeMeters)
+        float speedKmh)
     {
         if (_vehicleTooltipPanel == null || !IsInstanceValid(_vehicleTooltipPanel))
             return;
@@ -2672,22 +2685,19 @@ public partial class MinimalSandboxHud : CanvasLayer
         if (driving)
         {
             string name = DestructionSandbox.Tools.VehicleDriveMath.GetSpec(kind).DisplayName.ToUpperInvariant();
-            bool flying = altitudeMeters >= 1.15f;
-            string altText = flying ? $"   ·   ALT {altitudeMeters:F1}m [FLYING]" : "";
-            string verb = flying ? "FLYING" : "DRIVING";
-            _vehicleHeaderLabel.Text = $"{verb}: {name}   ·   {speedKmh:F0} km/h{altText}";
+            _vehicleHeaderLabel.Text = $"DRIVING: {name}   ·   {speedKmh:F0} km/h";
 
             if (camMode == VehicleCameraMode.ThirdPersonFollow)
             {
                 _vehicleCamBadgeLabel.Text = "VIEW: 3RD-PERSON FOLLOW (F5)";
                 _vehicleCamBadgeLabel.AddThemeColorOverride("font_color", new Color(0.26f, 0.92f, 1.00f, 1.0f));
-                _vehicleHintsLabel.Text = "[WASD] Drive / Air Steer   ·   [SPACE] Jump / Hold to Fly   ·   [SHIFT] Boost   ·   [R] Sandbox View   ·   [ESC / RMB] Exit";
+                _vehicleHintsLabel.Text = "[WASD] Drive & Steer   ·   [SHIFT] Boost   ·   [SPACE] Handbrake   ·   [R] Sandbox View   ·   [ESC / RMB] Exit";
             }
             else
             {
                 _vehicleCamBadgeLabel.Text = "VIEW: SANDBOX CAM";
                 _vehicleCamBadgeLabel.AddThemeColorOverride("font_color", new Color(0.28f, 0.96f, 0.68f, 1.0f));
-                _vehicleHintsLabel.Text = "[WASD] Drive / Air Steer   ·   [SPACE] Jump / Hold to Fly   ·   [SHIFT] Boost   ·   [R] 3rd-Person Cam (F5)   ·   [ESC / RMB] Exit";
+                _vehicleHintsLabel.Text = "[WASD] Drive & Steer   ·   [SHIFT] Boost   ·   [SPACE] Handbrake   ·   [R] 3rd-Person Cam (F5)   ·   [ESC / RMB] Exit";
             }
         }
 
