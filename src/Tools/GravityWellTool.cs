@@ -10,34 +10,64 @@ using NumVec3 = System.Numerics.Vector3;
 namespace DestructionSandbox.Tools;
 
 /// <summary>
-/// Dual-Mode Gravity Well tool (Lift vs Crush):
-/// - Left-Click: deploy a lingering 5.4s Gravity Well (r = 7.8m, up to 3 active).
-/// - Right-Click: toggle between LIFT (Cyan Anti-Gravity Vortex — rips roofs/debris upward into a swirling
-///   zero-G cluster, then drops everything crashing back down when it expires!) and CRUSH (Crimson-Violet
-///   Hyper-Gravity — pancakes standing buildings &amp; roofs straight downward into compressed rubble!).
+/// Sleek AAA Dual-Mode Gravity Well tool (inspired by Overwatch / Control ground-aperture VFX — zero bloated cylinders!):
+/// - Left-Click: deploy a compact armored emitter pad + razor-thin ground aperture field (5.4s, r = 7.8m).
+/// - Right-Click: toggle LIFT (Cyan 2× Anti-Gravity straight UP) vs CRUSH (Crimson 3× Gravity straight DOWN).
+/// - Keeps 95% of the airspace crystal-clear with razor-thin vertical force threads &amp; subtle ground pressure/ripple rings.
 /// </summary>
 public partial class GravityWellTool : Node3D, IDemolitionTool
 {
     public ToolKind Kind => ToolKind.GravityWell;
 
-    private const string GravityFieldShaderCode = @"
+    // Sleek flat ground-aperture shader matching ref_gravity_well_vfx:
+    //  - LIFT: razor-thin glowing cyan outer ring + delicate hairline concentric outward ripples + whisper-soft inner tint
+    //  - CRUSH: razor-thin glowing crimson outer ring + subtle darkened gravity-pressure shadow disc + faint stress cracks
+    private const string GroundApertureShaderCode = @"
 shader_type spatial;
-render_mode unshaded, blend_add, depth_draw_never, cull_disabled;
+render_mode unshaded, blend_mix, depth_draw_never, cull_disabled;
 
-uniform vec3 field_color : source_color = vec3(0.14, 0.92, 1.0);
+uniform vec3 ring_color : source_color = vec3(0.22, 0.86, 1.0);
+uniform float is_crush = 0.0;
 uniform float time_sec = 0.0;
-uniform float direction_sign = 1.0; // +1 = Lift (upward), -1 = Crush (downward)
-uniform float opacity = 0.45;
+uniform float envelope = 1.0;
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
 
 void fragment() {
-    float ndv = abs(dot(normalize(NORMAL), normalize(VIEW)));
-    float rim = pow(clamp(1.0 - ndv, 0.0, 1.0), 2.1);
-    float band = 0.5 + 0.5 * sin(UV.y * 28.0 - time_sec * 8.0 * direction_sign);
-    float pulse = pow(band, 3.0);
-    float edgeFade = smoothstep(0.0, 0.14, UV.y) * smoothstep(1.0, 0.80, UV.y);
-    float alpha = (rim * 0.65 + pulse * 0.45) * edgeFade * opacity;
-    ALBEDO = field_color * (1.2 + pulse * 1.4);
-    ALPHA = clamp(alpha, 0.0, 0.72);
+    vec2 p = UV * 2.0 - 1.0;
+    float r = length(p);
+    if (r > 1.0) discard;
+
+    // Razor-sharp outer boundary ring (clean ~2.2% hairline edge!)
+    float outerRing = smoothstep(0.955, 0.985, r) * (1.0 - smoothstep(0.990, 1.0, r));
+    float outerHalo = exp(-pow((r - 0.978) / 0.045, 2.0)) * 0.42;
+
+    // Delicate hairline concentric floor ripples (pulsing outward on LIFT, inward on CRUSH)
+    float flow = is_crush > 0.5 ? (r * 22.0 + time_sec * 4.5) : (r * 22.0 - time_sec * 4.5);
+    float rippleWave = pow(0.5 + 0.5 * sin(flow), 12.0) * smoothstep(0.10, 0.28, r) * (1.0 - smoothstep(0.84, 0.96, r));
+
+    // Inner aperture shading
+    if (is_crush > 0.5) {
+        // CRUSH: subtle darkened gravity-well pressure shadow on the concrete floor + crisp crimson rim!
+        float darkDisc = (1.0 - smoothstep(0.05, 0.98, r)) * 0.34 + smoothstep(0.65, 0.97, r) * 0.22;
+        float ang = atan(p.y, p.x);
+        float crackLine = pow(abs(sin(ang * 7.0 + sin(r * 14.0) * 1.4)), 28.0) * smoothstep(0.14, 0.55, r) * (1.0 - smoothstep(0.75, 0.95, r));
+        vec3 baseCol = mix(vec3(0.06, 0.03, 0.04), ring_color * 1.65, clamp(outerRing + outerHalo * 0.75 + rippleWave * 0.55, 0.0, 1.0));
+        float alpha = clamp((darkDisc + crackLine * 0.22 + outerRing * 0.92 + outerHalo * 0.45 + rippleWave * 0.26) * envelope, 0.0, 0.92);
+        ALBEDO = baseCol;
+        ALPHA = alpha;
+    } else {
+        // LIFT: ultra-clean cyan-white boundary ring + airy hairline concentric ripples + subtle glowing center pad halo!
+        float centerGlow = exp(-r * 6.5) * 0.38;
+        float softTint = (1.0 - r * r) * 0.07;
+        float energy = outerRing * 1.35 + outerHalo * 0.55 + rippleWave * 0.40 + centerGlow;
+        ALBEDO = mix(ring_color, vec3(0.86, 0.98, 1.0), clamp(outerRing * 0.7 + centerGlow * 0.5, 0.0, 0.85)) * 1.35;
+        ALPHA = clamp((energy + softTint) * envelope, 0.0, 0.88);
+    }
 }
 ";
 
@@ -52,14 +82,14 @@ void fragment() {
         public float BornSimTime;
         public float PulseAccum;
         public int PulseStep;
-        public ShaderMaterial FieldMat = null!;
-        public MeshInstance3D CoreOrb = null!;
-        public MeshInstance3D[] Rings = [];
+        public ShaderMaterial ApertureMat = null!;
+        public MeshInstance3D EmitterCore = null!;
         public OmniLight3D Light = null!;
-        public CpuParticles3D FluxParticles = null!;
+        public CpuParticles3D VerticalThreads = null!;
+        public CpuParticles3D MicroMotes = null!;
     }
 
-    private static Shader? _sharedFieldShader;
+    private static Shader? _sharedApertureShader;
 
     private GizmoCanvas _gizmo = null!;
     private Node3D _wellsContainer = null!;
@@ -134,10 +164,7 @@ void fragment() {
         _wells.Clear();
     }
 
-    public void SetMode(GravityWellMode mode)
-    {
-        _mode = mode;
-    }
+    public void SetMode(GravityWellMode mode) => _mode = mode;
 
     public void HandleInput(InputEvent @event, Camera3D camera, bool pointerOverUi)
     {
@@ -215,8 +242,8 @@ void fragment() {
             w.PulseAccum += simDt;
 
             float lifeU = Math.Clamp(w.AgeSec / w.DurationSec, 0f, 1f);
-            float fadeIn = Math.Clamp(w.AgeSec / 0.25f, 0f, 1f);
-            float fadeOut = Math.Clamp((1.0f - lifeU) / 0.18f, 0f, 1f);
+            float fadeIn = Math.Clamp(w.AgeSec / 0.22f, 0f, 1f);
+            float fadeOut = Math.Clamp((1.0f - lifeU) / 0.16f, 0f, 1f);
             float envelope = fadeIn * fadeOut;
 
             bool isCrush = w.Mode == GravityWellMode.Crush;
@@ -227,7 +254,6 @@ void fragment() {
                 w.PulseStep++;
             }
 
-            // 1. Accelerate dynamic voxel islands & periodically shear/crush standing structures!
             if (SandboxServices.Instance?.Structural is IVoxelSandboxEngine voxel)
             {
                 voxel.ApplyGravityWellTick(
@@ -240,32 +266,20 @@ void fragment() {
                     out _);
             }
 
-            // 2. Also affect interactive RigidBody3D props inside the field
             ApplyToPropsInWell(w, simDt);
 
             if (pulseNow && isCrush)
-                SandboxServices.Instance?.Camera?.AddTrauma(0.16f);
+                SandboxServices.Instance?.Camera?.AddTrauma(0.14f);
 
-            // 3. Animate strictly vertical 2× UP / 3× DOWN field rings (no sideways drift!)
-            w.FieldMat.SetShaderParameter("time_sec", w.AgeSec);
-            w.FieldMat.SetShaderParameter("opacity", 0.44f * envelope);
-            w.Light.LightEnergy = (isCrush ? 18f : 14f) * envelope;
+            w.ApertureMat.SetShaderParameter("time_sec", w.AgeSec);
+            w.ApertureMat.SetShaderParameter("envelope", envelope);
+            w.Light.LightEnergy = (isCrush ? 8.5f : 7.0f) * envelope;
 
-            float corePulse = 1.0f + 0.12f * MathF.Sin(w.AgeSec * (isCrush ? 11f : 7f));
-            w.CoreOrb.Scale = Vector3.One * (0.62f * corePulse * envelope);
-            w.CoreOrb.Position = new Vector3(0f, isCrush ? 1.8f : 2.8f, 0f);
+            float corePulse = 0.92f + 0.12f * MathF.Sin(w.AgeSec * (isCrush ? 10f : 6f));
+            w.EmitterCore.Scale = new Vector3(corePulse, 1.0f, corePulse) * MathF.Max(0.05f, envelope);
 
-            for (int r = 0; r < w.Rings.Length; r++)
-            {
-                float phase = (w.AgeSec * (isCrush ? 1.25f : 0.95f) + r / (float)w.Rings.Length) % 1.0f;
-                float yPos = isCrush ? Mathf.Lerp(8.2f, 0.20f, phase) : Mathf.Lerp(0.25f, 8.2f, phase);
-                float radScale = w.Radius * 0.94f;
-                w.Rings[r].Position = new Vector3(0f, yPos, 0f);
-                w.Rings[r].Scale = new Vector3(radScale, 0.08f, radScale) * MathF.Max(0.05f, envelope);
-                w.Rings[r].Rotation = Vector3.Zero;
-            }
-
-            w.FluxParticles.Emitting = lifeU < 0.88f;
+            w.VerticalThreads.Emitting = lifeU < 0.88f;
+            w.MicroMotes.Emitting = lifeU < 0.88f;
 
             if (w.AgeSec >= w.DurationSec)
             {
@@ -311,98 +325,94 @@ void fragment() {
             _wells.RemoveAt(0);
         }
 
-        _sharedFieldShader ??= new Shader { Code = GravityFieldShaderCode };
+        _sharedApertureShader ??= new Shader { Code = GroundApertureShaderCode };
 
         bool isCrush = mode == GravityWellMode.Crush;
-        Color primary = isCrush ? new Color(0.95f, 0.14f, 0.42f) : new Color(0.10f, 0.90f, 1.00f);
-        Vector3 colVec = isCrush ? new Vector3(0.96f, 0.16f, 0.44f) : new Vector3(0.12f, 0.92f, 1.00f);
+        Color primary = isCrush ? new Color(1.00f, 0.24f, 0.16f) : new Color(0.24f, 0.86f, 1.00f);
+        Vector3 colVec = isCrush ? new Vector3(1.00f, 0.26f, 0.18f) : new Vector3(0.24f, 0.86f, 1.00f);
 
-        Vector3 center = new(worldPos.X, MathF.Max(0.15f, worldPos.Y), worldPos.Z);
+        Vector3 center = new(worldPos.X, 0.0f, worldPos.Z);
         var root = new Node3D { Name = isCrush ? "GravityWellCrush" : "GravityWellLift", Position = center };
         _wellsContainer.AddChild(root);
 
-        var fieldMat = new ShaderMaterial { Shader = _sharedFieldShader };
-        fieldMat.SetShaderParameter("field_color", colVec);
-        fieldMat.SetShaderParameter("direction_sign", isCrush ? -1.0f : 1.0f);
-        fieldMat.SetShaderParameter("opacity", 0.42f);
+        // 1. Sleek Flat Ground Aperture Ring & Pressure Field (NO bloated cylinders or fat donuts!)
+        var apertureMat = new ShaderMaterial { Shader = _sharedApertureShader };
+        apertureMat.SetShaderParameter("ring_color", colVec);
+        apertureMat.SetShaderParameter("is_crush", isCrush ? 1.0f : 0.0f);
+        apertureMat.SetShaderParameter("envelope", 1.0f);
 
-        // Tall luminous lensing cylinder wrapping the gravity zone
         root.AddChild(new MeshInstance3D
         {
-            Name = "GravityFieldCylinder",
-            Mesh = new CylinderMesh
-            {
-                TopRadius = customRadius,
-                BottomRadius = customRadius,
-                Height = 8.4f,
-                RadialSegments = 28,
-                CapTop = false,
-                CapBottom = false
-            },
-            MaterialOverride = fieldMat,
-            Position = new Vector3(0f, 4.1f, 0f),
+            Name = "GroundApertureField",
+            Mesh = new PlaneMesh { Size = new Vector2(customRadius * 2.0f, customRadius * 2.0f) },
+            MaterialOverride = apertureMat,
+            Position = new Vector3(0f, 0.045f, 0f),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
         });
 
-        // Glowing central graviton orb
-        var coreMat = new StandardMaterial3D
+        // 2. Compact Armored Gravity Emitter Pad anchored flat on the ground (matching ref_gravity_well_vfx!)
+        var padMetalMat = new StandardMaterial3D
+        {
+            AlbedoColor = isCrush ? new Color(0.24f, 0.12f, 0.12f) : new Color(0.14f, 0.22f, 0.26f),
+            Metallic = 0.82f,
+            Roughness = 0.30f
+        };
+        var coreGlowMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            AlbedoColor = isCrush ? new Color(0.12f, 0.02f, 0.08f) : new Color(0.82f, 0.98f, 1.0f),
+            AlbedoColor = isCrush ? new Color(1.0f, 0.65f, 0.35f) : new Color(0.84f, 0.98f, 1.0f),
             EmissionEnabled = true,
             Emission = primary,
-            EmissionEnergyMultiplier = isCrush ? 4.8f : 5.5f
+            EmissionEnergyMultiplier = 3.8f
         };
-        var coreOrb = new MeshInstance3D
+
+        // Low-profile armored octagonal emitter base
+        root.AddChild(new MeshInstance3D
         {
-            Name = "GravitonCore",
-            Mesh = new SphereMesh { Radius = 1.0f, Height = 2.0f, RadialSegments = 16, Rings = 10 },
-            MaterialOverride = coreMat,
-            Position = new Vector3(0f, 2.4f, 0f),
+            Name = "EmitterBaseChassis",
+            Mesh = new CylinderMesh { TopRadius = 0.42f, BottomRadius = 0.56f, Height = 0.14f, RadialSegments = 8 },
+            MaterialOverride = padMetalMat,
+            Position = new Vector3(0f, 0.07f, 0f)
+        });
+        // 4 subtle metallic stabilizer prongs around the emitter pad
+        for (int p = 0; p < 4; p++)
+        {
+            float ang = p * Mathf.Pi * 0.5f + Mathf.Pi * 0.25f;
+            root.AddChild(new MeshInstance3D
+            {
+                Name = $"EmitterProng_{p}",
+                Mesh = new BoxMesh { Size = new Vector3(0.14f, 0.10f, 0.32f) },
+                MaterialOverride = padMetalMat,
+                Position = new Vector3(MathF.Sin(ang) * 0.52f, 0.05f, MathF.Cos(ang) * 0.52f),
+                Rotation = new Vector3(0f, ang, 0f)
+            });
+        }
+        // Recessed glowing lens core inside the emitter pad
+        var emitterCore = new MeshInstance3D
+        {
+            Name = "EmitterCoreLens",
+            Mesh = new CylinderMesh { TopRadius = 0.26f, BottomRadius = 0.28f, Height = 0.06f, RadialSegments = 16 },
+            MaterialOverride = coreGlowMat,
+            Position = new Vector3(0f, 0.14f, 0f),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
         };
-        root.AddChild(coreOrb);
+        root.AddChild(emitterCore);
 
-        // 3 animated horizontal flux rings traveling UP (Lift) or slamming DOWN (Crush)
-        var ringMat = new StandardMaterial3D
-        {
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
-            AlbedoColor = new Color(primary.R, primary.G, primary.B, 0.65f),
-            EmissionEnabled = true,
-            Emission = primary,
-            EmissionEnergyMultiplier = 3.2f
-        };
-        var ringMesh = new TorusMesh { InnerRadius = 0.93f, OuterRadius = 1.0f, Rings = 28, RingSegments = 8 };
-        var rings = new MeshInstance3D[3];
-        for (int r = 0; r < 3; r++)
-        {
-            rings[r] = new MeshInstance3D
-            {
-                Name = $"GravityFluxRing_{r}",
-                Mesh = ringMesh,
-                MaterialOverride = ringMat,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
-            };
-            root.AddChild(rings[r]);
-        }
-
-        // Dynamic light bathing nearby structures in cyan Lift or crimson Crush glow
+        // 3. Subtle ground bounce light (no harsh neon blowout!)
         var light = new OmniLight3D
         {
             Name = "GravityWellLight",
             LightColor = primary,
-            OmniRange = customRadius * 2.2f,
-            OmniAttenuation = 1.15f,
-            LightEnergy = 16f,
+            OmniRange = customRadius * 1.45f,
+            OmniAttenuation = 1.4f,
+            LightEnergy = 7.5f,
             ShadowEnabled = false,
-            Position = new Vector3(0f, 3.0f, 0f)
+            Position = new Vector3(0f, 0.65f, 0f)
         };
         root.AddChild(light);
 
-        // Directional flux streak particles (soaring upward in Lift, slamming straight down in Crush!)
-        var pMat = new StandardMaterial3D
+        // 4. Sparse Gossamer-Thin Vertical Force Threads (0.03m thin — 95% clear airspace!)
+        var threadMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             VertexColorUseAsAlbedo = true,
@@ -410,33 +420,65 @@ void fragment() {
             BlendMode = BaseMaterial3D.BlendModeEnum.Add,
             EmissionEnabled = true,
             Emission = primary,
-            EmissionEnergyMultiplier = 3.5f
+            EmissionEnergyMultiplier = 2.6f
         };
-        var pGrad = new Gradient();
-        pGrad.SetOffset(0, 0.0f);
-        pGrad.SetColor(0, new Color(1.0f, 1.0f, 1.0f, 0.92f));
-        pGrad.SetOffset(1, 1.0f);
-        pGrad.SetColor(1, new Color(primary.R, primary.G, primary.B, 0.0f));
+        var threadGrad = new Gradient();
+        threadGrad.SetOffset(0, 0.0f);
+        threadGrad.SetColor(0, new Color(primary.R, primary.G, primary.B, 0.0f));
+        threadGrad.SetOffset(1, 0.28f);
+        threadGrad.SetColor(1, new Color(1.0f, 1.0f, 1.0f, 0.62f));
+        threadGrad.AddPoint(1.0f, new Color(primary.R, primary.G, primary.B, 0.0f));
 
-        var fluxParticles = new CpuParticles3D
+        var verticalThreads = new CpuParticles3D
         {
-            Name = "GravityFluxParticles",
-            Amount = 140,
-            Lifetime = 1.25f,
+            Name = "GravityVerticalThreads",
+            Amount = 64,
+            Lifetime = 1.15f,
             Emitting = true,
             LocalCoords = true,
-            Mesh = new BoxMesh { Size = new Vector3(0.08f, 0.55f, 0.08f), Material = pMat },
+            Mesh = new BoxMesh { Size = new Vector3(0.032f, 1.35f, 0.032f), Material = threadMat },
             EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
-            EmissionBoxExtents = new Vector3(customRadius * 0.78f, 0.5f, customRadius * 0.78f),
+            EmissionBoxExtents = new Vector3(customRadius * 0.72f, 0.35f, customRadius * 0.72f),
             Direction = isCrush ? Vector3.Down : Vector3.Up,
             Spread = 0f,
-            Gravity = isCrush ? new Vector3(0f, -19.62f, 0f) : new Vector3(0f, 19.62f, 0f),
-            InitialVelocityMin = isCrush ? 6.0f : 3.5f,
-            InitialVelocityMax = isCrush ? 13.0f : 8.5f,
-            ColorRamp = pGrad,
-            Position = new Vector3(0f, isCrush ? 7.6f : 0.4f, 0f)
+            Gravity = isCrush ? new Vector3(0f, -14.0f, 0f) : new Vector3(0f, 12.0f, 0f),
+            InitialVelocityMin = isCrush ? 4.5f : 2.8f,
+            InitialVelocityMax = isCrush ? 9.5f : 6.2f,
+            ColorRamp = threadGrad,
+            Position = new Vector3(0f, isCrush ? 6.8f : 0.45f, 0f)
         };
-        root.AddChild(fluxParticles);
+        root.AddChild(verticalThreads);
+
+        // 5. Delicate Pinpoint Rising/Falling Energy Motes (tiny crisp sparks!)
+        var moteMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            VertexColorUseAsAlbedo = true,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+            EmissionEnabled = true,
+            Emission = primary,
+            EmissionEnergyMultiplier = 3.2f
+        };
+        var microMotes = new CpuParticles3D
+        {
+            Name = "GravityMicroMotes",
+            Amount = 48,
+            Lifetime = 1.5f,
+            Emitting = true,
+            LocalCoords = true,
+            Mesh = new BoxMesh { Size = new Vector3(0.06f, 0.06f, 0.06f), Material = moteMat },
+            EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
+            EmissionBoxExtents = new Vector3(customRadius * 0.70f, 0.4f, customRadius * 0.70f),
+            Direction = isCrush ? Vector3.Down : Vector3.Up,
+            Spread = 0f,
+            Gravity = isCrush ? new Vector3(0f, -12.0f, 0f) : new Vector3(0f, 9.0f, 0f),
+            InitialVelocityMin = 1.8f,
+            InitialVelocityMax = 4.6f,
+            ColorRamp = threadGrad,
+            Position = new Vector3(0f, isCrush ? 6.2f : 0.35f, 0f)
+        };
+        root.AddChild(microMotes);
 
         _wells.Add(new ActiveWell
         {
@@ -447,16 +489,16 @@ void fragment() {
             AgeSec = 0f,
             DurationSec = customDurationSec,
             BornSimTime = _simClock,
-            PulseAccum = 0.24f, // Trigger initial pulse almost immediately!
+            PulseAccum = 0.24f,
             PulseStep = 0,
-            FieldMat = fieldMat,
-            CoreOrb = coreOrb,
-            Rings = rings,
+            ApertureMat = apertureMat,
+            EmitterCore = emitterCore,
             Light = light,
-            FluxParticles = fluxParticles
+            VerticalThreads = verticalThreads,
+            MicroMotes = microMotes
         });
 
-        SandboxServices.Instance?.Camera?.AddTrauma(isCrush ? 0.35f : 0.18f);
+        SandboxServices.Instance?.Camera?.AddTrauma(isCrush ? 0.28f : 0.14f);
         SandboxServices.Instance?.Audio?.PlayUiClick(isCrush ? 0.58f : 1.55f);
     }
 
@@ -498,20 +540,20 @@ void fragment() {
     {
         _gizmo.Clear();
         bool isCrush = mode == GravityWellMode.Crush;
-        float pulse = 0.90f + 0.10f * MathF.Sin(_pulseTime * 7.5f);
-        Color mainCol = isCrush ? new Color(0.98f, 0.22f, 0.48f, 0.95f) : new Color(0.14f, 0.94f, 1.00f, 0.95f);
-        Color outerCol = isCrush ? new Color(0.95f, 0.14f, 0.42f, 0.42f) : new Color(0.10f, 0.88f, 1.00f, 0.42f);
+        float pulse = 0.94f + 0.06f * MathF.Sin(_pulseTime * 6.5f);
+        Color mainCol = isCrush ? new Color(1.00f, 0.28f, 0.18f, 0.92f) : new Color(0.24f, 0.88f, 1.00f, 0.92f);
+        Color outerCol = isCrush ? new Color(1.00f, 0.24f, 0.16f, 0.48f) : new Color(0.22f, 0.86f, 1.00f, 0.48f);
 
-        _gizmo.AddRing(target, Vector3.Up, 0.95f * pulse, 24, mainCol, 0.06f);
-        _gizmo.AddRing(target, Vector3.Up, GravityWellMath.FieldRadiusMeters, 48, outerCol, 0.05f);
+        _gizmo.AddRing(target, Vector3.Up, 0.56f * pulse, 24, mainCol, 0.04f);
+        _gizmo.AddRing(target, Vector3.Up, GravityWellMath.FieldRadiusMeters, 56, outerCol, 0.035f);
 
-        // Directional arrow ticks (pointing UP for Lift, pointing DOWN for Crush!)
-        float arrowY0 = isCrush ? 4.8f : 0.4f;
-        float arrowY1 = isCrush ? 0.4f : 4.8f;
+        // Crisp minimal vertical direction indicator arrow
+        float arrowY0 = isCrush ? 3.2f : 0.35f;
+        float arrowY1 = isCrush ? 0.35f : 3.2f;
         _gizmo.AddLine(target + new Vector3(0f, arrowY0, 0f), target + new Vector3(0f, arrowY1, 0f), mainCol);
-        float tipY = isCrush ? 1.15f : 4.05f;
-        _gizmo.AddLine(target + new Vector3(0f, arrowY1, 0f), target + new Vector3(0.55f, tipY, 0f), mainCol);
-        _gizmo.AddLine(target + new Vector3(0f, arrowY1, 0f), target + new Vector3(-0.55f, tipY, 0f), mainCol);
+        float tipY = isCrush ? 0.90f : 2.65f;
+        _gizmo.AddLine(target + new Vector3(0f, arrowY1, 0f), target + new Vector3(0.42f, tipY, 0f), mainCol);
+        _gizmo.AddLine(target + new Vector3(0f, arrowY1, 0f), target + new Vector3(-0.42f, tipY, 0f), mainCol);
 
         _gizmo.Commit();
     }

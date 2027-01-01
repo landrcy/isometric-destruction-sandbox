@@ -10,10 +10,10 @@ namespace DestructionSandbox.VFX;
 /// <summary>
 /// Procedural 3D cubic-voxel Seismic Ravine chasm (-5.25m deep below Y=0):
 ///  - Builds true 1:1:1 square micro-voxel courses (0.25m x 0.25m x 0.25m — ZERO stretched vertical strips!)
-///    matching <see cref="EarthquakeMath.EvaluateZigzagOffset"/> on the exact voxel grid.
-///  - Samples the active map &amp; lighting mood ground palette (cool blue-grey studio concrete, warm golden concrete,
-///    dark holodeck obsidian, forest grass/soil/stone, or castle masonry) so the carved ravine matches the ground seamlessly!
-///  - Physically slides open (0 -> 3.5m wide) and slides back shut (3.5m -> 0) as the quake closes &amp; restores!
+///    with clean monotonic geological terrace steps and deep canyon ambient occlusion (ZERO bright neon flecks!).
+///  - Samples the active map &amp; lighting mood ground palette (cool architectural studio concrete, warm golden concrete,
+///    dark holodeck obsidian, forest grass/soil/stone, or castle masonry) so the ravine matches the ground seamlessly.
+///  - Physically slides open (0 -> 3.5m wide) and slides back shut (3.5m -> 0) as the quake closes &amp; restores.
 /// </summary>
 public partial class EarthquakeRavineNode : Node3D
 {
@@ -62,36 +62,36 @@ public partial class EarthquakeRavineNode : Node3D
 
         if (map == SandboxMapKind.ForestValley)
         {
-            surface = new Color(0.32f, 0.56f, 0.24f);   // Lush grass turf matching ForestValley GrassTop
-            subLayer = new Color(0.41f, 0.29f, 0.19f);  // Rich brown DirtSoil strata
-            deepRock = new Color(0.28f, 0.30f, 0.33f);  // Cool grey bedrock beneath soil
+            surface = new Color(0.28f, 0.48f, 0.21f);
+            subLayer = new Color(0.36f, 0.25f, 0.16f);
+            deepRock = new Color(0.22f, 0.24f, 0.27f);
             return;
         }
         if (map == SandboxMapKind.StoneCastle)
         {
-            surface = new Color(0.54f, 0.56f, 0.54f);   // Weathered castle flagstone
-            subLayer = new Color(0.39f, 0.41f, 0.43f);  // Cut granite blocks
-            deepRock = new Color(0.20f, 0.22f, 0.25f);  // Deep dark fortress bedrock
+            surface = new Color(0.46f, 0.48f, 0.46f);
+            subLayer = new Color(0.33f, 0.35f, 0.37f);
+            deepRock = new Color(0.16f, 0.18f, 0.20f);
             return;
         }
 
-        // StudioCity / GlassSkyscraper / Showcase Arena: match exact TestbedPlate concrete deck color!
+        // StudioCity / GlassSkyscraper / Showcase Arena: match TestbedPlate concrete deck cleanly with matte canyon shading!
         switch (mood)
         {
             case LightingPresetKind.GoldenHourCinematic:
-                surface = new Color(0.74f, 0.70f, 0.65f);
-                subLayer = new Color(0.56f, 0.53f, 0.50f);
-                deepRock = new Color(0.30f, 0.29f, 0.28f);
+                surface = new Color(0.62f, 0.58f, 0.54f);
+                subLayer = new Color(0.45f, 0.42f, 0.40f);
+                deepRock = new Color(0.22f, 0.21f, 0.20f);
                 break;
             case LightingPresetKind.DarkHolodeck:
-                surface = new Color(0.11f, 0.13f, 0.17f);
-                subLayer = new Color(0.08f, 0.10f, 0.13f);
-                deepRock = new Color(0.04f, 0.05f, 0.07f);
+                surface = new Color(0.10f, 0.12f, 0.15f);
+                subLayer = new Color(0.07f, 0.08f, 0.11f);
+                deepRock = new Color(0.03f, 0.04f, 0.06f);
                 break;
-            default: // DaylightPhotoStudio: cool architectural blue-grey concrete (matches u_deck_tint 0.73, 0.77, 0.81)
-                surface = new Color(0.71f, 0.75f, 0.79f);
-                subLayer = new Color(0.54f, 0.58f, 0.63f);
-                deepRock = new Color(0.27f, 0.30f, 0.35f);
+            default: // DaylightPhotoStudio: cool matte architectural concrete grey-blue (zero bloom glare!)
+                surface = new Color(0.58f, 0.61f, 0.65f);
+                subLayer = new Color(0.42f, 0.45f, 0.50f);
+                deepRock = new Color(0.18f, 0.20f, 0.24f);
                 break;
         }
     }
@@ -103,11 +103,14 @@ public partial class EarthquakeRavineNode : Node3D
         AddChild(_leftWallRoot);
         AddChild(_rightWallRoot);
 
+        // Strictly matte rock/concrete material (Roughness 0.96, Specular 0.05) — ZERO specular/bloom neon glare!
         var wallMat = new StandardMaterial3D
         {
             VertexColorUseAsAlbedo = true,
-            Roughness = 0.86f,
-            Metallic = 0.03f,
+            Roughness = 0.96f,
+            Metallic = 0.0f,
+            MetallicSpecular = 0.05f,
+            SpecularMode = BaseMaterial3D.SpecularModeEnum.Disabled,
             CullMode = BaseMaterial3D.CullModeEnum.Disabled
         };
 
@@ -116,12 +119,12 @@ public partial class EarthquakeRavineNode : Node3D
         var rightSt = new SurfaceTool();
         rightSt.Begin(Mesh.PrimitiveType.Triangles);
 
-        // Exact 1:1:1 CUBIC VOXEL GRID (0.25m x 0.25m x 0.25m) — zero stretched vertical rectangles!
+        // Exact 1:1:1 CUBIC VOXEL GRID (0.25m x 0.25m x 0.25m) — zero vertical stretching!
         const float vox = 0.25f;
+        const float topStartY = -0.025f; // Safely below ConcreteCoreMesh (Y=0) & HoloField (Y=-0.008) — zero z-fighting!
         int numCols = (int)MathF.Ceiling((_halfLen * 2.0f) / vox);
-        int numRows = (int)MathF.Ceiling(EarthquakeMath.RavineDepthMeters / vox); // 21 square courses down to -5.25m
+        int numRows = (int)MathF.Ceiling(EarthquakeMath.RavineDepthMeters / vox); // 21 square courses
 
-        // Precompute exact cubic-stepped face Z for every (col, row) so neighbor step side-faces are sealed crisply!
         float[,] leftZ = new float[numCols, numRows];
         float[,] rightZ = new float[numCols, numRows];
         bool[] colActive = new bool[numCols];
@@ -136,14 +139,12 @@ public partial class EarthquakeRavineNode : Node3D
             float zig = EarthquakeMath.EvaluateZigzagOffset(midA, _seed);
             float taperDelta = peakHalfW - _maxHalfWidth;
 
+            // Clean geological strata stepping (monotonic inward terraces every 4 voxel courses, zero noisy speckling!)
+            int colPhase = ((c * 17 + (int)(_seed * 13f)) & 3) == 0 ? 1 : 0;
             for (int r = 0; r < numRows; r++)
             {
-                // Natural jagged voxel cliff stepping: steps inward 1 voxel every ~3-4 courses with deterministic rock ledges
-                int h = (c * 73856093) ^ (r * 19349663) ^ (int)(_seed * 997f);
-                int baseStep = r / 4; // 0..5 voxel cubes inward from top to bottom
-                int ledgeNudge = (r >= 2 && (h & 7) == 0) ? 1 : 0;
-                float inset = (baseStep + ledgeNudge) * vox;
-
+                int tierStep = (r + colPhase) / 5; // Smoothly steps inward 0..4 voxel cubes from top to abyss
+                float inset = tierStep * vox;
                 leftZ[c, r] = zig + taperDelta - inset;
                 rightZ[c, r] = zig - taperDelta + inset;
             }
@@ -157,10 +158,10 @@ public partial class EarthquakeRavineNode : Node3D
 
             for (int r = 0; r < numRows; r++)
             {
-                float yTop = -r * vox;
-                float yBot = -(r + 1) * vox;
+                float yTop = topStartY - r * vox;
+                float yBot = topStartY - (r + 1) * vox;
 
-                // Ground-matched per-voxel cube color (blends smoothly from exact ground surface -> sub-layer -> deep rock)
+                // Ground-matched per-course palette transitioning smoothly from concrete floor -> dark sub-slab -> deep shadow
                 Color baseCol;
                 if (r <= 1)
                     baseCol = _surfaceColor;
@@ -169,17 +170,19 @@ public partial class EarthquakeRavineNode : Node3D
                 else
                     baseCol = _subLayerColor.Lerp(_deepRockColor, Math.Clamp((r - 7) / 13.0f, 0f, 1f));
 
-                // Crisp per-cube micro-variation (like individual poured concrete / stone blocks) + depth ambient darkening
+                // Subtle per-voxel shade + strong deep-canyon ambient occlusion (NEVER > 0.88 -> ZERO white/neon bloom!)
                 int h = (c * 374761393) ^ (r * 668265263) ^ (int)(_seed * 409f);
-                float cubeVar = 0.93f + ((h & 15) / 15.0f) * 0.14f;
-                float depthAo = 1.0f - (r / (float)numRows) * 0.42f;
-                Color frontCol = ScaleColor(baseCol, cubeVar * depthAo * 0.90f);
+                float cubeVar = 0.94f + ((h & 15) / 15.0f) * 0.11f;
+                float depthFrac = r / (float)numRows;
+                float depthAo = 0.88f * MathF.Pow(1.0f - depthFrac * 0.78f, 1.35f);
+
+                Color frontCol = ScaleColor(baseCol, cubeVar * depthAo * 0.92f);
                 Color sideCol = ScaleColor(baseCol, cubeVar * depthAo * 0.78f);
-                Color topCol = ScaleColor(baseCol, cubeVar * depthAo * 1.06f);
+                // Recessed interior ledges sit in canyon shadow (0.76 * depthAo) so overhead sun NEVER blows them out to white!
+                Color topLedgeCol = ScaleColor(baseCol, cubeVar * depthAo * 0.76f);
 
                 // --- LEFT WALL (+Z side, facing -Z) ---
                 float zl = leftZ[c, r];
-                // 1) Square 0.25x0.25 front face of this voxel cube
                 AddQuad(leftSt,
                     new Vector3(a0, yTop, zl),
                     new Vector3(a1, yTop, zl),
@@ -187,19 +190,17 @@ public partial class EarthquakeRavineNode : Node3D
                     new Vector3(a0, yBot, zl),
                     Vector3.Forward, frontCol);
 
-                // 2) Top horizontal 0.25x0.25 ledge face whenever this voxel juts out further than the voxel above it
-                float zlAbove = r > 0 ? leftZ[c, r - 1] : zl + vox;
-                if (r > 0 && zl < zlAbove - 0.01f)
+                if (r > 0 && zl < leftZ[c, r - 1] - 0.01f)
                 {
+                    float zlAbove = leftZ[c, r - 1];
                     AddQuad(leftSt,
                         new Vector3(a0, yTop, zl),
                         new Vector3(a1, yTop, zl),
                         new Vector3(a1, yTop, zlAbove),
                         new Vector3(a0, yTop, zlAbove),
-                        Vector3.Up, topCol);
+                        Vector3.Up, topLedgeCol);
                 }
 
-                // 3) Side step faces against adjacent columns (c-1 and c+1) so jagged turns are 100% crisp 3D cubes!
                 if (c > 0 && colActive[c - 1] && leftZ[c - 1, r] > zl + 0.01f)
                 {
                     float zn = leftZ[c - 1, r];
@@ -230,15 +231,15 @@ public partial class EarthquakeRavineNode : Node3D
                     new Vector3(a1, yBot, zr),
                     Vector3.Back, frontCol);
 
-                float zrAbove = r > 0 ? rightZ[c, r - 1] : zr - vox;
-                if (r > 0 && zr > zrAbove + 0.01f)
+                if (r > 0 && zr > rightZ[c, r - 1] + 0.01f)
                 {
+                    float zrAbove = rightZ[c, r - 1];
                     AddQuad(rightSt,
                         new Vector3(a0, yTop, zrAbove),
                         new Vector3(a1, yTop, zrAbove),
                         new Vector3(a1, yTop, zr),
                         new Vector3(a0, yTop, zr),
-                        Vector3.Up, topCol);
+                        Vector3.Up, topLedgeCol);
                 }
 
                 if (c > 0 && colActive[c - 1] && rightZ[c - 1, r] < zr - 0.01f)
@@ -287,7 +288,7 @@ public partial class EarthquakeRavineNode : Node3D
         var abyssMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            AlbedoColor = ScaleColor(_deepRockColor, 0.28f)
+            AlbedoColor = ScaleColor(_deepRockColor, 0.24f)
         };
         _abyssFloor = new MeshInstance3D
         {
@@ -312,7 +313,6 @@ public partial class EarthquakeRavineNode : Node3D
         });
         AddChild(_abyssColliderBody);
 
-        // Ground-matched seismic dust rising along the tearing fault line
         var dustMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -321,34 +321,33 @@ public partial class EarthquakeRavineNode : Node3D
         };
         var dustGrad = new Gradient();
         dustGrad.SetOffset(0, 0.0f);
-        dustGrad.SetColor(0, new Color(_surfaceColor.R, _surfaceColor.G, _surfaceColor.B, 0.54f));
+        dustGrad.SetColor(0, new Color(_surfaceColor.R, _surfaceColor.G, _surfaceColor.B, 0.48f));
         dustGrad.SetOffset(1, 0.65f);
-        dustGrad.SetColor(1, new Color(_subLayerColor.R, _subLayerColor.G, _subLayerColor.B, 0.26f));
+        dustGrad.SetColor(1, new Color(_subLayerColor.R, _subLayerColor.G, _subLayerColor.B, 0.22f));
         dustGrad.AddPoint(1.0f, new Color(_subLayerColor.R, _subLayerColor.G, _subLayerColor.B, 0.0f));
 
         _rimDust = new CpuParticles3D
         {
             Name = "RavineSeismicDust",
-            Amount = 160,
-            Lifetime = 2.6f,
+            Amount = 140,
+            Lifetime = 2.4f,
             Emitting = true,
             LocalCoords = true,
             Mesh = new SphereMesh { Radius = 0.22f, Height = 0.44f, RadialSegments = 8, Rings = 5, Material = dustMat },
             EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
-            EmissionBoxExtents = new Vector3(_halfLen * 0.92f, 0.22f, 1.20f),
+            EmissionBoxExtents = new Vector3(_halfLen * 0.92f, 0.20f, 1.15f),
             Direction = Vector3.Up,
-            Spread = 38f,
-            Gravity = new Vector3(0f, 0.45f, 0f),
-            InitialVelocityMin = 1.2f,
-            InitialVelocityMax = 3.6f,
+            Spread = 36f,
+            Gravity = new Vector3(0f, 0.42f, 0f),
+            InitialVelocityMin = 1.1f,
+            InitialVelocityMax = 3.2f,
             ScaleAmountMin = 0.7f,
-            ScaleAmountMax = 2.0f,
+            ScaleAmountMax = 1.9f,
             ColorRamp = dustGrad,
             Position = new Vector3(0f, 0.12f, 0f)
         };
         AddChild(_rimDust);
 
-        // Jumping ground-colored square voxel pebbles bouncing out of the seismic fissure
         var pebbleMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -357,20 +356,20 @@ public partial class EarthquakeRavineNode : Node3D
         _pebbleSpray = new CpuParticles3D
         {
             Name = "RavineRockPebbles",
-            Amount = 110,
-            Lifetime = 1.45f,
+            Amount = 96,
+            Lifetime = 1.4f,
             Emitting = true,
             LocalCoords = true,
             Mesh = new BoxMesh { Size = new Vector3(0.14f, 0.14f, 0.14f), Material = pebbleMat },
             EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
-            EmissionBoxExtents = new Vector3(_halfLen * 0.88f, 0.15f, 1.10f),
+            EmissionBoxExtents = new Vector3(_halfLen * 0.88f, 0.15f, 1.05f),
             Direction = Vector3.Up,
-            Spread = 48f,
+            Spread = 45f,
             Gravity = new Vector3(0f, -12.5f, 0f),
-            InitialVelocityMin = 3.5f,
-            InitialVelocityMax = 8.2f,
+            InitialVelocityMin = 3.4f,
+            InitialVelocityMax = 7.8f,
             ScaleAmountMin = 0.55f,
-            ScaleAmountMax = 1.40f,
+            ScaleAmountMax = 1.35f,
             Color = _subLayerColor,
             Position = new Vector3(0f, 0.08f, 0f)
         };

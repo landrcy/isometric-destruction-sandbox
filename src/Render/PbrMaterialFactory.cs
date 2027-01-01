@@ -1170,7 +1170,7 @@ void fragment() {
 			float half_w = floor(u_ravine_half_width * taper * 8.0 + 0.5) * 0.125;
 			float q_along = floor(along * 4.0) * 0.25;
 			float zig = floor((sin(q_along * 0.85 + u_ravine_seed) * 0.58 + sin(q_along * 2.15 - u_ravine_seed * 1.7) * 0.26) * 8.0 + 0.5) * 0.125;
-			if (half_w >= 0.06 && abs(across - zig) <= half_w) {
+			if (half_w >= 0.06 && abs(across - zig) <= half_w + 0.35) {
 				discard;
 			}
 		}
