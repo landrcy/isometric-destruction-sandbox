@@ -50,6 +50,7 @@ public partial class SandboxServices : Node
     public VoxelVehicleKind DrivingVehicleKind { get; private set; } = VoxelVehicleKind.None;
     public VehicleCameraMode DrivingCameraMode { get; private set; } = VehicleCameraMode.SandboxView;
     public float DrivingSpeedKmh { get; private set; }
+    public float DrivingAltitudeMeters { get; private set; }
 
     private BlueprintDocument? _quickSnapshot;
     private float _hitstopRemaining;
@@ -67,16 +68,27 @@ public partial class SandboxServices : Node
     public event Action<bool>? HudVisibilityChanged;
     public event Action<bool>? CustomizerVisibilityChanged;
     public event Action<string>? StatusToastRequested;
-    public event Action<bool, VoxelVehicleKind, VehicleCameraMode, float>? VehicleDriveStateChanged;
+    public event Action<bool, VoxelVehicleKind, VehicleCameraMode, float, float>? VehicleDriveStateChanged;
     public void NotifyStatusToast(string message) => StatusToastRequested?.Invoke(message);
 
-    public void UpdateVehicleDriveState(bool driving, VoxelVehicleKind kind, VehicleCameraMode camMode, float speedKmh)
+    public void UpdateVehicleDriveState(
+        bool driving,
+        VoxelVehicleKind kind,
+        VehicleCameraMode camMode,
+        float speedKmh,
+        float altitudeMeters = 0f)
     {
         IsDrivingVehicle = driving;
         DrivingVehicleKind = driving ? kind : VoxelVehicleKind.None;
         DrivingCameraMode = driving ? camMode : VehicleCameraMode.SandboxView;
         DrivingSpeedKmh = driving ? speedKmh : 0f;
-        VehicleDriveStateChanged?.Invoke(IsDrivingVehicle, DrivingVehicleKind, DrivingCameraMode, DrivingSpeedKmh);
+        DrivingAltitudeMeters = driving ? MathF.Max(0f, altitudeMeters) : 0f;
+        VehicleDriveStateChanged?.Invoke(
+            IsDrivingVehicle,
+            DrivingVehicleKind,
+            DrivingCameraMode,
+            DrivingSpeedKmh,
+            DrivingAltitudeMeters);
     }
 
     public string ProjectDataDir => ProjectSettings.GlobalizePath("res://data");

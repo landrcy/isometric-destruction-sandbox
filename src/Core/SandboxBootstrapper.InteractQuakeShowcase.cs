@@ -74,7 +74,7 @@ public partial class SandboxBootstrapper
     }
 
     // =========================================================================
-    // Chapter 1: Unified-Color Ravine & Real Structural Opening (No Deletion!)
+    // Chapter 1: Earthquake Seismic Stress Wave (Stress X-Ray) & Real Ravine Opening
     // =========================================================================
     private void StepIqChapter1RealRavineOpening(
         SandboxServices services,
@@ -85,37 +85,36 @@ public partial class SandboxBootstrapper
         Vector3 miniCenter = ToGdVec(layout.MiniBrickCenter);
         Vector3 heroCenter = ToGdVec(layout.HeroBuildingCenter);
 
-        // 0..145: Open clean single-color ravine directly beneath the row of 5 mini-structures!
-        // Mini-structures sit completely inside the 3.9m opening -> detach 100% INTACT (zero disappearing voxels!)
-        // and physically plunge straight down into the open -5.25m chasm!
+        // 0..145: Open clean single-color ravine under 5 mini-structures with live Stress X-Ray showing
+        // seismic shear stress lighting up neighboring walls while unsupported mini-houses fall intact into the chasm!
         if (lf <= 145)
         {
             if (lf == 0)
             {
                 services.SetTool(ToolKind.Earthquake);
+                services.SetStressOverlay(false, showToast: false);
                 quake.ClearAllQuakes();
                 SetShowcaseBanner(
-                    "EARTHQUAKE RAVINE · SINGLE-COLOR WALLS & REAL OPENING",
-                    "Zero Multi-Color Patches · Zero Deleted Building Parts — Structures Actually Fall Into the Open Chasm!");
+                    "EARTHQUAKE · LIVE SEISMIC STRUCTURAL STRESS & RAVINE",
+                    "Placing a Quake Surges Real Seismic Load Through Nearby & Spanning Structures!");
             }
             if (lf is >= 5 and <= 13)
                 quake.SetScriptedAimPreview(miniCenter, yawDeg: 0f);
             if (lf == 14)
             {
                 quake.ClearScriptedAimPreview();
+                services.SetStressOverlay(true, showToast: false);
                 quake.TriggerEarthquake(miniCenter, faultYawDeg: 0f, customHalfLen: 14.5f, customMaxHalfWidth: 2.05f);
-            }
-            if (lf == 42)
-            {
                 SetShowcaseBanner(
-                    "REAL PHYSICAL OPENING (-5.25m DEEP)",
-                    "Unsupported Mini-Houses Detach 100% Intact & Fall Straight Into the Clean Ground-Colored Chasm!");
+                    "STRESS X-RAY [V] · SEISMIC SHEAR & FATIGUE WAVE",
+                    "Yellow/Orange/Crimson Stress Spikes Across Flanking Walls · Unsupported Mini-Houses Drop Into the Chasm!");
             }
-            if (lf == 98)
+            if (lf == 74)
             {
+                services.SetStressOverlay(false, showToast: false);
                 SetShowcaseBanner(
-                    "TECTONIC CLOSURE — NOTHING DISAPPEARS",
-                    "Chasm Slides Back Shut · Fallen Structures Heave Upward Onto Restored Solid Ground!");
+                    "NATURAL PBR VIEW · REAL CHASM & ZERO VANISHING VOXELS",
+                    "Clean Single-Color Opening Closes Back Shut & Restores the Ground!");
             }
 
             float camT = SmoothStep01(lf / 140.0f);
@@ -125,30 +124,34 @@ public partial class SandboxBootstrapper
             return;
         }
 
-        // 146..287: Open a clean ravine right beneath the 2-Story Hero Building!
-        // Outer walls resting on solid ground flanking the chasm STAY SUPPORTED & bridge over the actual opening!
+        // 146..287: Open seismic fault directly beneath the 2-Story Hero Building!
+        // Stress X-Ray reveals vivid yellow/orange/crimson seismic stress surging up both stories,
+        // shattering glass windows & cracking overloaded masonry spans right into the real chasm!
         int hLf = lf - 146;
         if (hLf == 0)
         {
+            services.SetStressOverlay(false, showToast: false);
             SetShowcaseBanner(
-                "REAL STRUCTURAL SUPPORT OVER OPEN RAVINE",
-                "Opening a Chasm Under the 2-Story Hero Building — Grounded Flanks Support the Span Without Deleting Anything!");
+                "SEISMIC STRESS ON 2-STORY HERO BUILDING",
+                "Watch Real Structural Stress Surge Through the Building as the Fault Opens Underneath!");
         }
         if (hLf is >= 5 and <= 13)
             quake.SetScriptedAimPreview(heroCenter, yawDeg: 0f);
         if (hLf == 14)
         {
             quake.ClearScriptedAimPreview();
-            quake.TriggerEarthquake(heroCenter, faultYawDeg: 0f, customHalfLen: 10.5f, customMaxHalfWidth: 1.75f);
+            services.SetStressOverlay(true, showToast: false);
+            quake.TriggerEarthquake(heroCenter, faultYawDeg: 0f, customHalfLen: 10.5f, customMaxHalfWidth: 1.85f);
             SetShowcaseBanner(
-                "BUILDING BRIDGING ACROSS THE ACTUAL RAVINE OPENING",
-                "Zero Vanishing Voxels — Supported Outer Pillars Hold Up the Upper Floors Over the Chasm!");
+                "HERO BUILDING UNDER PEAK SEISMIC LOAD (STRESS X-RAY ON)",
+                "Amplified Gravity + Lateral Shear Shatter Glass & Overload Bridging Masonry Spans!");
         }
-        if (hLf == 94)
+        if (hLf == 84)
         {
+            services.SetStressOverlay(false, showToast: false);
             SetShowcaseBanner(
-                "RAVINE CLOSED · GROUND 100% RESTORED",
-                "Seamless Single-Color Voxel Ravine Complete");
+                "SEISMIC AFTERMATH & RAVINE CLOSURE",
+                "Stress Relaxes Smoothly as the Fault Seals · Damaged Masonry Remains Physical!");
         }
 
         float hCamT = SmoothStep01(hLf / 138.0f);
@@ -158,7 +161,7 @@ public partial class SandboxBootstrapper
     }
 
     // =========================================================================
-    // Chapter 2: Interact Tool -> WASD in Sandbox View -> R (F5 Follow Cam) + Tooltips!
+    // Chapter 2: Interact Vehicles — Climb Over Rubble, SPACE Rocket Flight & Sky-Slam!
     // =========================================================================
     private void StepIqChapter2InteractVehicles(
         SandboxServices services,
@@ -171,68 +174,90 @@ public partial class SandboxBootstrapper
         Vector3 pickupStart = new(layout.WoodWallCenter.X, 0.65f, laneZ + 0.4f);
         Vector3 tankerStart = new(layout.BrickWallCenter.X, 0.95f, laneZ + 4.4f);
 
-        // Phase A (0..92, 3.8s): Click Red Sport Sedan with Interact -> Live Tooltips Pop Up ->
-        // Drive with WASD in Sandbox View ("Your View") smashing straight through Glass Wall & Mini Glass Pavilion!
+        // Phase A (0..82, 3.4s): Red Sport Sedan in Sandbox View — SHIFT Boost + Climb Cleanly Over Rubble & Glass Wall!
         if (lf == 0)
         {
             services.SetTool(ToolKind.Interact);
+            services.SetStressOverlay(false, showToast: false);
             interact.ExitVehicle(showToast: false);
-            services.Camera?.FocusOn(new Vector3(layout.WoodWallCenter.X, 1.0f, layout.GlassWallCenter.Z + 1.5f), 29.5f);
+            services.Camera?.FocusOn(new Vector3(layout.WoodWallCenter.X, 1.4f, layout.GlassWallCenter.Z + 1.0f), 30.0f);
             SetShowcaseBanner(
-                "NEW TOOL: INTERACT · DRIVABLE VOXEL CARS & TRUCKS",
-                "Click Any Sedan, Pickup, or Fuel Tanker with Interact to Hop In & Drive With WASD!");
+                "INTERACT VEHICLES · CLIMB RUBBLE, JUMP & ROCKET FLIGHT!",
+                "WASD Drive/Air-Steer · SPACE Jump / Hold to Fly · SHIFT Boost · R F5 Follow Cam!");
         }
-        if (lf == 14)
+        if (lf == 8)
         {
             interact.ScriptedEnterVehicleAt(sedanStart, showToast: false);
             SetShowcaseBanner(
-                "DRIVING IN YOUR SANDBOX VIEW (WASD) · LIVE TOOLTIPS",
-                "Drive Right From Your Normal View — Live Keybind Tooltips Appear Automatically Above the Dock!");
+                "RED SPORT SEDAN · SHIFT TURBO BOOST + RUBBLE CLIMBING",
+                "Smashes Glass Wall & Climbs Smoothly Right Over Fallen Rubble Without Snagging!");
         }
-        if (lf is >= 16 and <= 91)
+        if (lf is >= 10 and <= 64)
         {
-            // Accelerate straight forward (-Z) blasting through Glass Wall & Glass Pavilion!
-            interact.SetScriptedDriveInput(throttle: 1.0f, steer: 0.0f);
+            interact.SetScriptedDriveInput(throttle: 1.0f, steer: 0.0f, flyOrJump: false, boost: true);
+        }
+        if (lf is >= 65 and <= 81)
+        {
+            interact.SetScriptedDriveInput(throttle: 0.45f, steer: 0.0f, flyOrJump: false, boost: false);
         }
 
-        // Phase B (92..188, 4.0s): Hop into Blue Pickup Truck & press R -> Minecraft F5-style 3rd-Person Follow Cam!
-        // Plows straight through Wood Wall AND Wood Mini-Cabin in F5 3rd-person follow cam!
-        if (lf == 92)
+        // Phase B (82..182, 4.2s): Blue Pickup Truck in Minecraft F5 3rd-Person Follow Cam [R] —
+        // Holds SPACE to fly cleanly OVER the Wood Wall & Wood Mini-Cabin with the arena visible below!
+        if (lf == 82)
         {
             interact.ExitVehicle(showToast: false);
             interact.ScriptedEnterVehicleAt(pickupStart, showToast: false);
             interact.SetCameraMode(VehicleCameraMode.ThirdPersonFollow, showToast: false);
             SetShowcaseBanner(
-                "PRESSED [R] · MINECRAFT-F5 3RD-PERSON FOLLOW CAMERA!",
-                "Smooth Trailing Camera Follows Your Truck Through the Wood Wall & Cabin — Press [R] Anytime to Swap Back!");
+                "HOLD [SPACE] TO FLY · BLUE PICKUP IN F5 FOLLOW CAM [R]!",
+                "Glowing Underbody Rocket Thrusters Lift You Cleanly Over Walls & Houses With Full Air-Steering!");
         }
-        if (lf is >= 94 and <= 165)
+        if (lf is >= 84 and <= 104)
         {
-            interact.SetScriptedDriveInput(throttle: 1.0f, steer: 0.0f);
+            // Crisp rocket climb right up & over the Wood Wall & Wood Mini-Cabin (~7-9m altitude)!
+            interact.SetScriptedDriveInput(throttle: 0.90f, steer: -0.15f, flyOrJump: true, boost: true);
         }
-        if (lf is >= 166 and <= 187)
+        if (lf is >= 105 and <= 140)
         {
-            // Smooth right turn toward the Hero Building in 3rd-person follow view!
-            interact.SetScriptedDriveInput(throttle: 0.85f, steer: -0.75f);
+            // Glide & bank gracefully across the arena right above the rooftops!
+            interact.SetScriptedDriveInput(throttle: 0.65f, steer: -0.45f, flyOrJump: false, boost: false);
+        }
+        if (lf is >= 141 and <= 181)
+        {
+            // Touch down & steer smoothly back into the arena!
+            interact.SetScriptedDriveInput(throttle: 0.70f, steer: -0.55f, flyOrJump: false, boost: false);
         }
 
-        // Phase C (188..287, 4.1s): Hop into the massive 10-Wheel Fuel Tanker Semi in F5 Follow Cam [R] & plow Brick Wall & Brick House!
-        if (lf == 188)
+        // Phase C (182..287, 4.4s): Massive 10-Wheel Fuel Tanker Semi in F5 Follow Cam [R] —
+        // Rocket-launches over the Brick Wall & Brick House and SKY-SLAMS directly into the 2-Story Hero Building roof!
+        if (lf == 182)
         {
             interact.ExitVehicle(showToast: false);
             interact.ScriptedEnterVehicleAt(tankerStart, showToast: false);
             interact.SetCameraMode(VehicleCameraMode.ThirdPersonFollow, showToast: false);
             SetShowcaseBanner(
-                "INTERACT · FUEL TANKER SEMI IN 3RD-PERSON FOLLOW CAM [R]",
-                "10-Wheel Heavy Semi Plows Straight Through Brick Wall & Brick Mini-House With Full Voxel Destruction!");
+                "FLYING FUEL TANKER SEMI · ROCKET LAUNCH & SKY-SLAM!",
+                "Hold [SPACE] + [SHIFT] to Launch Over the Brick House & Slam Straight Through the Hero Building Roof!");
         }
-        if (lf is >= 190 and <= 275)
+        if (lf is >= 184 and <= 200)
         {
-            interact.SetScriptedDriveInput(throttle: 1.0f, steer: 0.0f);
+            // Controlled rocket climb (~7-9m) straight over Brick Wall & Mini-House toward Hero Building!
+            interact.SetScriptedDriveInput(throttle: 0.92f, steer: 0.0f, flyOrJump: true, boost: true);
         }
-        if (lf >= 276)
+        if (lf is >= 201 and <= 268)
         {
-            interact.SetScriptedDriveInput(throttle: 0f, steer: 0f, handbrake: true);
+            // Cut thrusters right above the 2-Story Hero Building -> massive kinetic SKY-SLAM into the roof!
+            interact.SetScriptedDriveInput(throttle: 0.25f, steer: 0.0f, flyOrJump: false, boost: false);
+            if (lf == 216)
+            {
+                SetShowcaseBanner(
+                    "SKY-SLAM IMPACT · CRUSHING RIGHT THROUGH THE ROOF!",
+                    "High-Altitude Vehicle Drops Deliver Kinetic Impact Smashes Through Multi-Story Roofs!");
+            }
+        }
+        if (lf >= 269)
+        {
+            interact.SetScriptedDriveInput(throttle: 0f, steer: 0f, flyOrJump: false, boost: false);
         }
     }
 }

@@ -94,17 +94,15 @@ public partial class VoxelIslandBody : RigidBody3D
 
     public int MaxAllowedSplitGeneration => Voxels.Length >= LargeSlabMinVoxels ? 2 : 1;
     public float EffectiveHardImpactSpeedMps =>
-        IsPlayerDriving
-            ? 24.0f
-            : (IsDrivableVehicle
-                ? 15.5f
-                : (Voxels.Length >= LargeSlabMinVoxels ? LargeSlabHardImpactSpeedMps : HardImpactMinSpeedMps));
+        IsDrivableVehicle
+            ? 30.0f
+            : (Voxels.Length >= LargeSlabMinVoxels ? LargeSlabHardImpactSpeedMps : HardImpactMinSpeedMps);
     public bool CanSecondarySplit =>
         !IsRetired &&
         !DissolvingToDust &&
         !HiddenForRewind &&
         !IsVoidParked &&
-        !IsPlayerDriving &&
+        !IsDrivableVehicle &&
         Voxels.Length >= HardImpactMinVoxels &&
         SplitGeneration < MaxAllowedSplitGeneration;
 

@@ -686,17 +686,30 @@ public static class VoxelStructuralSolver
         var overloadedIndices = new List<int>(32);
         var cantileverRootIndices = new List<int>(64);
 
+        bool hasSeismicShake = hasRavineVoid && ravineVoid.SeismicIntensity > 0.01f;
+
         for (int i = 0; i < n; i++)
         {
             ref MacroCell m = ref cellsArr[i];
             float cellAreaM2 = MathF.Max(0.0625f, m.AreaFraction * VoxelConstants.MacroCellMeters * VoxelConstants.MacroCellMeters);
 
-            // (a) Compressive stress ratio.
-            float compPressureKpa = (m.TotalLoadNewtons * 0.001f) / cellAreaM2;
+            float seismicProx = 0f;
+            if (hasSeismicShake)
+            {
+                float wx = (m.Coord.X + 0.5f) * VoxelConstants.MacroCellMeters;
+                float wz = (m.Coord.Z + 0.5f) * VoxelConstants.MacroCellMeters;
+                seismicProx = ravineVoid.EvaluateSeismicProximity(wx, wz);
+            }
+
+            // (a) Compressive stress ratio (amplified by real seismic base-shear & upper-story whipping!).
+            float seismicGravityMult = seismicProx > 0f
+                ? 1.0f + ravineVoid.SeismicIntensity * seismicProx * (1.85f + MathF.Min(m.Coord.Y * 0.24f, 2.2f))
+                : 1.0f;
+            float compPressureKpa = (m.TotalLoadNewtons * seismicGravityMult * 0.001f) / cellAreaM2;
             float compCapacityKpa = m.EffectiveCompressionKpa * StaticCompressionReserveFactor;
             float compRatio = compPressureKpa / MathF.Max(15f, compCapacityKpa);
 
-            // (b) Cantilever / bridging span ratio.
+            // (b) Cantilever / bridging span ratio (amplified strongly during seismic ground waves!).
             float spanRatio = 0f;
             if (!m.VerticalColSupport && m.HorizontalSpanM > 0.01f && m.HorizontalSpanM < UnreachableSpan * 0.5f)
             {
@@ -705,12 +718,16 @@ public static class VoxelStructuralSolver
                     : m.EffectiveCantileverM;
 
                 // Architectural skylights framed by trusses/mullions carry their own light glazing weight up to 2.5m.
-                if (m.IsPureGlass && m.IsBridged && m.PropagatedExternalNewtons <= 1f)
+                if (m.IsPureGlass && m.IsBridged && m.PropagatedExternalNewtons <= 1f && seismicProx <= 0.01f)
                 {
                     baseSpanM = MathF.Max(baseSpanM, 3.4f);
                 }
 
                 spanRatio = m.HorizontalSpanM / MathF.Max(0.45f, baseSpanM);
+                if (seismicProx > 0f)
+                {
+                    spanRatio *= 1.0f + ravineVoid.SeismicIntensity * seismicProx * 1.45f;
+                }
             }
 
             // (c) Concentrated external live weight (e.g. Metal Anvil / fallen heavy slab) bearing + flexural bending stress!
@@ -722,6 +739,17 @@ public static class VoxelStructuralSolver
                 float denomSpan = MathF.Max(0.45f, m.EffectiveCantileverM * (m.IsBridged ? 1.0f : 0.55f));
                 float bendingAmp = 1.0f + (spanM / denomSpan) * 2.4f;
                 externalRatio = (extPressureKpa * bendingAmp) / MathF.Max(15f, m.EffectiveCompressionKpa);
+            }
+
+            // (d) Direct lateral seismic ground-acceleration shear stress on masonry, wood, glass & concrete near the fault!
+            if (seismicProx > 0f)
+            {
+                float heightWhip = 0.56f + MathF.Min(m.Coord.Y * 0.075f, 0.55f);
+                float unsupportedBonus = m.VerticalColSupport ? 1.0f : 1.55f;
+                float matFragility = Math.Clamp(235.0f / MathF.Max(55.0f, m.EffectiveCompressionKpa), 0.35f, 1.85f);
+                float seismicShearRatio = ravineVoid.SeismicIntensity * seismicProx * heightWhip * unsupportedBonus * matFragility;
+                if (seismicShearRatio > externalRatio)
+                    externalRatio = seismicShearRatio;
             }
 
             if (m.ConcentratedFlexuralNewtons > 100f && !m.VerticalColSupport)

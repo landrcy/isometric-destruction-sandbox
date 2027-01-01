@@ -2409,6 +2409,114 @@ public static class VoxelEngineTests
 
             return $"sedan1s={vel.X:F1}m/s, steer={turnRate:F2}rad/s, F5cam=behind {carPos.X - camPos.X:F1}m/+Y {camPos.Y - carPos.Y:F1}m, ramP={sedanP:F0}/{tankerP:F0}kPa (broken={ramBroken}vox)";
         });
+
+        runner.Run(Suite, "Earthquake_SeismicStressFatigue_SpikesStressHeatmap_AndCollapsesWeakenedSpan", () =>
+        {
+            var world = new VoxelWorldCore();
+            world.CommitAtTime(0.0f);
+
+            // Tall 2-story brick archway bridging across the fault zone (Z = -2.25m .. +2.25m)
+            for (int vx = 0; vx <= 3; vx++)
+            {
+                for (int vy = 0; vy < 24; vy++)
+                {
+                    for (int vz = -20; vz <= -16; vz++) world.SetVoxel(new VoxelCoord(vx, vy, vz), VoxelCell.Create(VoxelMaterial.Brick));
+                    for (int vz = 16; vz <= 20; vz++) world.SetVoxel(new VoxelCoord(vx, vy, vz), VoxelCell.Create(VoxelMaterial.Brick));
+                }
+                // Tall brick upper wall spanning across Z = -15..+15 (vy = 10..23)
+                for (int vy = 10; vy < 24; vy++)
+                    for (int vz = -15; vz <= 15; vz++)
+                        world.SetVoxel(new VoxelCoord(vx, vy, vz), VoxelCell.Create(VoxelMaterial.Brick));
+            }
+
+            // 1. Baseline calm stress (no earthquake): check peak continuous macro stress
+            var calmStressMap = new Dictionary<VoxelCoord, float>(512);
+            var calmDetached = new List<DetachedVoxelCluster>();
+            VoxelStructuralSolver.SolveWeightAndPressure(
+                world, Array.Empty<ExternalWeightLoad>(), simTime: 0.5f, calmDetached, out _, outMacroStressMap: calmStressMap);
+            float calmMaxStress = 0f;
+            foreach (float r in calmStressMap.Values)
+                if (r > calmMaxStress) calmMaxStress = r;
+
+            // 2. Activate real Seismic Ravine with SeismicIntensity = 1.0f directly beneath the bridging masonry!
+            world.ActiveRavineVoid = new SeismicRavineVoid
+            {
+                Active = true,
+                Center = Vector2.Zero,
+                Dir = Vector2.UnitX,
+                HalfLengthMeters = 9.5f,
+                HalfWidthMeters = 1.75f,
+                Seed = 0.0f,
+                SeismicIntensity = 1.0f
+            };
+
+            var quakeStressMap = new Dictionary<VoxelCoord, float>(512);
+            var quakeDetached = new List<DetachedVoxelCluster>();
+            VoxelStructuralSolver.SolveWeightAndPressure(
+                world, Array.Empty<ExternalWeightLoad>(), simTime: 1.0f, quakeDetached, out int overloaded, outMacroStressMap: quakeStressMap);
+
+            float quakeMaxStress = 0f;
+            int highStressCells = 0;
+            foreach (float r in quakeStressMap.Values)
+            {
+                if (r > quakeMaxStress) quakeMaxStress = r;
+                if (r >= 0.45f) highStressCells++;
+            }
+
+            Assert.Greater(quakeMaxStress, calmMaxStress + 0.25f,
+                $"Earthquake SeismicIntensity must sharply spike structural stress ratio (calm={calmMaxStress:F2}, quake={quakeMaxStress:F2})");
+            Assert.True(highStressCells > 8 || overloaded > 0 || quakeDetached.Count > 0,
+                $"Earthquake must visibly light up stress heatmap and/or crack overloaded masonry span (highStressCells={highStressCells}, overloaded={overloaded}, detached={quakeDetached.Count})");
+
+            return $"calmMax={calmMaxStress:F2} -> quakeMax={quakeMaxStress:F2}, highStressCells={highStressCells}, overloaded={overloaded}, detachedClusters={quakeDetached.Count}";
+        });
+
+        runner.Run(Suite, "InteractVehicle_ClimbOverRubble_RocketFlight_TurboBoost_AndSkySlam", () =>
+        {
+            var pickupSpec = DestructionSandbox.Tools.VehicleDriveMath.GetSpec(DestructionSandbox.Data.VoxelVehicleKind.Pickup);
+            var tankerSpec = DestructionSandbox.Tools.VehicleDriveMath.GetSpec(DestructionSandbox.Data.VoxelVehicleKind.FuelTanker);
+
+            // 1. Active rubble / curb step-up climbing when driving forward into a low obstacle
+            float climbVy = DestructionSandbox.Tools.VehicleDriveMath.StepVerticalFlightAndClimb(
+                currentVelY: 0f, currentAltMeters: 0.1f, grounded: true,
+                jumpJustPressed: false, flyHeld: false, boostHeld: false,
+                lowObstacleAhead: true, forwardThrottle: 1.0f, dt: 1f / 60f, out bool climbThrusters);
+            Assert.Greater(climbVy, 4.5f, $"Low rubble obstacle ahead must trigger upward climb lift (got {climbVy:F2} m/s)");
+            Assert.True(!climbThrusters, "Normal rubble climbing should not ignite rocket flight thrusters");
+
+            // 2. SPACE tap jump + hold-to-fly climbs smoothly skyward with thrusters active & full mid-air WASD steering!
+            float alt = 0f;
+            var vel = Vector3.Zero;
+            bool thrustersEverFired = false;
+            float airTurnRate = 0f;
+            for (int step = 0; step < 60; step++)
+            {
+                bool jumpEdge = step == 0;
+                DestructionSandbox.Tools.VehicleDriveMath.StepPlanarDriveKinematics(
+                    vel, Vector3.UnitX, throttleInput: 1.0f, steerInput: 1.0f,
+                    handbrake: false, boost: true, isAirborne: alt > 0.25f, dt: 1f / 60f, pickupSpec,
+                    out vel, out airTurnRate);
+                float nextVy = DestructionSandbox.Tools.VehicleDriveMath.StepVerticalFlightAndClimb(
+                    vel.Y - 9.81f / 60f, alt, grounded: step == 0,
+                    jumpJustPressed: jumpEdge, flyHeld: true, boostHeld: true,
+                    lowObstacleAhead: false, forwardThrottle: 1.0f, dt: 1f / 60f, out bool firing);
+                vel = new Vector3(vel.X, nextVy, vel.Z);
+                alt += vel.Y / 60f;
+                if (firing) thrustersEverFired = true;
+            }
+            Assert.True(thrustersEverFired, "Holding SPACE must ignite rocket thrusters");
+            Assert.Greater(alt, 8.0f, $"1s rocket flight must lift vehicle well above buildings (got alt={alt:F2}m)");
+            Assert.Greater(vel.X, pickupSpec.MaxForwardSpeedMps * 1.05f,
+                $"SHIFT turbo boost must exceed base top speed (got {vel.X:F2} vs base {pickupSpec.MaxForwardSpeedMps:F2})");
+            Assert.Greater(airTurnRate, 1.0f, $"Mid-air steering must remain responsive while flying (got {airTurnRate:F2} rad/s)");
+
+            // 3. Sky-slam downward impact from flight produces massive roof-crushing pressure
+            float slamKpa = DestructionSandbox.Tools.VehicleDriveMath.ComputeSkySlamPressureKpa(
+                5800f, downwardSpeedMps: 13.5f, tankerSpec.RamPowerMultiplier);
+            Assert.Greater(slamKpa, 800f, $"Fuel Tanker sky-slam must generate roof-crushing kPa (got {slamKpa:F0})");
+
+            return $"climbVy={climbVy:F1}m/s, 1sFlightAlt={alt:F1}m, boostSpd={vel.X:F1}m/s, airTurn={airTurnRate:F2}rad/s, skySlam={slamKpa:F0}kPa";
+        });
     }
 }
 

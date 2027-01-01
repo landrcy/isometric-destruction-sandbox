@@ -1170,7 +1170,7 @@ public partial class MinimalSandboxHud : CanvasLayer
             (
                 ToolKind.Interact,
                 "Interact",
-                "Left-click any car or truck (Sedan, Pickup, Fuel Tanker) to hop in & drive! WASD move · R swaps into Minecraft-F5 3rd-person follow cam · Space brake · Esc/RMB exit",
+                "Left-click any car or truck (Sedan, Pickup, Fuel Tanker) to drive & fly! WASD drive/air-steer · SPACE jump/hold to fly · SHIFT boost · R 3rd-Person Follow Cam (F5) · Esc/RMB exit",
                 new Color(0.18f, 0.90f, 0.56f, 1.0f),
                 1
             )
@@ -2645,7 +2645,7 @@ public partial class MinimalSandboxHud : CanvasLayer
 
         _vehicleHintsLabel = new Label
         {
-            Text = "[WASD] Drive & Steer   ·   [R] Swap 3rd-Person Follow Cam (F5 Style)   ·   [SPACE] Handbrake   ·   [ESC / Right-Click] Exit",
+            Text = "[WASD] Drive / Air Steer   ·   [SPACE] Jump / Hold to Fly   ·   [SHIFT] Boost   ·   [R] 3rd-Person Cam (F5)   ·   [ESC / RMB] Exit",
             HorizontalAlignment = HorizontalAlignment.Center,
             MouseFilter = Control.MouseFilterEnum.Ignore
         };
@@ -2656,7 +2656,12 @@ public partial class MinimalSandboxHud : CanvasLayer
         _bottomCenterAnchor.AddChild(_vehicleTooltipPanel);
     }
 
-    private void OnVehicleDriveStateChanged(bool driving, VoxelVehicleKind kind, VehicleCameraMode camMode, float speedKmh)
+    private void OnVehicleDriveStateChanged(
+        bool driving,
+        VoxelVehicleKind kind,
+        VehicleCameraMode camMode,
+        float speedKmh,
+        float altitudeMeters)
     {
         if (_vehicleTooltipPanel == null || !IsInstanceValid(_vehicleTooltipPanel))
             return;
@@ -2667,19 +2672,22 @@ public partial class MinimalSandboxHud : CanvasLayer
         if (driving)
         {
             string name = DestructionSandbox.Tools.VehicleDriveMath.GetSpec(kind).DisplayName.ToUpperInvariant();
-            _vehicleHeaderLabel.Text = $"DRIVING: {name}   ·   {speedKmh:F0} km/h";
+            bool flying = altitudeMeters >= 1.15f;
+            string altText = flying ? $"   ·   ALT {altitudeMeters:F1}m [FLYING]" : "";
+            string verb = flying ? "FLYING" : "DRIVING";
+            _vehicleHeaderLabel.Text = $"{verb}: {name}   ·   {speedKmh:F0} km/h{altText}";
 
             if (camMode == VehicleCameraMode.ThirdPersonFollow)
             {
                 _vehicleCamBadgeLabel.Text = "VIEW: 3RD-PERSON FOLLOW (F5)";
                 _vehicleCamBadgeLabel.AddThemeColorOverride("font_color", new Color(0.26f, 0.92f, 1.00f, 1.0f));
-                _vehicleHintsLabel.Text = "[WASD] Drive & Steer   ·   [R] Swap to Sandbox View   ·   [SPACE] Handbrake   ·   [ESC / Right-Click] Exit";
+                _vehicleHintsLabel.Text = "[WASD] Drive / Air Steer   ·   [SPACE] Jump / Hold to Fly   ·   [SHIFT] Boost   ·   [R] Sandbox View   ·   [ESC / RMB] Exit";
             }
             else
             {
                 _vehicleCamBadgeLabel.Text = "VIEW: SANDBOX CAM";
                 _vehicleCamBadgeLabel.AddThemeColorOverride("font_color", new Color(0.28f, 0.96f, 0.68f, 1.0f));
-                _vehicleHintsLabel.Text = "[WASD] Drive & Steer   ·   [R] Swap to 3rd-Person Follow Cam (F5 Style)   ·   [SPACE] Handbrake   ·   [ESC / Right-Click] Exit";
+                _vehicleHintsLabel.Text = "[WASD] Drive / Air Steer   ·   [SPACE] Jump / Hold to Fly   ·   [SHIFT] Boost   ·   [R] 3rd-Person Cam (F5)   ·   [ESC / RMB] Exit";
             }
         }
 

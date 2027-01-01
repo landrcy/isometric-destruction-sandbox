@@ -1540,6 +1540,14 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             if (meta.AttachedFuelCores.Count > 0)
             {
                 body.AttachedFuelCoreProps = new List<Node3D>(meta.AttachedFuelCores);
+                for (int i = 0; i < body.AttachedFuelCoreProps.Count; i++)
+                {
+                    if (body.AttachedFuelCoreProps[i] is PhysicsBody3D fuelBody)
+                    {
+                        body.AddCollisionExceptionWith(fuelBody);
+                        fuelBody.AddCollisionExceptionWith(body);
+                    }
+                }
                 meta.AttachedFuelCores.Clear();
             }
         }
@@ -2284,8 +2292,8 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         d2 = System.Numerics.Vector2.Normalize(d2);
         System.Numerics.Vector2 perp2 = new(-d2.Y, d2.X);
 
-        // Register the real open ground void on VoxelWorldCore so ALL structural connectivity & weight
-        // solves treat the ravine floor as a genuine physical opening (ZERO disappearing building voxels!).
+        // Register the real open ground void + live seismic shaking intensity on VoxelWorldCore so ALL structural
+        // connectivity & weight solves apply real earthquake stress without deleting building parts!
         World.ActiveRavineVoid = new SeismicRavineVoid
         {
             Active = true,
@@ -2293,21 +2301,25 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             Dir = d2,
             HalfLengthMeters = halfLenMeters,
             HalfWidthMeters = currentMaxHalfWidthMeters,
-            Seed = seed
+            Seed = seed,
+            SeismicIntensity = 1.0f
         };
 
-        float scanR = halfLenMeters + currentMaxHalfWidthMeters + 1.5f;
+        float scanR = halfLenMeters + currentMaxHalfWidthMeters + 4.8f;
         int minVx = Math.Max(VoxelConstants.MinVoxelX, (int)MathF.Floor((center.X - scanR) * VoxelConstants.InvVoxelSize));
         int maxVx = Math.Min(VoxelConstants.MaxVoxelX, (int)MathF.Ceiling((center.X + scanR) * VoxelConstants.InvVoxelSize));
         int minVz = Math.Max(VoxelConstants.MinVoxelZ, (int)MathF.Floor((center.Z - scanR) * VoxelConstants.InvVoxelSize));
         int maxVz = Math.Min(VoxelConstants.MaxVoxelZ, (int)MathF.Ceiling((center.Z + scanR) * VoxelConstants.InvVoxelSize));
 
         int carvedTerrain = 0;
+        int stressedVoxels = 0;
         int dustEmitted = 0;
         var fx = SandboxServices.Instance?.ElementalFire;
+        _brokenGlassScratch.Clear();
 
-        // ONLY carve actual ground-terrain voxels (Forest grass/dirt/stone, Castle cobblestone) so the terrain opens cleanly
-        // and restores 100% on close — NEVER delete building, wall, bridge, or vehicle voxels above the opening!
+        // 1. ONLY carve actual ground-terrain voxels (Forest grass/dirt/stone, Castle cobblestone) inside the opening.
+        // 2. Apply real seismic shear stress & fatigue weakening (reducing Hp + setting IsStressed) to structures
+        //    over & beside the fault (and shattering brittle Glass panes!) — NEVER deleting solid building walls!
         for (int vx = minVx; vx <= maxVx; vx++)
         {
             float wx = (vx + 0.5f) * VoxelConstants.VoxelSize;
@@ -2316,51 +2328,90 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                 float wz = (vz + 0.5f) * VoxelConstants.VoxelSize;
                 var rel = new System.Numerics.Vector2(wx - c2.X, wz - c2.Y);
                 float along = System.Numerics.Vector2.Dot(rel, d2);
-                if (MathF.Abs(along) > halfLenMeters + 0.5f)
+                if (MathF.Abs(along) > halfLenMeters + 3.5f)
                     continue;
 
                 float across = System.Numerics.Vector2.Dot(rel, perp2);
-                float halfW = DestructionSandbox.Tools.EarthquakeMath.EvaluateHalfWidthAt(along, halfLenMeters, currentMaxHalfWidthMeters);
+                float halfW = DestructionSandbox.Tools.EarthquakeMath.EvaluateHalfWidthAt(
+                    Math.Clamp(along, -halfLenMeters, halfLenMeters), halfLenMeters, currentMaxHalfWidthMeters);
                 if (halfW <= 0.04f) continue;
 
-                float zig = DestructionSandbox.Tools.EarthquakeMath.EvaluateZigzagOffset(along, seed);
-                if (MathF.Abs(across - zig) > halfW)
+                float zig = DestructionSandbox.Tools.EarthquakeMath.EvaluateZigzagOffset(
+                    Math.Clamp(along, -halfLenMeters, halfLenMeters), seed);
+                float distFromCenter = MathF.Abs(across - zig);
+                bool insideCut = MathF.Abs(along) <= halfLenMeters + 0.5f && distFromCenter <= halfW;
+                bool inStressBand = distFromCenter <= halfW + 4.2f;
+                if (!insideCut && !inStressBand)
                     continue;
 
-                for (int vy = 0; vy <= 8; vy++)
+                int maxVy = inStressBand ? 40 : 8;
+                for (int vy = 0; vy <= maxVy; vy++)
                 {
                     var vc = new VoxelCoord(vx, vy, vz);
                     VoxelCell cell = World.GetVoxel(vc);
                     if (!cell.IsSolid) continue;
 
-                    bool isGroundTerrain =
-                        cell.Material == VoxelMaterial.GrassTop ||
-                        cell.Material == VoxelMaterial.DirtSoil ||
-                        cell.Material == VoxelMaterial.Stone ||
-                        cell.Material == VoxelMaterial.Asphalt ||
-                        cell.Material == VoxelMaterial.MossyStone;
-
-                    if (!isGroundTerrain)
-                        continue;
-
-                    savedTerrainCells.TryAdd(vc, cell);
-                    World.SetVoxel(vc, VoxelCell.Air, recordMutation: true, simTime: _simTime);
-                    carvedTerrain++;
-
-                    if (fx != null && dustEmitted < 64 && ((vx * 29 ^ vy * 19 ^ vz * 11) & 31) == 0)
+                    if (insideCut && vy <= 8)
                     {
-                        dustEmitted++;
-                        NumVec3 tint = VoxelMaterialTable.GetDustTint(cell.Material);
-                        fx.SpawnFractureDustParticles(
-                            new Vector3(wx, (vy + 0.5f) * VoxelConstants.VoxelSize, wz),
-                            Vector3.Up,
-                            new Color(tint.X, tint.Y, tint.Z, 1.0f),
-                            count: 3,
-                            spreadRadius: 0.30f,
-                            speedScale: 1.1f);
+                        bool isGroundTerrain =
+                            cell.Material == VoxelMaterial.GrassTop ||
+                            cell.Material == VoxelMaterial.DirtSoil ||
+                            cell.Material == VoxelMaterial.Stone ||
+                            cell.Material == VoxelMaterial.Asphalt ||
+                            cell.Material == VoxelMaterial.MossyStone;
+
+                        if (isGroundTerrain)
+                        {
+                            savedTerrainCells.TryAdd(vc, cell);
+                            World.SetVoxel(vc, VoxelCell.Air, recordMutation: true, simTime: _simTime);
+                            carvedTerrain++;
+
+                            if (fx != null && dustEmitted < 64 && ((vx * 29 ^ vy * 19 ^ vz * 11) & 31) == 0)
+                            {
+                                dustEmitted++;
+                                NumVec3 tint = VoxelMaterialTable.GetDustTint(cell.Material);
+                                fx.SpawnFractureDustParticles(
+                                    new Vector3(wx, (vy + 0.5f) * VoxelConstants.VoxelSize, wz),
+                                    Vector3.Up,
+                                    new Color(tint.X, tint.Y, tint.Z, 1.0f),
+                                    count: 3,
+                                    spreadRadius: 0.30f,
+                                    speedScale: 1.1f);
+                            }
+                            continue;
+                        }
+                    }
+
+                    // Seismic ground-wave stress fatigue: shatter brittle Glass panes & stress lower/overhanging supports
+                    if (cell.Material == VoxelMaterial.Glass && distFromCenter <= halfW + 2.8f)
+                    {
+                        if (((vx * 13 + vy * 7 + vz * 17) & 7) == 0)
+                            _brokenGlassScratch.Add(vc);
+                        continue;
+                    }
+
+                    // Weaken Hp & mark IsStressed on masonry/wood/concrete in the fault stress zone (NEVER deleting them!)
+                    if (cell.Material != VoxelMaterial.StructuralSteel && distFromCenter <= halfW + 3.4f)
+                    {
+                        float prox = Math.Clamp(1.0f - MathF.Max(0f, distFromCenter - halfW) / 3.4f, 0.15f, 1.0f);
+                        int hpDrop = (int)(prox * (vy <= 12 ? 48f : 26f));
+                        byte nextHp = (byte)Math.Max(55, cell.Hp - hpDrop);
+                        if (nextHp < cell.Hp || !cell.IsStressed)
+                        {
+                            cell.Hp = nextHp;
+                            cell.IsStressed = true;
+                            World.SetVoxel(vc, cell, recordMutation: true, simTime: _simTime);
+                            stressedVoxels++;
+                        }
                     }
                 }
             }
+        }
+
+        if (_brokenGlassScratch.Count > 0)
+        {
+            QueueConnectedGlassCascade(_brokenGlassScratch, center, Vector3.Up, impulseSpeed: 5.5f);
+            _brokenGlassScratch.Clear();
         }
 
         // Wake any sleeping dynamic islands/vehicles resting over the opening so gravity drops them straight into the chasm!
@@ -2378,9 +2429,9 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             }
         }
 
-        // Run real structural connectivity + weight/span collapse with ActiveRavineVoid:
+        // Run real structural connectivity + weight/span collapse with ActiveRavineVoid + live SeismicIntensity:
         //  - Structures completely over the opening lose 100% of ground support and detach INTACT to fall right in!
-        //  - Structures bridging across solid flanking ground STAY SUPPORTED if structurally sound, or sag/break naturally under real load!
+        //  - Structures bridging or flanking the fault receive real seismic stress -> crack & collapse naturally if overloaded!
         _detachScratch.Clear();
         VoxelStructuralSolver.SolveConnectivity(World, World.DirtyChunks, _simTime, _detachScratch, recentVoidCenter: ToNum(center));
 
@@ -2398,19 +2449,19 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             detachedClusters++;
         }
 
-        if (carvedTerrain > 0 || detachedClusters > 0 || World.DirtyChunks.Count > 0)
+        if (_detachScratch.Count > 0)
+            SpawnIslandsFromClusters(_detachScratch);
+
+        // Run real weight/cantilever/seismic stress solve IMMEDIATELY so stress X-ray spikes & overloaded spans crack right away!
+        RunWeightAndPressureSolve();
+
+        if (carvedTerrain > 0 || detachedClusters > 0 || stressedVoxels > 0 || World.DirtyChunks.Count > 0)
         {
             RebuildDirtyChunks(ImmediateImpactChunkBudget);
             OccupancyDirty = true;
         }
 
-        if (_detachScratch.Count > 0)
-            SpawnIslandsFromClusters(_detachScratch);
-
-        // Run real weight/cantilever/bridge span solve so overhanging spans break only if truly unsupported!
-        RunWeightAndPressureSolve();
-
-        return carvedTerrain + detachedClusters;
+        return carvedTerrain + detachedClusters + (stressedVoxels > 0 ? 1 : 0);
     }
 
     public int ApplyEarthquakeRavineClose(
@@ -2443,7 +2494,8 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                 Dir = d2,
                 HalfLengthMeters = halfLenMeters,
                 HalfWidthMeters = currentMaxHalfWidthMeters,
-                Seed = seed
+                Seed = seed,
+                SeismicIntensity = 0.45f * Math.Clamp(1.0f - closeProgress, 0f, 1f)
             };
 
         int restored = 0;
@@ -2529,6 +2581,14 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                 Vector3 v = island.LinearVelocity;
                 island.LinearVelocity = new Vector3(v.X * 0.72f, MathF.Max(v.Y, 5.2f + closeProgress * 5.0f), v.Z * 0.72f);
             }
+        }
+
+        if (forceAll)
+        {
+            // Relax live seismic stress heatmap cleanly once the fault fully seals
+            RunWeightAndPressureSolve();
+            if (World.DirtyChunks.Count > 0)
+                RebuildDirtyChunks(ImmediateImpactChunkBudget);
         }
 
         return restored;

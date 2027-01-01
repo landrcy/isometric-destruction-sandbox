@@ -18,6 +18,7 @@ public readonly struct SeismicRavineVoid
     public float HalfLengthMeters { get; init; }
     public float HalfWidthMeters { get; init; }
     public float Seed { get; init; }
+    public float SeismicIntensity { get; init; }
 
     public bool ContainsPoint(float wx, float wz)
     {
@@ -26,6 +27,34 @@ public readonly struct SeismicRavineVoid
 
         return DestructionSandbox.Tools.EarthquakeMath.IsInsideRavineCorridor(
             new Vector2(wx, wz), Center, Dir, HalfLengthMeters, HalfWidthMeters, Seed);
+    }
+
+    /// <summary>
+    /// Smooth seismic ground-acceleration proximity [0..1] radiating up to 8.5m beyond the ravine edges.
+    /// </summary>
+    public float EvaluateSeismicProximity(float wx, float wz)
+    {
+        if (!Active || SeismicIntensity <= 0.001f)
+            return 0f;
+
+        Vector2 dir = Dir.LengthSquared() > 1e-6f ? Vector2.Normalize(Dir) : Vector2.UnitX;
+        Vector2 perp = new(-dir.Y, dir.X);
+        Vector2 rel = new(wx - Center.X, wz - Center.Y);
+        float along = Vector2.Dot(rel, dir);
+        float across = Vector2.Dot(rel, perp);
+
+        float alongOver = MathF.Max(0f, MathF.Abs(along) - (HalfLengthMeters + 1.0f));
+        if (alongOver >= 6.5f) return 0f;
+
+        float zig = DestructionSandbox.Tools.EarthquakeMath.EvaluateZigzagOffset(
+            Math.Clamp(along, -HalfLengthMeters, HalfLengthMeters), Seed);
+        float edgeDist = MathF.Max(0f, MathF.Abs(across - zig) - HalfWidthMeters);
+        float totalDist = MathF.Sqrt(edgeDist * edgeDist + alongOver * alongOver);
+
+        const float seismicReachM = 8.5f;
+        if (totalDist >= seismicReachM) return 0f;
+        float t = 1.0f - (totalDist / seismicReachM);
+        return t * t * (3.0f - 2.0f * t);
     }
 }
 
