@@ -2541,6 +2541,41 @@ public static class VoxelEngineTests
             return $"limbs(1.8/5.5/11m)={shortLimbs}/{medLimbs}/{longLimbs}, catenaryMidY={chain.Nodes[midIdx].Y:F2}m, limbErr={maxLimbErr:F4}m, tautPull={tautPull:F1} (stretch={stretch:F2}m)";
         });
 
+        runner.Run(Suite, "RopeTool_SolidObstacleCollision_DrapesOverWallWithoutClipping", () =>
+        {
+            // String a 6m rope horizontally at Y=2.4m directly over a solid wall obstacle (X in [2.2, 3.8], Y <= 2.35m, Z in [-1, 1])
+            var a = new Vector3(0f, 2.4f, 0f);
+            var b = new Vector3(6.0f, 2.4f, 0f);
+            var chain = new DestructionSandbox.Tools.RopeMath.VoxelRopeChain(a, b);
+            const float wallMinX = 2.2f, wallMaxX = 3.8f, wallTopY = 2.35f;
+            float r = DestructionSandbox.Tools.RopeMath.RopeRadiusMeters;
+
+            Vector3 ResolveWall(Vector3 p)
+            {
+                if (p.X >= wallMinX - r && p.X <= wallMaxX + r && p.Y < wallTopY + r && MathF.Abs(p.Z) <= 1.0f + r)
+                    p.Y = wallTopY + r;
+                return p;
+            }
+
+            for (int step = 0; step < 120; step++)
+                chain.StepVerlet(1f / 60f, a, pinA: true, b, pinB: true, floorY: r, resolveSolidCollision: ResolveWall);
+
+            int drapedNodes = 0;
+            float minYOverWall = float.MaxValue;
+            foreach (Vector3 node in chain.Nodes)
+            {
+                if (node.X >= wallMinX && node.X <= wallMaxX)
+                {
+                    drapedNodes++;
+                    if (node.Y < minYOverWall) minYOverWall = node.Y;
+                    Assert.True(node.Y >= wallTopY + r - 0.01f,
+                        $"Rope node over solid wall must rest on top without clipping through (nodeY={node.Y:F3}m, required>={wallTopY + r:F3}m)");
+                }
+            }
+            Assert.Greater(drapedNodes, 2, $"Multiple rope nodes must drape across the wall top (count={drapedNodes})");
+            return $"drapedNodes={drapedNodes}, minYOverWall={minYOverWall:F3}m (wallTop+r={wallTopY + r:F3}m)";
+        });
+
         runner.Run(Suite, "BalloonTool_MultiColorPalette_BouquetSpread_AndUpwardBuoyancyLift", () =>
         {
             // 1. Verify 10 distinct vibrant colors in palette & non-overlapping staggered bouquet layout

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using DestructionSandbox.Core;
 using DestructionSandbox.Data;
 using DestructionSandbox.Props;
+using DestructionSandbox.Structural;
 using DestructionSandbox.Voxel;
 using Godot;
 using NumVec3 = System.Numerics.Vector3;
@@ -12,8 +13,10 @@ namespace DestructionSandbox.Tools;
 /// <summary>
 /// Voxel Rope Tool (<see cref="ToolKind.Rope"/>):
 ///  - Click Point A then Click Point B on any building wall, rubble chunk, barrel, car, truck, or ground.
-///  - Spawns a physical multi-limb voxel rope whose discrete braided voxel limb count scales automatically
+///  - Spawns a thick, solid-colored multi-limb voxel rope whose discrete voxel limb count scales automatically
 ///    with the distance between the two points (3..32 limbs).
+///  - Full 3D collision: rope limbs drape over static walls/roofs/blocks AND carry live unscaled Jolt box colliders
+///    so barrels, anvils, rubble, and vehicles physically collide with &amp; snag on stretched ropes!
 ///  - Full two-way rigidbody physics coupling: tethered cars can tow rubble/other vehicles, hanging slabs
 ///    swing like real pendulums, and destroying a static wall anchor releases that rope end under gravity!
 ///  - Right-Click cancels pending Point A or snips the nearest rope · R cuts all ropes.
@@ -23,6 +26,7 @@ public partial class RopeTool : Node3D, IDemolitionTool
     public ToolKind Kind => ToolKind.Rope;
 
     private const int MaxActiveRopes = 28;
+    private const float RopeThicknessMeters = 0.26f;
 
     private sealed class RopeEndpoint
     {
@@ -58,6 +62,7 @@ public partial class RopeTool : Node3D, IDemolitionTool
         public MultiMeshInstance3D LimbsMesh = null!;
         public MeshInstance3D KnotA = null!;
         public MeshInstance3D KnotB = null!;
+        public AnimatableBody3D[] LimbColliders = Array.Empty<AnimatableBody3D>();
     }
 
     private readonly List<ActiveVoxelRope> _activeRopes = new();
@@ -249,8 +254,9 @@ public partial class RopeTool : Node3D, IDemolitionTool
     }
 
     /// <summary>
-    /// Steps every active voxel rope's multi-limb Verlet chain, two-way rigidbody tension impulses,
-    /// static voxel anchor integrity checks, and MultiMesh limb transforms. Called unconditionally from ToolController.
+    /// Steps every active voxel rope's multi-limb Verlet chain (with static-voxel obstacle collision),
+    /// two-way rigidbody tension impulses, static voxel anchor integrity checks, live Jolt limb colliders,
+    /// and MultiMesh limb transforms. Called unconditionally from ToolController.
     /// </summary>
     public void TickActiveRopesPhysics(float dt)
     {
@@ -262,6 +268,9 @@ public partial class RopeTool : Node3D, IDemolitionTool
 
         float simDt = MathF.Min(dt, 1.0f / 24.0f);
         var voxel = SandboxServices.Instance?.Structural as IVoxelSandboxEngine;
+        Func<NumVec3, NumVec3>? solidResolver = voxel != null
+            ? (p) => ResolveStaticVoxelRopeCollision(p, voxel)
+            : null;
 
         for (int r = _activeRopes.Count - 1; r >= 0; r--)
         {
@@ -287,18 +296,19 @@ public partial class RopeTool : Node3D, IDemolitionTool
                 wb = rope.EndB.ResolveWorldPos();
             }
 
-            // 3. Step multi-limb Verlet + PBD constraint chain!
+            // 3. Step multi-limb Verlet + PBD constraint chain WITH static-voxel obstacle collision!
             rope.Chain.StepVerlet(
                 simDt,
                 ToNum(wa),
                 pinA: !rope.EndA.Detached,
                 ToNum(wb),
                 pinB: !rope.EndB.Detached,
-                floorY: 0.09f,
-                solverIterations: 12);
+                floorY: RopeMath.RopeRadiusMeters,
+                solverIterations: 12,
+                resolveSolidCollision: solidResolver);
 
-            // 4. Sync chunky voxel rope limb MultiMesh transforms & anchor knots!
-            SyncRopeVisuals(rope);
+            // 4. Sync chunky solid-color voxel rope limb MultiMesh transforms, Jolt colliders & anchor knots!
+            SyncRopeVisualsAndColliders(rope);
         }
     }
 
@@ -341,6 +351,55 @@ public partial class RopeTool : Node3D, IDemolitionTool
     // Internals
     // =========================================================================
 
+    private static NumVec3 ResolveStaticVoxelRopeCollision(NumVec3 nodePos, IVoxelSandboxEngine voxel)
+    {
+        const float r = RopeMath.RopeRadiusMeters;
+        Vector3 p = new(nodePos.X, nodePos.Y, nodePos.Z);
+
+        // Quick reject: if center and cardinal radius probes are all air, no collision!
+        bool hitCenter = voxel.IsStaticVoxelSolidAt(p);
+        bool hitDown   = voxel.IsStaticVoxelSolidAt(p + new Vector3(0f, -r, 0f));
+        bool hitUp     = voxel.IsStaticVoxelSolidAt(p + new Vector3(0f,  r, 0f));
+        bool hitPosX   = voxel.IsStaticVoxelSolidAt(p + new Vector3( r, 0f, 0f));
+        bool hitNegX   = voxel.IsStaticVoxelSolidAt(p + new Vector3(-r, 0f, 0f));
+        bool hitPosZ   = voxel.IsStaticVoxelSolidAt(p + new Vector3(0f, 0f,  r));
+        bool hitNegZ   = voxel.IsStaticVoxelSolidAt(p + new Vector3(0f, 0f, -r));
+
+        if (!hitCenter && !hitDown && !hitUp && !hitPosX && !hitNegX && !hitPosZ && !hitNegZ)
+            return nodePos;
+
+        // If resting on top of a roof/wall/ledge, push gently upward onto the surface
+        if (hitDown && !hitUp)
+        {
+            p.Y += 0.14f;
+            if (!voxel.IsStaticVoxelSolidAt(p))
+                return ToNum(p);
+        }
+
+        // Push outward along whichever cardinal direction is open so rope drapes over roofs & walls cleanly!
+        Vector3 push = Vector3.Zero;
+        if (hitDown && !hitUp) push.Y += 1f;
+        else if (hitUp && !hitDown) push.Y -= 1f;
+        if (hitNegX && !hitPosX) push.X += 1f;
+        else if (hitPosX && !hitNegX) push.X -= 1f;
+        if (hitNegZ && !hitPosZ) push.Z += 1f;
+        else if (hitPosZ && !hitNegZ) push.Z -= 1f;
+
+        if (push.LengthSquared() < 1e-4f)
+            push = Vector3.Up;
+        else
+            push = push.Normalized();
+
+        for (int step = 1; step <= 4; step++)
+        {
+            Vector3 cand = new Vector3(nodePos.X, nodePos.Y, nodePos.Z) + push * (step * 0.125f);
+            if (!voxel.IsStaticVoxelSolidAt(cand))
+                return ToNum(cand);
+        }
+
+        return ToNum(new Vector3(nodePos.X, nodePos.Y, nodePos.Z) + push * 0.25f);
+    }
+
     private RopeEndpoint CreateEndpointAt(Vector3 hitPos, Vector3 hitNormal, Node? collider)
     {
         // 1. If clicking a stamped vehicle, wake it into a live VoxelIslandBody so ropes can pull/tow it!
@@ -375,7 +434,7 @@ public partial class RopeTool : Node3D, IDemolitionTool
 
         // 3. Static world voxel or baseplate floor anchor
         bool isAboveFloor = hitPos.Y > 0.16f;
-        Vector3 anchorPos = hitPos + hitNormal * 0.04f;
+        Vector3 anchorPos = hitPos + hitNormal * 0.06f;
         return new RopeEndpoint
         {
             Body = null,
@@ -429,10 +488,47 @@ public partial class RopeTool : Node3D, IDemolitionTool
         };
         root.AddChild(limbsInstance);
 
-        var knotA = new MeshInstance3D { Name = "KnotA", Mesh = _sharedKnotMesh, GlobalPosition = wa };
-        var knotB = new MeshInstance3D { Name = "KnotB", Mesh = _sharedKnotMesh, GlobalPosition = wb };
+        var knotA = new MeshInstance3D { Name = "KnotA", Mesh = _sharedKnotMesh, Position = wa };
+        var knotB = new MeshInstance3D { Name = "KnotB", Mesh = _sharedKnotMesh, Position = wb };
         root.AddChild(knotA);
         root.AddChild(knotB);
+
+        // Create real unscaled Jolt BoxShape3D colliders per limb so barrels, rubble, anvils & cars
+        // physically collide with & catch on the rope! (Strict Jolt zero-scale rule: Scale = Vector3.One)
+        var limbColliders = new AnimatableBody3D[chain.LimbCount];
+        var sharedLimbShape = new BoxShape3D
+        {
+            Size = new Vector3(RopeThicknessMeters, RopeThicknessMeters, MathF.Max(0.24f, chain.LimbLength * 0.94f))
+        };
+        var ropePhysMat = new PhysicsMaterial { Friction = 0.72f, Bounce = 0.08f };
+
+        for (int i = 0; i < chain.LimbCount; i++)
+        {
+            var colBody = new AnimatableBody3D
+            {
+                Name = $"RopeLimbCol_{i}",
+                SyncToPhysics = false,
+                Scale = Vector3.One,
+                CollisionLayer = StructuralLayers.StaticStructure,
+                CollisionMask = StructuralLayers.CompoundIsland | StructuralLayers.VoronoiShard | StructuralLayers.InteractiveProp,
+                PhysicsMaterialOverride = ropePhysMat
+            };
+            var colShape = new CollisionShape3D
+            {
+                Scale = Vector3.One,
+                Shape = sharedLimbShape
+            };
+            colBody.AddChild(colShape);
+            root.AddChild(colBody);
+
+            // Prevent self-collision between the rope and the two objects it's tied to!
+            if (endA.Body != null && GodotObject.IsInstanceValid(endA.Body))
+                colBody.AddCollisionExceptionWith(endA.Body);
+            if (endB.Body != null && GodotObject.IsInstanceValid(endB.Body))
+                colBody.AddCollisionExceptionWith(endB.Body);
+
+            limbColliders[i] = colBody;
+        }
 
         var rope = new ActiveVoxelRope
         {
@@ -442,10 +538,11 @@ public partial class RopeTool : Node3D, IDemolitionTool
             Root = root,
             LimbsMesh = limbsInstance,
             KnotA = knotA,
-            KnotB = knotB
+            KnotB = knotB,
+            LimbColliders = limbColliders
         };
 
-        SyncRopeVisuals(rope);
+        SyncRopeVisualsAndColliders(rope);
         _activeRopes.Add(rope);
         return chain.LimbCount;
     }
@@ -455,15 +552,14 @@ public partial class RopeTool : Node3D, IDemolitionTool
         if (ep.Detached || ep.Body != null || !ep.IsStaticVoxel || voxel == null)
             return;
 
-        // Check a tiny 0.22m neighborhood around the static anchor so minor grazing doesn't falsely detach it
         Vector3 p = ep.StaticWorldPos;
         if (voxel.IsStaticVoxelSolidAt(p) ||
-            voxel.IsStaticVoxelSolidAt(p + new Vector3(0.18f, 0f, 0f)) ||
-            voxel.IsStaticVoxelSolidAt(p + new Vector3(-0.18f, 0f, 0f)) ||
-            voxel.IsStaticVoxelSolidAt(p + new Vector3(0f, -0.18f, 0f)) ||
-            voxel.IsStaticVoxelSolidAt(p + new Vector3(0f, 0.18f, 0f)) ||
-            voxel.IsStaticVoxelSolidAt(p + new Vector3(0f, 0f, 0.18f)) ||
-            voxel.IsStaticVoxelSolidAt(p + new Vector3(0f, 0f, -0.18f)))
+            voxel.IsStaticVoxelSolidAt(p + new Vector3(0.20f, 0f, 0f)) ||
+            voxel.IsStaticVoxelSolidAt(p + new Vector3(-0.20f, 0f, 0f)) ||
+            voxel.IsStaticVoxelSolidAt(p + new Vector3(0f, -0.20f, 0f)) ||
+            voxel.IsStaticVoxelSolidAt(p + new Vector3(0f, 0.20f, 0f)) ||
+            voxel.IsStaticVoxelSolidAt(p + new Vector3(0f, 0f, 0.20f)) ||
+            voxel.IsStaticVoxelSolidAt(p + new Vector3(0f, 0f, -0.20f)))
         {
             return;
         }
@@ -497,7 +593,6 @@ public partial class RopeTool : Node3D, IDemolitionTool
         float shareA = invMassA / totalInv;
         float shareB = invMassB / totalInv;
 
-        // Relative separating velocity along rope axis -> project out outward separation so rope feels genuinely taut!
         Vector3 velA = dynA ? endA.Body!.LinearVelocity : Vector3.Zero;
         Vector3 velB = dynB ? endB.Body!.LinearVelocity : Vector3.Zero;
         float sepSpeed = (velB - velA).Dot(dir);
@@ -509,7 +604,6 @@ public partial class RopeTool : Node3D, IDemolitionTool
             rbA.Sleeping = false;
             Vector3 dvA = dir * (correctionSpeed * shareA);
             rbA.LinearVelocity += dvA;
-            // Apply subtle rotational torque from off-center rope attachment
             Vector3 rA = wa - rbA.GlobalPosition;
             rbA.AngularVelocity += rA.Cross(dvA) * 0.12f;
         }
@@ -525,7 +619,7 @@ public partial class RopeTool : Node3D, IDemolitionTool
         }
     }
 
-    private static void SyncRopeVisuals(ActiveVoxelRope rope)
+    private static void SyncRopeVisualsAndColliders(ActiveVoxelRope rope)
     {
         MultiMesh? mm = rope.LimbsMesh.Multimesh;
         if (mm == null) return;
@@ -548,12 +642,15 @@ public partial class RopeTool : Node3D, IDemolitionTool
             Vector3 dir = seg / len;
             Vector3 up = MathF.Abs(dir.Y) > 0.94f ? Vector3.Right : Vector3.Up;
             Basis rot = Basis.LookingAt(dir, up);
-            // Alternate 45-degree twist on every voxel limb so the braided rope pattern pops cleanly!
-            rot = rot.Rotated(dir, (i & 1) == 0 ? 0.0f : 0.785398f);
-            // Scale Z to span the exact limb length with tiny 4% overlap so joints never split open
-            Basis scaled = rot * Basis.FromScale(new Vector3(1f, 1f, len * 1.04f));
             Vector3 mid = (p0 + p1) * 0.5f;
-            mm.SetInstanceTransform(i, new Transform3D(scaled, mid));
+
+            // Visual mesh spans exact limb length with tiny 4% overlap so joints stay seamless
+            Basis scaledVisual = rot * Basis.FromScale(new Vector3(1f, 1f, len * 1.04f));
+            mm.SetInstanceTransform(i, new Transform3D(scaledVisual, mid));
+
+            // Strict Jolt zero-scale rule: set ONLY unscaled rotation + position on the AnimatableBody3D collider!
+            if (i < rope.LimbColliders.Length && GodotObject.IsInstanceValid(rope.LimbColliders[i]))
+                rope.LimbColliders[i].GlobalTransform = new Transform3D(rot, mid);
         }
 
         rope.KnotA.GlobalPosition = ToGd(nodes[0]);
@@ -589,14 +686,14 @@ public partial class RopeTool : Node3D, IDemolitionTool
         _activeRopes.RemoveAt(bestIdx);
 
         SandboxServices.Instance?.ElementalFire?.SpawnFractureDustParticles(
-            mid, Vector3.Up, new Color(0.78f, 0.62f, 0.38f, 1.0f), count: 8, spreadRadius: 0.35f, speedScale: 1.0f);
+            mid, Vector3.Up, new Color(0.72f, 0.54f, 0.31f, 1.0f), count: 8, spreadRadius: 0.35f, speedScale: 1.0f);
         SandboxServices.Instance?.NotifyStatusToast($"Rope: Snipped voxel rope ({_activeRopes.Count} active)");
         SandboxServices.Instance?.Audio?.PlayUiClick(0.90f);
         return true;
     }
 
     // =========================================================================
-    // Procedural Chunky Voxel Rope Limb & Knot Meshes
+    // Procedural Thick Solid-Color Voxel Rope Limb & Knot Meshes
     // =========================================================================
 
     private void EnsureSharedMeshes()
@@ -608,34 +705,22 @@ public partial class RopeTool : Node3D, IDemolitionTool
     }
 
     /// <summary>
-    /// Builds a chunky braided micro-voxel rope limb spanning Z in [-0.5 .. +0.5] (1.0m unit length, scaled per limb).
-    /// Alternating warm hemp &amp; shadow twine blocks with a slightly thicker knot collar at the joint!
+    /// Builds a thick (0.26m) chunky ONE-SOLID-COLOR voxel rope limb spanning Z in [-0.5 .. +0.5].
+    /// Uses pure uniform AlbedoColor so sunlight &amp; normals provide clean natural shading with zero stripes!
     /// </summary>
     private static ArrayMesh BuildVoxelRopeLimbMesh()
     {
         var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Triangles);
 
-        Color hempLight = new(0.84f, 0.67f, 0.42f);
-        Color hempMid   = new(0.70f, 0.53f, 0.31f);
-        Color hempDark  = new(0.52f, 0.37f, 0.20f);
-
-        // 4 braided voxel sub-blocks along Z plus a chunky joint collar at Z = -0.44
-        AddBox(st, new Vector3(0.018f, 0.012f, -0.34f), new Vector3(0.145f, 0.145f, 0.28f), hempLight);
-        AddBox(st, new Vector3(-0.018f, -0.012f, -0.10f), new Vector3(0.145f, 0.145f, 0.28f), hempMid);
-        AddBox(st, new Vector3(0.018f, -0.012f, 0.14f), new Vector3(0.145f, 0.145f, 0.28f), hempLight);
-        AddBox(st, new Vector3(-0.016f, 0.012f, 0.37f), new Vector3(0.145f, 0.145f, 0.27f), hempMid);
-        // Chunky braided joint collar marking each discrete voxel limb boundary!
-        AddBox(st, new Vector3(0f, 0f, -0.47f), new Vector3(0.185f, 0.185f, 0.11f), hempDark);
+        // Thick 0.26m chunky voxel bar + subtle chamfered voxel cross-profile & solid-color joint cuff
+        AddBox(st, Vector3.Zero, new Vector3(RopeThicknessMeters, RopeThicknessMeters * 0.86f, 1.0f));
+        AddBox(st, Vector3.Zero, new Vector3(RopeThicknessMeters * 0.86f, RopeThicknessMeters, 1.0f));
+        AddBox(st, new Vector3(0f, 0f, -0.45f), new Vector3(RopeThicknessMeters * 1.12f, RopeThicknessMeters * 1.12f, 0.14f));
 
         st.GenerateNormals();
         ArrayMesh mesh = st.Commit();
-        mesh.SurfaceSetMaterial(0, new StandardMaterial3D
-        {
-            VertexColorUseAsAlbedo = true,
-            Roughness = 0.88f,
-            Metallic = 0.0f
-        });
+        mesh.SurfaceSetMaterial(0, CreateSolidRopeMaterial());
         return mesh;
     }
 
@@ -644,24 +729,24 @@ public partial class RopeTool : Node3D, IDemolitionTool
         var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Triangles);
 
-        Color ropeCol = new(0.76f, 0.58f, 0.35f);
-        Color ironCol = new(0.28f, 0.31f, 0.36f);
-
-        AddBox(st, Vector3.Zero, new Vector3(0.27f, 0.22f, 0.27f), ropeCol);
-        AddBox(st, new Vector3(0f, 0.04f, 0f), new Vector3(0.14f, 0.28f, 0.14f), ironCol);
+        // Matching ONE-SOLID-COLOR chunky voxel anchor knot (no grey iron patch!)
+        AddBox(st, Vector3.Zero, new Vector3(0.36f, 0.32f, 0.36f));
+        AddBox(st, Vector3.Zero, new Vector3(0.30f, 0.38f, 0.30f));
 
         st.GenerateNormals();
         ArrayMesh mesh = st.Commit();
-        mesh.SurfaceSetMaterial(0, new StandardMaterial3D
-        {
-            VertexColorUseAsAlbedo = true,
-            Roughness = 0.72f,
-            Metallic = 0.18f
-        });
+        mesh.SurfaceSetMaterial(0, CreateSolidRopeMaterial());
         return mesh;
     }
 
-    private static void AddBox(SurfaceTool st, Vector3 center, Vector3 size, Color col)
+    private static StandardMaterial3D CreateSolidRopeMaterial() => new()
+    {
+        AlbedoColor = new Color(0.74f, 0.56f, 0.32f, 1.0f), // Warm solid natural hemp rope color
+        Roughness = 0.86f,
+        Metallic = 0.0f
+    };
+
+    private static void AddBox(SurfaceTool st, Vector3 center, Vector3 size)
     {
         Vector3 h = size * 0.5f;
         Vector3 p000 = center + new Vector3(-h.X, -h.Y, -h.Z);
@@ -673,22 +758,23 @@ public partial class RopeTool : Node3D, IDemolitionTool
         Vector3 p111 = center + new Vector3( h.X,  h.Y,  h.Z);
         Vector3 p011 = center + new Vector3(-h.X,  h.Y,  h.Z);
 
-        AddQuad(st, p001, p101, p111, p011, col);
-        AddQuad(st, p100, p000, p010, p110, col);
-        AddQuad(st, p010, p011, p111, p110, col * 1.08f);
-        AddQuad(st, p001, p000, p100, p101, col * 0.82f);
-        AddQuad(st, p101, p100, p110, p111, col * 0.94f);
-        AddQuad(st, p000, p001, p011, p010, col * 0.90f);
+        AddQuad(st, p001, p101, p111, p011);
+        AddQuad(st, p100, p000, p010, p110);
+        AddQuad(st, p010, p011, p111, p110);
+        AddQuad(st, p001, p000, p100, p101);
+        AddQuad(st, p101, p100, p110, p111);
+        AddQuad(st, p000, p001, p011, p010);
     }
 
-    private static void AddQuad(SurfaceTool st, Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color col)
+    private static void AddQuad(SurfaceTool st, Vector3 a, Vector3 b, Vector3 c, Vector3 d)
     {
-        st.SetColor(col); st.AddVertex(a);
-        st.SetColor(col); st.AddVertex(b);
-        st.SetColor(col); st.AddVertex(c);
-        st.SetColor(col); st.AddVertex(a);
-        st.SetColor(col); st.AddVertex(c);
-        st.SetColor(col); st.AddVertex(d);
+        // Godot 4 CW front-face winding so normals point outward
+        st.AddVertex(a);
+        st.AddVertex(c);
+        st.AddVertex(b);
+        st.AddVertex(a);
+        st.AddVertex(d);
+        st.AddVertex(c);
     }
 
     // =========================================================================

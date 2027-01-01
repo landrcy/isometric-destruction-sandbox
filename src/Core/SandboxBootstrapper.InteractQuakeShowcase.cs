@@ -112,8 +112,8 @@ public partial class SandboxBootstrapper
             rope.ClearAllRopes();
             interact.ExitVehicle(showToast: false);
             SetShowcaseBanner(
-                "NEW TOOL: VOXEL ROPE · CLICK 2 POINTS TO TIE!",
-                "Chunky Multi-Limb Voxel Rope — Limb Count Scales Automatically With Length Between Points!");
+                "THICK SOLID-COLOR VOXEL ROPE · FULL 3D COLLISION!",
+                "Uniform Hemp Color · Thick 0.26m Voxel Limbs · Live Collision Against Walls & Falling Props!");
         }
         if (lf is >= 8 and <= 24)
             rope.SetScriptedPreview(woodRoof, brickRoof);
@@ -122,18 +122,23 @@ public partial class SandboxBootstrapper
             rope.ClearScriptedPreview();
             int limbs1 = rope.ScriptedCreateRope(woodRoof, brickRoof);
             SetShowcaseBanner(
-                $"SHORT SPAN: {limbs1} VOXEL LIMBS · REAL CATENARY SAG",
-                "Click Point A -> Point B Anywhere on Walls, Roofs, Rubble, or Cars!");
+                $"THICK SOLID ROPE ({limbs1} LIMBS) · DROPPING ANVIL ONTO ROPE!",
+                "Live Per-Limb Jolt Colliders Physically Catch & Deflect Falling Objects!");
         }
-        if (lf is >= 42 and <= 60)
+        if (lf == 34)
+        {
+            Vector3 dropPos = (woodRoof + brickRoof) * 0.5f + new Vector3(0f, 3.0f, 0f);
+            services.Props?.SpawnProp("drop_weight", dropPos, rotDeg: 18f);
+        }
+        if (lf is >= 48 and <= 62)
             rope.SetScriptedPreview(heroTop, concreteTop);
-        if (lf == 61)
+        if (lf == 63)
         {
             rope.ClearScriptedPreview();
             int limbs2 = rope.ScriptedCreateRope(heroTop, concreteTop);
             SetShowcaseBanner(
-                $"LONG SPAN: {limbs2} VOXEL LIMBS · SCALES WITH LENGTH",
-                "More Voxel Limbs Automatically Generated for Longer Spans With Full Gravity Sag!");
+                $"LONG SPAN ({limbs2} LIMBS) · DRAPES OVER SOLID WALLS!",
+                "Voxel Collision Keeps Rope Resting Cleanly Over Solid Roofs & Walls Without Clipping!");
         }
 
         if (lf <= 95)
@@ -141,7 +146,7 @@ public partial class SandboxBootstrapper
             float t = SmoothStep01(lf / 95.0f);
             services.Camera?.FocusOn(
                 new Vector3(Mathf.Lerp(-1.5f, 0.8f, t), 1.6f, Mathf.Lerp(layout.MiniBrickCenter.Z, layout.ConcreteWallCenter.Z - 1.0f, t)),
-                Mathf.Lerp(26.0f, 30.0f, t));
+                Mathf.Lerp(25.0f, 29.0f, t));
             return;
         }
 
@@ -153,7 +158,7 @@ public partial class SandboxBootstrapper
             if (lf == 96)
             {
                 SetShowcaseBanner(
-                    "TYING VOXEL ROPE BETWEEN TWO VEHICLES",
+                    "TYING THICK SOLID ROPE BETWEEN TWO VEHICLES",
                     "Click Rear Bumper of Red Sedan -> Front Bumper of Blue Pickup Truck!");
             }
         }
@@ -162,7 +167,7 @@ public partial class SandboxBootstrapper
             rope.ClearScriptedPreview();
             int towLimbs = rope.ScriptedCreateRope(sedanPos + new Vector3(0f, 0.15f, 2.0f), pickupPos + new Vector3(0f, 0.15f, -2.2f));
             SetShowcaseBanner(
-                $"TOW ROPE TIED ({towLimbs} VOXEL LIMBS) · GROUND-ONLY DRIVING!",
+                $"TOW ROPE TIED ({towLimbs} THICK LIMBS) · GROUND-ONLY DRIVING!",
                 "Driving Red Sedan With WASD + SHIFT Boost — Physically Tows the Blue Pickup Behind It!");
         }
         if (lf == 124)
@@ -182,8 +187,8 @@ public partial class SandboxBootstrapper
             if (lf == 250)
             {
                 SetShowcaseBanner(
-                    "SPACE HANDBRAKE · ROPE STAYS PHYSICALLY COUPLED!",
-                    "Zero Flying Cars — Clean Ground Driving, Rubble Climbing & Two-Way Voxel Rope Physics!");
+                    "SPACE HANDBRAKE · SOLID ROPE WITH FULL COLLISION!",
+                    "Zero Flying Cars — Clean Ground Driving, Thick Solid Rope & Live Collision!");
             }
         }
 
@@ -194,7 +199,7 @@ public partial class SandboxBootstrapper
     }
 
     // =========================================================================
-    // Chapter 2: Multi-Colored Voxel Balloon Tool (10 Vibrant Colors Pulling Up!)
+    // Chapter 2: Multi-Colored Classic Balloons (10 Solid Colors With Smooth Shading!)
     // =========================================================================
     private void StepIqChapter2MultiColorBalloons(
         SandboxServices services,
@@ -218,8 +223,8 @@ public partial class SandboxBootstrapper
             tc.Rope.ClearAllRopes();
             tc.Interact.ExitVehicle(showToast: false);
             SetShowcaseBanner(
-                "NEW TOOL: MULTI-COLORED VOXEL BALLOONS!",
-                "10 Vibrant Candy Colors — Left-Click Ties 1 Balloon · Right-Click Ties a 5-Balloon Bouquet That Pulls Up!");
+                "CLASSIC SOLID-COLOR BALLOONS · SMOOTH 3D SHADING!",
+                "Plump Teardrop Silhouette · 10 Rich Solid Colors With Soft Natural Shading!");
         }
 
         // Phase A (10..80): Attach colorful 5-balloon bouquet to Red Sport Sedan AND single balloons onto Wood Mini-Cabin!
@@ -228,14 +233,14 @@ public partial class SandboxBootstrapper
             balloon.ScriptedAttachBalloons(sedanPos, count: 5);
             SetShowcaseBanner(
                 "5-BALLOON BOUQUET LIFTING THE RED SPORT SEDAN!",
-                "Multi-Colored Voxel Balloons Pull Upward With Real Buoyancy & Swaying Strings!");
+                "Classic Solid-Color Balloons With Smooth Shading Pull Upward With Real Buoyancy!");
         }
         if (lf == 36)
         {
             balloon.ScriptedAttachBalloons(pickupPos, count: 6);
             SetShowcaseBanner(
                 "LIFTING BOTH CARS STRAIGHT INTO THE SKY!",
-                "6 Colorful Balloons Hoist the Blue Pickup Truck Right Off the Ground!");
+                "6 Classic Solid-Color Balloons Hoist the Blue Pickup Truck Right Off the Ground!");
         }
         if (lf == 64)
         {

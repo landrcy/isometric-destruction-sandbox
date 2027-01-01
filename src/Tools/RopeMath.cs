@@ -11,6 +11,7 @@ namespace DestructionSandbox.Tools;
 public static class RopeMath
 {
     public const float SegmentLengthMeters = 0.42f;
+    public const float RopeRadiusMeters = 0.14f;
     public const int MinLimbs = 3;
     public const int MaxLimbs = 32;
     public const float DefaultSlackFactor = 1.03f;
@@ -59,7 +60,8 @@ public static class RopeMath
     }
 
     /// <summary>
-    /// Multi-limb Verlet/PBD voxel rope chain simulated in 3D with exact distance constraints and floor contact.
+    /// Multi-limb Verlet/PBD voxel rope chain simulated in 3D with exact distance constraints,
+    /// floor contact, and solid-voxel / obstacle collision projection.
     /// </summary>
     public sealed class VoxelRopeChain
     {
@@ -84,7 +86,7 @@ public static class RopeMath
                 float t = i / (float)limbs;
                 Vector3 p = Vector3.Lerp(startA, startB, t);
                 // Tiny initial parabolic sag so straight horizontal ropes settle naturally on tick 1
-                p.Y = MathF.Max(0.10f, p.Y - 4f * t * (1f - t) * MathF.Min(0.22f, dist * 0.03f));
+                p.Y = MathF.Max(RopeRadiusMeters, p.Y - 4f * t * (1f - t) * MathF.Min(0.22f, dist * 0.03f));
                 Nodes[i] = p;
                 PrevNodes[i] = p;
             }
@@ -96,8 +98,9 @@ public static class RopeMath
             bool pinA,
             Vector3 anchorB,
             bool pinB,
-            float floorY = 0.09f,
-            int solverIterations = 12)
+            float floorY = RopeRadiusMeters,
+            int solverIterations = 12,
+            Func<Vector3, Vector3>? resolveSolidCollision = null)
         {
             float safeDt = Math.Clamp(dt, 0.001f, 0.045f);
             float dt2 = safeDt * safeDt;
@@ -112,7 +115,6 @@ public static class RopeMath
 
                 Vector3 cur = Nodes[i];
                 Vector3 vel = (cur - PrevNodes[i]) * airDamp;
-                // Clamp per-step node displacement so explosive impulses never blow up the rope
                 float vLen = vel.Length();
                 if (vLen > 1.25f)
                     vel *= 1.25f / vLen;
@@ -122,8 +124,16 @@ public static class RopeMath
                 if (next.Y < floorY)
                 {
                     next.Y = floorY;
-                    // Mild ground sliding friction on rope limbs lying on the floor
-                    PrevNodes[i] = Vector3.Lerp(PrevNodes[i], next, 0.18f);
+                    PrevNodes[i] = Vector3.Lerp(PrevNodes[i], next, 0.22f);
+                }
+                if (resolveSolidCollision != null)
+                {
+                    Vector3 pushed = resolveSolidCollision(next);
+                    if (Vector3.DistanceSquared(pushed, next) > 1e-6f)
+                    {
+                        next = pushed;
+                        PrevNodes[i] = Vector3.Lerp(PrevNodes[i], next, 0.28f);
+                    }
                 }
                 Nodes[i] = next;
             }
@@ -165,10 +175,13 @@ public static class RopeMath
                 if (pinA) Nodes[0] = anchorA;
                 if (pinB) Nodes[last] = anchorB;
 
+                bool runSolidPass = resolveSolidCollision != null && (iter == iters - 1 || (iter & 3) == 3);
                 for (int i = 0; i <= last; i++)
                 {
                     if ((i == 0 && pinA) || (i == last && pinB)) continue;
                     if (Nodes[i].Y < floorY) Nodes[i].Y = floorY;
+                    if (runSolidPass)
+                        Nodes[i] = resolveSolidCollision!(Nodes[i]);
                 }
             }
         }
