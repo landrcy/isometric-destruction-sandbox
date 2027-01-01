@@ -74,6 +74,7 @@ public partial class LiveBuildController : Node3D, IBuildController
     {
         if (string.IsNullOrEmpty(Name))
             Name = "LiveBuildController";
+        ProcessMode = ProcessModeEnum.Always;
         PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off;
     }
 

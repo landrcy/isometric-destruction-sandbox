@@ -56,7 +56,19 @@ public enum ToolKind
     Interact = 22,
     Rope = 23,
     Balloon = 24,
-    Weld = 25
+    Weld = 25,
+    Thruster = 26,
+    Motor = 27,
+    Piston = 28,
+    Spring = 29,
+    Sculpt = 30
+}
+
+public enum SculptBrushMode
+{
+    Add = 0,
+    Carve = 1,
+    Paint = 2
 }
 
 /// <summary>

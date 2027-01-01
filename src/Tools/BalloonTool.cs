@@ -77,6 +77,7 @@ public partial class BalloonTool : Node3D, IDemolitionTool
     public override void _Ready()
     {
         Name = "BalloonTool";
+        ProcessMode = ProcessModeEnum.Always;
         _gizmo = new GizmoCanvas("BalloonToolGizmo");
         AddChild(_gizmo.Instance);
     }
@@ -116,9 +117,11 @@ public partial class BalloonTool : Node3D, IDemolitionTool
             return 0;
 
         var fx = SandboxServices.Instance?.ElementalFire;
+        Vector3 popCentroid = Vector3.Zero;
         for (int i = 0; i < _balloons.Count; i++)
         {
             ActiveVoxelBalloon b = _balloons[i];
+            popCentroid += b.HeadWorldPos;
             if (fx != null)
             {
                 fx.SpawnFractureDustParticles(
@@ -134,10 +137,11 @@ public partial class BalloonTool : Node3D, IDemolitionTool
             if (GodotObject.IsInstanceValid(b.Root))
                 b.Root.QueueFree();
         }
+        popCentroid /= popped;
         _balloons.Clear();
 
         SandboxServices.Instance?.NotifyStatusToast($"Balloons: Popped {popped} balloons!");
-        SandboxServices.Instance?.Audio?.PlayUiClick(1.45f);
+        SandboxServices.Instance?.Audio?.PlayBalloonPop(popCentroid);
         return popped;
     }
 
@@ -214,7 +218,7 @@ public partial class BalloonTool : Node3D, IDemolitionTool
         if (_balloons.Count == 0)
             return;
 
-        if (SandboxServices.Instance?.TimeRewind?.IsRewinding ?? false)
+        if ((SandboxServices.Instance?.IsPaused ?? false) || (SandboxServices.Instance?.TimeRewind?.IsRewinding ?? false))
             return;
 
         float simDt = MathF.Min(dt, 1.0f / 24.0f);

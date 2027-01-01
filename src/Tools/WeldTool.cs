@@ -95,6 +95,7 @@ public partial class WeldTool : Node3D, IDemolitionTool
     public override void _EnterTree()
     {
         Name = "WeldTool";
+        ProcessMode = ProcessModeEnum.Always;
         PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off;
     }
 
@@ -314,7 +315,8 @@ public partial class WeldTool : Node3D, IDemolitionTool
 
     public override void _PhysicsProcess(double delta)
     {
-        if (SandboxServices.Instance?.TimeRewind is { IsRewinding: true })
+        var services = SandboxServices.Instance;
+        if (services == null || services.IsPaused || services.TimeRewind is { IsRewinding: true })
             return;
 
         float dt = (float)delta;
@@ -415,8 +417,9 @@ public partial class WeldTool : Node3D, IDemolitionTool
             int vox = voxel.StampVoxelWeldBridge(wa, wb);
             if (vox > 0)
             {
-                SpawnVoxelWeldSparks((wa + wb) * 0.5f, count: 18);
-                services?.Audio?.PlayBuildSnap(overloaded: false);
+                Vector3 weldMid = (wa + wb) * 0.5f;
+                SpawnVoxelWeldSparks(weldMid, count: 18);
+                services?.Audio?.PlayWeldArc(weldMid);
                 services?.NotifyStatusToast($"Welded static voxels with steel strut ({vox} micro-voxels)");
                 return true;
             }
@@ -564,7 +567,7 @@ public partial class WeldTool : Node3D, IDemolitionTool
         });
 
         SpawnVoxelWeldSparks(seamMid, count: 20);
-        services?.Audio?.PlayBuildSnap(overloaded: false);
+        services?.Audio?.PlayWeldArc(seamMid);
         services?.NotifyStatusToast(bodyA != null && bodyB != null
             ? $"Welded objects rigidly together! ({_welds.Count} active welds)"
             : $"Welded object rigidly to structure! ({_welds.Count} active welds)");

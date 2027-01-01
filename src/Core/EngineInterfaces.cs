@@ -247,6 +247,9 @@ public interface IVoxelSandboxEngine : IStructuralEngine
     /// <summary>Erases a compact box of static voxels around worldCenter (Place Mode right-click undo/remove) with lossless rewind.</summary>
     int EraseStaticVoxelBox(Vector3 worldCenter, float halfExtentMeters = 0.55f);
 
+    /// <summary>Applies a live Voxel Sculpting brush (Add, Carve, or Paint) in-place with 100% lossless rewind &amp; connectivity update.</summary>
+    int ApplySculptBrush(Vector3 worldCenter, float radiusMeters, SculptBrushMode mode, DestructionSandbox.Voxel.VoxelMaterial material);
+
     int TotalSolidVoxels { get; }
     int ActiveVoxelIslandCount { get; }
     int WholeBricksPoppedCount { get; }
@@ -312,6 +315,13 @@ public interface IAudioEngine
     void PlayBuildSnap(bool overloaded);
     void PlayC4Beep(Vector3 worldPos);
     void PlayFuelSkitter(Vector3 worldPos);
+    void PlayWeldArc(Vector3 worldPos);
+    void PlaySpringTwang(Vector3 worldPos, float tension01);
+    void PlayPistonActuate(Vector3 worldPos, bool extending);
+    void PlayBalloonPop(Vector3 worldPos);
+    void PlaySculptPulse(Vector3 worldPos, SculptBrushMode mode);
+    void PlayFreezeToggle(bool frozen);
+    void SetContraptionAmbience(float thrusterIntensity01, float motorIntensity01);
     void SetGodHandTension(float normalizedTension, Vector3 worldPos);
     void UpdateContinuousMix(int burningNodes, int activeWaterParticles, float steamActivity, bool isRewinding, float timeScale);
 }

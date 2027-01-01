@@ -74,6 +74,20 @@ public partial class DynamicAudioEngine : Node3D, IAudioEngine
     private AudioStream? _steamHissLoopStream;
     private AudioStream? _rewindSweepLoopStream;
 
+    // Procedural in-memory 16-bit 44.1 kHz SFX banks for Contraptions, Sculpting, Freeze Time & Impact Juice
+    private AudioStreamWav? _weldArcStream;
+    private AudioStreamWav? _springTwangStream;
+    private AudioStreamWav? _pistonActuateStream;
+    private AudioStreamWav? _balloonPopStream;
+    private AudioStreamWav? _sculptAddStream;
+    private AudioStreamWav? _sculptCarveStream;
+    private AudioStreamWav? _sculptPaintStream;
+    private AudioStreamWav? _freezeOnStream;
+    private AudioStreamWav? _freezeOffStream;
+    private AudioStreamWav? _glassCascadeSparkleStream;
+    private AudioStreamWav? _thrusterRoarLoopStream;
+    private AudioStreamWav? _motorWhirLoopStream;
+
     private readonly ImpactVoiceSlot[] _impactPool = new ImpactVoiceSlot[AudioMixMath.MaxImpactVoices];
     private readonly PitchedVoiceSlot[] _blastPool = new PitchedVoiceSlot[BlastPoolSize];
     private readonly PitchedVoiceSlot[] _utility3DPool = new PitchedVoiceSlot[Utility3DPoolSize];
@@ -84,6 +98,8 @@ public partial class DynamicAudioEngine : Node3D, IAudioEngine
     private AudioStreamPlayer? _waterLoopPlayer;
     private AudioStreamPlayer? _steamLoopPlayer;
     private AudioStreamPlayer? _rewindLoopPlayer;
+    private AudioStreamPlayer? _thrusterLoopPlayer;
+    private AudioStreamPlayer? _motorLoopPlayer;
     private AudioStreamPlayer3D? _creakLoopPlayer;
 
     private bool _audioUnavailable;
@@ -109,6 +125,11 @@ public partial class DynamicAudioEngine : Node3D, IAudioEngine
     private float _godHandHoldRemaining;
     private Vector3 _godHandWorldPos;
 
+    private float _thrusterTarget;
+    private float _thrusterEnv;
+    private float _motorTarget;
+    private float _motorEnv;
+
     public int ActiveImpactVoiceCount
     {
         get
@@ -127,6 +148,7 @@ public partial class DynamicAudioEngine : Node3D, IAudioEngine
     public override void _Ready()
     {
         Name = "DynamicAudioEngine";
+        ProcessMode = ProcessModeEnum.Always;
 
         string driver = AudioServer.GetDriverName();
         _audioUnavailable = string.IsNullOrEmpty(driver) ||
@@ -134,6 +156,7 @@ public partial class DynamicAudioEngine : Node3D, IAudioEngine
 
         EnsureMasterLimiter();
         PreloadAllBanks();
+        SynthesizeProceduralContraptionBanks();
         BuildVoicePools();
         BuildContinuousPlayers();
 
@@ -189,29 +212,36 @@ public partial class DynamicAudioEngine : Node3D, IAudioEngine
         _steamEnv = AudioMixMath.SmoothApproach(_steamEnv, Math.Clamp(_latchedSteamActivity, 0.0f, 1.0f), 6.0f, unscaledDt);
         _creakEnv = AudioMixMath.SmoothApproach(_creakEnv, _godHandTargetTension, _godHandTargetTension > _creakEnv ? 10.0f : 8.0f, unscaledDt);
 
+        bool isPaused = SandboxServices.Instance?.IsPaused ?? false;
+        float thrusterDesired = isPaused ? 0.0f : _thrusterTarget;
+        float motorDesired = isPaused ? 0.0f : _motorTarget;
+        _thrusterEnv = AudioMixMath.SmoothApproach(_thrusterEnv, thrusterDesired, thrusterDesired > _thrusterEnv ? 9.0f : 6.0f, unscaledDt);
+        _motorEnv = AudioMixMath.SmoothApproach(_motorEnv, motorDesired, motorDesired > _motorEnv ? 8.5f : 5.5f, unscaledDt);
+
         float rewindDuckDb = -6.5f * _rewindEnv;
+        float pauseDuckDb = isPaused ? -28.0f : 0.0f;
 
         ApplyLoop2D(
             _fireLoopPlayer,
             _fireRoarLoopStream,
-            _fireEnv,
-            Mathf.Lerp(-34.0f, -4.0f, _fireEnv) + rewindDuckDb,
+            isPaused ? 0.0f : _fireEnv,
+            Mathf.Lerp(-34.0f, -4.0f, _fireEnv) + rewindDuckDb + pauseDuckDb,
             Mathf.Lerp(1.06f, 0.88f, _fireEnv) * _smoothedTimePitch
         );
 
         ApplyLoop2D(
             _waterLoopPlayer,
             _waterHoseLoopStream,
-            _waterEnv,
-            Mathf.Lerp(-34.0f, -5.0f, _waterEnv) + rewindDuckDb,
+            isPaused ? 0.0f : _waterEnv,
+            Mathf.Lerp(-34.0f, -5.0f, _waterEnv) + rewindDuckDb + pauseDuckDb,
             Mathf.Lerp(0.92f, 1.15f, _waterEnv) * _smoothedTimePitch
         );
 
         ApplyLoop2D(
             _steamLoopPlayer,
             _steamHissLoopStream,
-            _steamEnv,
-            Mathf.Lerp(-32.0f, -4.5f, _steamEnv) + rewindDuckDb,
+            isPaused ? 0.0f : _steamEnv,
+            Mathf.Lerp(-32.0f, -4.5f, _steamEnv) + rewindDuckDb + pauseDuckDb,
             Mathf.Lerp(0.94f, 1.16f, _steamEnv) * _smoothedTimePitch
         );
 
@@ -223,10 +253,26 @@ public partial class DynamicAudioEngine : Node3D, IAudioEngine
             Mathf.Lerp(0.92f, 1.12f, _rewindEnv)
         );
 
+        ApplyLoop2D(
+            _thrusterLoopPlayer,
+            _thrusterRoarLoopStream,
+            _thrusterEnv,
+            Mathf.Lerp(-32.0f, -3.5f, _thrusterEnv) + rewindDuckDb,
+            Mathf.Lerp(0.92f, 1.14f, _thrusterEnv) * _smoothedTimePitch
+        );
+
+        ApplyLoop2D(
+            _motorLoopPlayer,
+            _motorWhirLoopStream,
+            _motorEnv,
+            Mathf.Lerp(-34.0f, -7.5f, _motorEnv) + rewindDuckDb,
+            Mathf.Lerp(0.88f, 1.18f, _motorEnv) * _smoothedTimePitch
+        );
+
         ApplyLoop3D(
             _creakLoopPlayer,
             _creakLoopStream,
-            _creakEnv,
+            isPaused ? 0.0f : _creakEnv,
             _godHandWorldPos,
             Mathf.Lerp(-30.0f, 1.0f, _creakEnv) + rewindDuckDb,
             Mathf.Lerp(0.72f, 1.48f, _creakEnv) * _smoothedTimePitch
@@ -286,6 +332,17 @@ public partial class DynamicAudioEngine : Node3D, IAudioEngine
         player.VolumeDb = finalDb;
         player.PitchScale = finalPitch;
         SafePlay3D(player);
+
+        // Impact Juice Upgrade: crystalline glass cascade tinkle overlay + tactile micro-camera trauma on massive collapses
+        if (bankKey == "glass" && _glassCascadeSparkleStream != null && (evt.IsShatter || evt.ImpulseEnergy >= 24.0f))
+        {
+            PlayUtility3D(_glassCascadeSparkleStream, pos, Math.Clamp(finalDb - 4.5f, -24.0f, -2.0f), 0.92f + (float)_rng.NextDouble() * 0.28f);
+        }
+        else if (evt.ImpulseEnergy >= 72.0f)
+        {
+            float trauma = Math.Clamp((evt.ImpulseEnergy - 65.0f) / 380.0f, 0.015f, 0.14f);
+            SandboxServices.Instance?.Camera?.AddTrauma(trauma);
+        }
     }
 
     public void PlayBlast(Vector3 worldPos, float radius)
@@ -421,6 +478,81 @@ public partial class DynamicAudioEngine : Node3D, IAudioEngine
         {
             _latchedSteamActivity = MathF.Max(_latchedSteamActivity, Math.Clamp(steamActivity, 0.0f, 1.25f));
         }
+    }
+
+    public void PlayWeldArc(Vector3 worldPos)
+    {
+        if (!IsInsideTree() || _weldArcStream == null) return;
+        float pitch = 0.92f + (float)_rng.NextDouble() * 0.22f;
+        PlayUtility3D(_weldArcStream, worldPos, -2.5f, pitch);
+    }
+
+    public void PlaySpringTwang(Vector3 worldPos, float tensionRatio = 1.0f)
+    {
+        if (!IsInsideTree() || _springTwangStream == null) return;
+        float clamped = Math.Clamp(tensionRatio, 0.3f, 2.0f);
+        float pitch = Mathf.Lerp(0.78f, 1.38f, (clamped - 0.3f) / 1.7f) + (float)(_rng.NextDouble() * 0.08 - 0.04);
+        PlayUtility3D(_springTwangStream, worldPos, -3.0f, pitch);
+    }
+
+    public void PlayPistonActuate(Vector3 worldPos, bool extending)
+    {
+        if (!IsInsideTree() || _pistonActuateStream == null) return;
+        float pitch = (extending ? 1.08f : 0.86f) + (float)(_rng.NextDouble() * 0.08 - 0.04);
+        PlayUtility3D(_pistonActuateStream, worldPos, -2.0f, pitch);
+    }
+
+    public void PlayBalloonPop(Vector3 worldPos)
+    {
+        if (!IsInsideTree() || _balloonPopStream == null) return;
+        float pitch = 0.92f + (float)_rng.NextDouble() * 0.24f;
+        PlayUtility3D(_balloonPopStream, worldPos, -2.5f, pitch);
+    }
+
+    public void PlaySculptPulse(Vector3 worldPos, SculptBrushMode mode)
+    {
+        if (!IsInsideTree()) return;
+        AudioStream? stream = mode switch
+        {
+            SculptBrushMode.Carve => _sculptCarveStream,
+            SculptBrushMode.Paint => _sculptPaintStream,
+            _ => _sculptAddStream
+        };
+        if (stream == null) return;
+        float pitch = 0.90f + (float)_rng.NextDouble() * 0.24f;
+        PlayUtility3D(stream, worldPos, -7.0f, pitch);
+    }
+
+    public void PlayFreezeToggle(bool frozen)
+    {
+        if (!IsInsideTree()) return;
+        AudioStream? stream = frozen ? _freezeOnStream : _freezeOffStream;
+        if (stream == null) return;
+        PlayOn2DPool(stream, -3.5f, 1.0f);
+    }
+
+    public void SetContraptionAmbience(float thrusterIntensity01, float motorIntensity01)
+    {
+        _thrusterTarget = Math.Clamp(thrusterIntensity01, 0.0f, 1.0f);
+        _motorTarget = Math.Clamp(motorIntensity01, 0.0f, 1.0f);
+    }
+
+    private void PlayUtility3D(AudioStream stream, Vector3 worldPos, float volumeDb, float basePitch)
+    {
+        PitchedVoiceSlot? slot = AcquirePitchedSlot(_utility3DPool);
+        if (slot == null) return;
+
+        float clampedPitch = Math.Clamp(basePitch, 0.45f, 2.0f);
+        slot.BasePitch = clampedPitch;
+        slot.StartTimeMsec = Time.GetTicksMsec();
+
+        var player = slot.Player;
+        if (player.Playing) player.Stop();
+        player.GlobalPosition = worldPos;
+        player.Stream = stream;
+        player.VolumeDb = volumeDb;
+        player.PitchScale = Math.Clamp(clampedPitch * _smoothedTimePitch, 0.30f, 2.1f);
+        SafePlay3D(player);
     }
 
     // -------------------------------------------------------------------------
@@ -650,11 +782,205 @@ public partial class DynamicAudioEngine : Node3D, IAudioEngine
         _waterLoopPlayer = CreateLoop2DPlayer("WaterHoseLoop", _waterHoseLoopStream);
         _steamLoopPlayer = CreateLoop2DPlayer("SteamHissLoop", _steamHissLoopStream);
         _rewindLoopPlayer = CreateLoop2DPlayer("RewindSweepLoop", _rewindSweepLoopStream);
+        _thrusterLoopPlayer = CreateLoop2DPlayer("ThrusterRoarLoop", _thrusterRoarLoopStream);
+        _motorLoopPlayer = CreateLoop2DPlayer("MotorWhirLoop", _motorWhirLoopStream);
 
         _creakLoopPlayer = Create3DPlayer("GodHandCreakLoop", IsoUnitSize, IsoMaxDistance, maxDb: 2.0f, panStrength: 0.75f);
         _creakLoopPlayer.Stream = _creakLoopStream;
         _creakLoopPlayer.VolumeDb = SilentDb;
         AddChild(_creakLoopPlayer);
+    }
+
+    // -------------------------------------------------------------------------
+    // Procedural 16-Bit 44.1 kHz SFX Synthesizers (Contraptions, Sculpt, Freeze)
+    // -------------------------------------------------------------------------
+
+    private void SynthesizeProceduralContraptionBanks()
+    {
+        const int sr = 44100;
+        var rng = new Random(20270101);
+
+        // 1. Electric Arc Weld Crackle + Metallic Spark Ping (0.42s)
+        _weldArcStream = SynthesizeMono16(sr, 0.42f, loop: false, (i, n) =>
+        {
+            float t = (float)i / sr;
+            float env = MathF.Min(1f, t / 0.008f) * MathF.Exp(-t * 6.2f);
+            float buzz = MathF.Sin(2f * MathF.PI * 120f * t) * 0.25f + MathF.Sin(2f * MathF.PI * 240f * t) * 0.14f;
+            float noise = (float)(rng.NextDouble() * 2.0 - 1.0);
+            float crackle = MathF.Abs(noise) > 0.72f ? noise * 1.45f : noise * 0.35f;
+            float sparkPing = MathF.Sin(2f * MathF.PI * (2450f + MathF.Sin(t * 95f) * 320f) * t) * MathF.Exp(-t * 14f) * 0.30f;
+            return (buzz + crackle * 0.65f + sparkPing) * env * 0.72f;
+        });
+
+        // 2. Elastic Coil Spring Twang (0.52s frequency-modulated metallic boing)
+        float springPhase = 0f;
+        _springTwangStream = SynthesizeMono16(sr, 0.52f, loop: false, (i, n) =>
+        {
+            float t = (float)i / sr;
+            float env = MathF.Min(1f, t / 0.004f) * MathF.Exp(-t * 5.8f);
+            float freq = 155f + 105f * MathF.Exp(-t * 11f) + 22f * MathF.Sin(2f * MathF.PI * 16f * t) * MathF.Exp(-t * 4f);
+            springPhase += 2f * MathF.PI * freq / sr;
+            float body = MathF.Sin(springPhase) * 0.62f
+                       + MathF.Sin(springPhase * 2.84f) * 0.26f * MathF.Exp(-t * 8f)
+                       + MathF.Sin(springPhase * 5.10f) * 0.14f * MathF.Exp(-t * 14f);
+            return body * env * 0.80f;
+        });
+
+        // 3. Hydraulic Piston Hiss + Heavy Steel Clunk (0.36s)
+        float pLp = 0f;
+        _pistonActuateStream = SynthesizeMono16(sr, 0.36f, loop: false, (i, n) =>
+        {
+            float t = (float)i / sr;
+            float hissEnv = MathF.Min(1f, t / 0.015f) * MathF.Exp(-t * 8.5f);
+            float white = (float)(rng.NextDouble() * 2.0 - 1.0);
+            pLp = pLp * 0.65f + white * 0.35f;
+            float hiss = (white - pLp) * hissEnv * 0.55f;
+            float clunkT = MathF.Max(0f, t - 0.055f);
+            float clunkEnv = t >= 0.055f ? MathF.Exp(-clunkT * 26f) : 0f;
+            float clunk = (MathF.Sin(2f * MathF.PI * (115f * MathF.Exp(-clunkT * 9f) + 52f) * clunkT) * 0.72f
+                         + MathF.Sin(2f * MathF.PI * 410f * clunkT) * 0.22f * MathF.Exp(-clunkT * 35f)) * clunkEnv;
+            return (hiss + clunk) * 0.82f;
+        });
+
+        // 4. Crisp Rubber Balloon Pop (0.14s ultra-tight pressure crack)
+        _balloonPopStream = SynthesizeMono16(sr, 0.14f, loop: false, (i, n) =>
+        {
+            float t = (float)i / sr;
+            float crack = MathF.Exp(-t * 95f) * MathF.Sin(2f * MathF.PI * 720f * t) * 0.85f;
+            float snap = MathF.Exp(-t * 36f) * (float)(rng.NextDouble() * 2.0 - 1.0) * 0.75f;
+            return (crack + snap) * 0.85f;
+        });
+
+        // 5. Voxel Sculpt Add / Carve / Paint tactile pulses (0.11s each)
+        _sculptAddStream = SynthesizeMono16(sr, 0.11f, loop: false, (i, n) =>
+        {
+            float t = (float)i / sr;
+            float env = MathF.Min(1f, t / 0.003f) * MathF.Exp(-t * 36f);
+            return (MathF.Sin(2f * MathF.PI * (340f + t * 520f) * t) * 0.65f
+                  + MathF.Sin(2f * MathF.PI * 980f * t) * 0.25f) * env * 0.70f;
+        });
+
+        _sculptCarveStream = SynthesizeMono16(sr, 0.11f, loop: false, (i, n) =>
+        {
+            float t = (float)i / sr;
+            float env = MathF.Min(1f, t / 0.003f) * MathF.Exp(-t * 32f);
+            float grit = (float)(rng.NextDouble() * 2.0 - 1.0) * 0.55f;
+            float chip = MathF.Sin(2f * MathF.PI * (520f - t * 900f) * t) * 0.45f;
+            return (grit + chip) * env * 0.68f;
+        });
+
+        _sculptPaintStream = SynthesizeMono16(sr, 0.11f, loop: false, (i, n) =>
+        {
+            float t = (float)i / sr;
+            float env = MathF.Min(1f, t / 0.008f) * MathF.Exp(-t * 28f);
+            float spray = (float)(rng.NextDouble() * 2.0 - 1.0) * 0.48f;
+            float shimmer = MathF.Sin(2f * MathF.PI * 1480f * t) * 0.24f;
+            return (spray + shimmer) * env * 0.62f;
+        });
+
+        // 6. Freeze Time ON (sub-bass time-stop drop + ice crystal harmonics, 0.48s)
+        float freezeOnPhase = 0f;
+        _freezeOnStream = SynthesizeMono16(sr, 0.48f, loop: false, (i, n) =>
+        {
+            float t = (float)i / sr;
+            float env = MathF.Min(1f, t / 0.008f) * MathF.Exp(-t * 4.8f);
+            float bassFreq = 165f * MathF.Exp(-t * 6.5f) + 38f;
+            freezeOnPhase += 2f * MathF.PI * bassFreq / sr;
+            float bass = MathF.Sin(freezeOnPhase) * 0.62f;
+            float crystal = (MathF.Sin(2f * MathF.PI * 1760f * t) * 0.22f
+                           + MathF.Sin(2f * MathF.PI * 2637f * t) * 0.16f) * MathF.Exp(-t * 9.5f);
+            return (bass + crystal) * env * 0.78f;
+        });
+
+        // 7. Freeze Time OFF (crisp upward resume sweep + chime, 0.36s)
+        float freezeOffPhase = 0f;
+        _freezeOffStream = SynthesizeMono16(sr, 0.36f, loop: false, (i, n) =>
+        {
+            float t = (float)i / sr;
+            float env = MathF.Min(1f, t / 0.010f) * MathF.Exp(-t * 6.8f);
+            float freq = 58f + 195f * (1f - MathF.Exp(-t * 8.5f));
+            freezeOffPhase += 2f * MathF.PI * freq / sr;
+            float rise = MathF.Sin(freezeOffPhase) * 0.52f;
+            float chime = (MathF.Sin(2f * MathF.PI * 1318f * t) * 0.24f
+                         + MathF.Sin(2f * MathF.PI * 1975f * t) * 0.18f) * MathF.Exp(-t * 11f);
+            return (rise + chime) * env * 0.76f;
+        });
+
+        // 8. Glass Cascade Crystalline Shimmer Overlay (0.28s)
+        _glassCascadeSparkleStream = SynthesizeMono16(sr, 0.28f, loop: false, (i, n) =>
+        {
+            float t = (float)i / sr;
+            float env = MathF.Min(1f, t / 0.002f) * MathF.Exp(-t * 13f);
+            float s = MathF.Sin(2f * MathF.PI * 3120f * t) * 0.34f
+                    + MathF.Sin(2f * MathF.PI * 4680f * t) * 0.28f * MathF.Exp(-t * 16f)
+                    + MathF.Sin(2f * MathF.PI * 6290f * t) * 0.18f * MathF.Exp(-t * 22f);
+            return s * env * 0.72f;
+        });
+
+        // 9. Seamless Rocket Thruster Roar Loop (1.5s)
+        float lp1 = 0f, lp2 = 0f;
+        _thrusterRoarLoopStream = SynthesizeMono16(sr, 1.50f, loop: true, (i, n) =>
+        {
+            float white = (float)(rng.NextDouble() * 2.0 - 1.0);
+            lp1 = lp1 * 0.92f + white * 0.08f; // deep jet rumble
+            lp2 = lp2 * 0.58f + white * 0.42f; // mid roar
+            float t = (float)i / sr;
+            float pulse = 0.88f + 0.12f * MathF.Sin(2f * MathF.PI * 14f * t);
+            float val = (lp1 * 1.45f + lp2 * 0.55f + (white - lp2) * 0.22f) * pulse;
+            return Math.Clamp(val * 0.72f, -0.95f, 0.95f);
+        });
+
+        // 10. Seamless Electric Motor Whir Loop (1.0s exact integer cycles)
+        _motorWhirLoopStream = SynthesizeMono16(sr, 1.00f, loop: true, (i, n) =>
+        {
+            float t = (float)i / sr;
+            float hum = MathF.Sin(2f * MathF.PI * 160f * t) * 0.42f
+                      + MathF.Sin(2f * MathF.PI * 320f * t) * 0.24f
+                      + MathF.Sin(2f * MathF.PI * 480f * t) * 0.14f
+                      + MathF.Sin(2f * MathF.PI * 960f * t) * 0.07f;
+            float mod = 0.90f + 0.10f * MathF.Sin(2f * MathF.PI * 8f * t);
+            float brush = (float)(rng.NextDouble() * 2.0 - 1.0) * 0.05f;
+            return (hum * mod + brush) * 0.65f;
+        });
+    }
+
+    private static AudioStreamWav SynthesizeMono16(int sampleRate, float durationSec, bool loop, Func<int, int, float> generator)
+    {
+        int sampleCount = Math.Max(64, (int)(sampleRate * durationSec));
+        float[] samples = new float[sampleCount];
+        for (int i = 0; i < sampleCount; i++)
+            samples[i] = Math.Clamp(generator(i, sampleCount), -0.98f, 0.98f);
+
+        // Crossfade loop seam (last 4% blended with start) so looping rocket/motor sounds have zero click
+        if (loop && sampleCount > 512)
+        {
+            int fade = Math.Min(sampleCount / 16, 2048);
+            for (int i = 0; i < fade; i++)
+            {
+                float alpha = (float)i / fade;
+                int tailIdx = sampleCount - fade + i;
+                samples[tailIdx] = samples[tailIdx] * (1f - alpha) + samples[i] * alpha;
+            }
+        }
+
+        byte[] pcm = new byte[sampleCount * 2];
+        for (int i = 0; i < sampleCount; i++)
+        {
+            short s16 = (short)Math.Clamp((int)(samples[i] * 32767f), short.MinValue, short.MaxValue);
+            pcm[i * 2] = (byte)(s16 & 0xFF);
+            pcm[i * 2 + 1] = (byte)((s16 >> 8) & 0xFF);
+        }
+
+        var wav = new AudioStreamWav
+        {
+            Format = AudioStreamWav.FormatEnum.Format16Bits,
+            MixRate = sampleRate,
+            Stereo = false,
+            Data = pcm
+        };
+        if (loop)
+            ConfigureLoopRange(wav);
+        return wav;
     }
 
     private static AudioStreamPlayer3D Create3DPlayer(

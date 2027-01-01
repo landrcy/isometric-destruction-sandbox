@@ -45,6 +45,11 @@ public partial class ToolController : Node3D
     private RopeTool _ropeTool = null!;
     private BalloonTool _balloonTool = null!;
     private WeldTool _weldTool = null!;
+    private ThrusterTool _thrusterTool = null!;
+    private MotorTool _motorTool = null!;
+    private PistonTool _pistonTool = null!;
+    private SpringTool _springTool = null!;
+    private SculptTool _sculptTool = null!;
 
     private IDemolitionTool? _activeHandler;
     private PropManager? _boundPropManager;
@@ -71,12 +76,18 @@ public partial class ToolController : Node3D
     public RopeTool Rope => _ropeTool;
     public BalloonTool Balloon => _balloonTool;
     public WeldTool Weld => _weldTool;
+    public ThrusterTool Thruster => _thrusterTool;
+    public MotorTool Motor => _motorTool;
+    public PistonTool Piston => _pistonTool;
+    public SpringTool Spring => _springTool;
+    public SculptTool Sculpt => _sculptTool;
     public int ArmedC4Count => (_c4Tool?.ArmedCount ?? 0) + (_barrelTool?.PlacedBarrelCount ?? 0);
     public event Action<int>? ArmedC4CountChanged;
 
     public override void _Ready()
     {
         Name = "ToolController";
+        ProcessMode = ProcessModeEnum.Always;
         Instance = this;
         AddToGroup("tool_controller");
         AddToGroup("c4_detonator");
@@ -107,6 +118,11 @@ public partial class ToolController : Node3D
         _ropeTool = new RopeTool();
         _balloonTool = new BalloonTool();
         _weldTool = new WeldTool();
+        _thrusterTool = new ThrusterTool();
+        _motorTool = new MotorTool();
+        _pistonTool = new PistonTool();
+        _springTool = new SpringTool();
+        _sculptTool = new SculptTool();
 
         RegisterTool(_cannonTool);
         RegisterTool(_c4Tool);
@@ -134,6 +150,11 @@ public partial class ToolController : Node3D
         RegisterTool(_ropeTool);
         RegisterTool(_balloonTool);
         RegisterTool(_weldTool);
+        RegisterTool(_thrusterTool);
+        RegisterTool(_motorTool);
+        RegisterTool(_pistonTool);
+        RegisterTool(_springTool);
+        RegisterTool(_sculptTool);
 
         _c4Tool.ArmedCountChanged += OnC4CountChanged;
         _barrelTool.PlacedBarrelCountChanged += OnC4CountChanged;
@@ -262,6 +283,10 @@ public partial class ToolController : Node3D
         _ropeTool?.ClearAllRopes();
         _balloonTool?.ClearAllBalloons();
         _weldTool?.ClearAllWelds();
+        _thrusterTool?.ClearAllThrusters();
+        _motorTool?.ClearAllMotors();
+        _pistonTool?.ClearAllPistons();
+        _springTool?.ClearAllSprings();
     }
 
     /// <summary>
@@ -419,20 +444,35 @@ public partial class ToolController : Node3D
             TryBindPropManager();
 
         float dt = (float)delta;
-
-        // Always tick planted C4 LEDs and active superweapons regardless of active mode/tool
-        _c4Tool.TickPlantedCharges(dt);
-        _orbitalIonTool.TickActiveStrikes(dt);
-        _cryoFreezeTool.TickActiveCryo(dt);
-        _guidedMissileTool.TickActiveMissiles(dt);
-        _laserBombTool.TickActiveBombs(dt);
-        _shockwaveGrenadeTool.TickActiveShockwaves(dt);
-        _nukeTool.TickActiveNukes(dt);
-        _earthquakeTool.TickActiveQuakes(dt);
-        _gravityWellTool.TickActiveWells(dt);
-        _sledgehammerTool.TickActiveSwings(dt);
-
         var services = SandboxServices.Instance;
+        bool isPaused = services?.IsPaused ?? false;
+
+        // Drive continuous rocket thruster roar & electric motor whir audio loops (muted while frozen)
+        int firingThrusters = (!isPaused && _thrusterTool != null && _thrusterTool.IsFiring)
+            ? _thrusterTool.ActiveThrusterCount
+            : 0;
+        int spinningMotors = (!isPaused && _motorTool != null)
+            ? _motorTool.ActiveSpinningMotorCount
+            : 0;
+        float thruster01 = firingThrusters > 0 ? Math.Clamp(0.45f + MathF.Log2(firingThrusters) * 0.24f, 0.45f, 1.0f) : 0.0f;
+        float motor01 = spinningMotors > 0 ? Math.Clamp(0.36f + MathF.Log2(spinningMotors) * 0.22f, 0.36f, 0.95f) : 0.0f;
+        services?.Audio?.SetContraptionAmbience(thruster01, motor01);
+
+        // Always tick planted C4 LEDs and active superweapons while time is running
+        if (!isPaused)
+        {
+            _c4Tool.TickPlantedCharges(dt);
+            _orbitalIonTool.TickActiveStrikes(dt);
+            _cryoFreezeTool.TickActiveCryo(dt);
+            _guidedMissileTool.TickActiveMissiles(dt);
+            _laserBombTool.TickActiveBombs(dt);
+            _shockwaveGrenadeTool.TickActiveShockwaves(dt);
+            _nukeTool.TickActiveNukes(dt);
+            _earthquakeTool.TickActiveQuakes(dt);
+            _gravityWellTool.TickActiveWells(dt);
+            _sledgehammerTool.TickActiveSwings(dt);
+        }
+
         if (services == null || services.ActiveMode != SandboxMode.Tool || _activeHandler == null)
             return;
 
@@ -468,13 +508,21 @@ public partial class ToolController : Node3D
     public override void _PhysicsProcess(double delta)
     {
         float dt = (float)delta;
-
-        // Always simulate active voxel ropes & buoyant multi-colored balloons regardless of active tool!
-        _ropeTool?.TickActiveRopesPhysics(dt);
-        _balloonTool?.TickActiveBalloonsPhysics(dt);
-
         var services = SandboxServices.Instance;
+        bool isPaused = services?.IsPaused ?? false;
+
+        // Always simulate active voxel ropes & buoyant multi-colored balloons while time is running
+        if (!isPaused)
+        {
+            _ropeTool?.TickActiveRopesPhysics(dt);
+            _balloonTool?.TickActiveBalloonsPhysics(dt);
+        }
+
         if (services == null || services.ActiveMode != SandboxMode.Tool || _activeHandler == null)
+            return;
+
+        // While time is frozen, only non-simulating setup/sculpt tools need physics-tick hooks
+        if (isPaused && _activeHandler is not SculptTool)
             return;
 
         Camera3D? cam = ResolveActiveCamera();

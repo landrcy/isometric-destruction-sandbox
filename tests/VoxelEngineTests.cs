@@ -2734,7 +2734,132 @@ public static class VoxelEngineTests
 
             return $"weldStrut={weldVox} StructuralSteel vox, floatingAfterWeld=0, 100% rewind";
         });
+
+        runner.Run(Suite, "Contraption_RocketThruster_DirectionalThrustAndSpeedCap", () =>
+        {
+            var idle = DestructionSandbox.Tools.ContraptionMath.ComputeThrusterForceVector(Vector3.UnitX, Vector3.Zero, isFiring: false);
+            Assert.Equal(Vector3.Zero, idle, "Unfired rocket thruster must produce zero force");
+
+            var full = DestructionSandbox.Tools.ContraptionMath.ComputeThrusterForceVector(Vector3.UnitX, Vector3.Zero, isFiring: true);
+            Assert.Greater(full.X, 25_000f, $"Full-thrust rocket force must exceed 25kN (got {full.X:F0}N)");
+            Assert.True(MathF.Abs(full.Y) < 1e-3f && MathF.Abs(full.Z) < 1e-3f, "Thrust must align purely with nozzle direction");
+
+            var capped = DestructionSandbox.Tools.ContraptionMath.ComputeThrusterForceVector(
+                Vector3.UnitX, new Vector3(DestructionSandbox.Tools.ContraptionMath.MaxThrusterSpeedMps + 4f, 0f, 0f), isFiring: true);
+            Assert.True(capped.X > 0f && capped.X < full.X * 0.15f,
+                $"Thrust must taper cleanly above speed cap to prevent tunneling (full={full.X:F0}N, capped={capped.X:F0}N)");
+
+            return $"fullThrust={full.X:F0}N, cappedThrust={capped.X:F0}N, idle=0N";
+        });
+
+        runner.Run(Suite, "Contraption_SpinningMotor_BladeTipImpactPressure", () =>
+        {
+            float slowP = DestructionSandbox.Tools.ContraptionMath.ComputeMotorBladeImpactPressureKpa(2.0f, 1.8f, 180f);
+            float fastP = DestructionSandbox.Tools.ContraptionMath.ComputeMotorBladeImpactPressureKpa(
+                DestructionSandbox.Tools.ContraptionMath.DefaultMotorSpeedRadPerSec, 1.8f, 320f);
+            float turboP = DestructionSandbox.Tools.ContraptionMath.ComputeMotorBladeImpactPressureKpa(
+                DestructionSandbox.Tools.ContraptionMath.TurboMotorSpeedRadPerSec, 1.8f, 320f);
+
+            Assert.Greater(fastP, slowP * 8.0f, $"Spinning demolition blade pressure must scale superlinearly with speed (slow={slowP:F0}, fast={fastP:F0} kPa)");
+            Assert.Greater(turboP, fastP, $"Turbo motor speed must exceed normal motor blade pressure (turbo={turboP:F0}, fast={fastP:F0} kPa)");
+            Assert.Greater(fastP, 500f, $"Default spinning 3.5m steel blade must easily exceed masonry breach pressure (got {fastP:F0} kPa)");
+
+            return $"slow={slowP:F0}kPa, default={fastP:F0}kPa, turbo={turboP:F0}kPa";
+        });
+
+        runner.Run(Suite, "Contraption_HydraulicPiston_StrokeAndStepActuation", () =>
+        {
+            float stroke = DestructionSandbox.Tools.ContraptionMath.ComputePistonStrokeMeters(1.2f);
+            Assert.True(stroke >= DestructionSandbox.Tools.ContraptionMath.MinPistonStrokeMeters &&
+                        stroke <= DestructionSandbox.Tools.ContraptionMath.MaxPistonStrokeMeters,
+                $"Piston stroke must stay within realistic industrial bounds (got {stroke:F2}m)");
+
+            float ext = 0f;
+            for (int i = 0; i < 60; i++)
+                ext = DestructionSandbox.Tools.ContraptionMath.StepPistonExtension(ext, extendCommand: true, stroke, DestructionSandbox.Tools.ContraptionMath.DefaultPistonSpeedMps, 1f / 60f);
+            Assert.True(MathF.Abs(ext - stroke) < 1e-3f, $"Piston must reach exact full stroke on extend (got {ext:F3} vs {stroke:F3})");
+
+            for (int i = 0; i < 60; i++)
+                ext = DestructionSandbox.Tools.ContraptionMath.StepPistonExtension(ext, extendCommand: false, stroke, DestructionSandbox.Tools.ContraptionMath.DefaultPistonSpeedMps, 1f / 60f);
+            Assert.True(MathF.Abs(ext) < 1e-3f, $"Piston must retract cleanly back to 0 (got {ext:F3})");
+
+            return $"stroke={stroke:F2}m, extended={stroke:F2}m, retracted={ext:F2}m";
+        });
+
+        runner.Run(Suite, "Contraption_ElasticSpring_HookesLawSlingshotAndHelicalCoils", () =>
+        {
+            // Stretched spring pulls A toward B and B toward A (Newton's 3rd Law!)
+            DestructionSandbox.Tools.ContraptionMath.ComputeSpringForce(
+                posA: Vector3.Zero, velA: Vector3.Zero,
+                posB: new Vector3(5.0f, 0f, 0f), velB: Vector3.Zero,
+                restLengthMeters: 2.0f,
+                stiffnessNPerM: DestructionSandbox.Tools.ContraptionMath.DefaultSpringStiffnessNPerM,
+                dampingNPerMps: DestructionSandbox.Tools.ContraptionMath.DefaultSpringDampingNPerMps,
+                out Vector3 forceOnA, out Vector3 forceOnB, out float stretch);
+
+            Assert.True(MathF.Abs(stretch - 3.0f) < 1e-3f, $"Spring stretch must be 3.0m (got {stretch:F3})");
+            Assert.Greater(forceOnA.X, 25_000f, $"Stretched spring must pull A toward B strongly (got {forceOnA.X:F0}N)");
+            Assert.True((forceOnA + forceOnB).Length() < 1e-2f, "Spring forces must satisfy Newton's 3rd Law (equal & opposite)");
+
+            // Compressed spring pushes A and B gently apart
+            DestructionSandbox.Tools.ContraptionMath.ComputeSpringForce(
+                posA: Vector3.Zero, velA: Vector3.Zero,
+                posB: new Vector3(1.0f, 0f, 0f), velB: Vector3.Zero,
+                restLengthMeters: 2.5f,
+                stiffnessNPerM: DestructionSandbox.Tools.ContraptionMath.DefaultSpringStiffnessNPerM,
+                dampingNPerMps: DestructionSandbox.Tools.ContraptionMath.DefaultSpringDampingNPerMps,
+                out Vector3 compA, out _, out float compStretch);
+            Assert.True(compStretch < 0f && compA.X < -5000f, $"Compressed spring must push A away from B (stretch={compStretch:F2}, Fx={compA.X:F0}N)");
+
+            // 3D Helical voxel coil waypoints connect A -> B cleanly with radial coil radius
+            Vector3[] coils = DestructionSandbox.Tools.ContraptionMath.ComputeHelicalCoilPoints(Vector3.Zero, new Vector3(5.0f, 0f, 0f), coilTurns: 7, pointsPerTurn: 6);
+            Assert.Equal(43, coils.Length, $"7 turns x 6 pts/turn must produce 43 coil waypoints (got {coils.Length})");
+            Assert.True(Vector3.Distance(coils[0], Vector3.Zero) < 1e-3f && Vector3.Distance(coils[^1], new Vector3(5.0f, 0f, 0f)) < 1e-3f,
+                "Helical coil must taper cleanly to exact endpoints A and B");
+            float maxRadial = 0f;
+            for (int i = 0; i < coils.Length; i++)
+                maxRadial = MathF.Max(maxRadial, MathF.Sqrt(coils[i].Y * coils[i].Y + coils[i].Z * coils[i].Z));
+            Assert.Greater(maxRadial, 0.12f, $"Helical coil must have visible 3D radial thickness (maxRadial={maxRadial:F3}m)");
+
+            return $"pullA=+{forceOnA.X:F0}N, compA={compA.X:F0}N, coilPts={coils.Length}, maxRadial={maxRadial:F2}m";
+        });
+
+        runner.Run(Suite, "VoxelSculpt_AddCarvePaint_AndLosslessRewind", () =>
+        {
+            var world = new VoxelWorldCore();
+            world.CommitAtTime(0.0f);
+
+            // 1. ADD a rounded brick voxel mound at (0, 0.625, 0)
+            int added = DestructionSandbox.Tools.ContraptionMath.ApplySculptAdd(
+                world, new Vector3(0f, 0.625f, 0f), radiusMeters: 0.625f, VoxelMaterial.Brick, simTime: 1.0f, recordMutation: true);
+            Assert.Greater(added, 350, $"Sculpt Add medium brush must add rich micro-voxel sphere (got {added})");
+            Assert.Equal(added, world.SolidVoxelCount, "Solid voxel count must match added sculpt voxels");
+
+            // 2. PAINT the top half into sparkling Glass without adding/deleting any voxels
+            int painted = DestructionSandbox.Tools.ContraptionMath.ApplySculptPaint(
+                world, new Vector3(0f, 0.90f, 0f), radiusMeters: 0.55f, VoxelMaterial.Glass, simTime: 2.0f, recordMutation: true);
+            Assert.Greater(painted, 80, $"Sculpt Paint must re-material existing solid voxels (painted={painted})");
+            Assert.Equal(added, world.SolidVoxelCount, "Sculpt Paint must never create or erase voxels");
+            Assert.Equal(VoxelMaterial.Glass, world.GetVoxel(new VoxelCoord(0, 7, 0)).Material, "Painted top voxel must now be Glass");
+
+            // 3. CARVE a clean cavity through the center
+            int carved = DestructionSandbox.Tools.ContraptionMath.ApplySculptCarve(
+                world, new Vector3(0f, 0.625f, 0f), radiusMeters: 0.375f, simTime: 3.0f, recordMutation: true);
+            Assert.Greater(carved, 80, $"Sculpt Carve must chisel solid voxels to Air (carved={carved})");
+            Assert.Equal(added - carved, world.SolidVoxelCount, "Solid count must drop by exact carved voxel count");
+
+            // 4. Lossless Time Rewind step-by-step: back to t=1.5s (Brick only), then back to t=0.5s (empty!)
+            world.CommitAtTime(1.5f);
+            Assert.Equal(added, world.SolidVoxelCount, "Rewind to t=1.5s must restore carved voxels");
+            Assert.Equal(VoxelMaterial.Brick, world.GetVoxel(new VoxelCoord(0, 7, 0)).Material, "Rewind to t=1.5s must restore Brick before Paint");
+
+            world.CommitAtTime(0.5f);
+            Assert.Equal(0, world.SolidVoxelCount, "Rewind to t=0.5s must remove all Sculpt Add voxels cleanly");
+
+            return $"added={added}vox, painted={painted}vox->Glass, carved={carved}vox, 100% lossless rewind";
+        });
     }
 }
+
 
 

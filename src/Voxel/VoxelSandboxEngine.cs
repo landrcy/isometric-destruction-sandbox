@@ -1417,6 +1417,49 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         return removed;
     }
 
+    public int ApplySculptBrush(Vector3 worldCenter, float radiusMeters, SculptBrushMode mode, VoxelMaterial material)
+    {
+        if (IsRewindingNow())
+            return 0;
+
+        bool record = _simTime > 0.05f;
+        NumVec3 c = ToNum(worldCenter);
+        int modified = mode switch
+        {
+            SculptBrushMode.Add => DestructionSandbox.Tools.ContraptionMath.ApplySculptAdd(World, c, radiusMeters, material, _simTime, record),
+            SculptBrushMode.Carve => DestructionSandbox.Tools.ContraptionMath.ApplySculptCarve(World, c, radiusMeters, _simTime, record),
+            SculptBrushMode.Paint => DestructionSandbox.Tools.ContraptionMath.ApplySculptPaint(World, c, radiusMeters, material, _simTime, record),
+            _ => 0
+        };
+
+        if (modified > 0)
+        {
+            // When carving, detach newly unsupported islands if a wall/pillar is severed cleanly!
+            if (mode == SculptBrushMode.Carve && !(SandboxServices.Instance?.IsPaused ?? false))
+            {
+                _detachScratch.Clear();
+                VoxelStructuralSolver.SolveConnectivity(World, World.DirtyChunks, _simTime, _detachScratch, recentVoidCenter: c);
+                RebuildDirtyChunks(32);
+                if (_detachScratch.Count > 0)
+                    SpawnIslandsFromClusters(_detachScratch);
+            }
+            else
+            {
+                RebuildDirtyChunks(32);
+            }
+
+            OccupancyDirty = true;
+            _pressureSolveRequested = true;
+
+            NumVec3 tint = VoxelMaterialTable.GetDustTint(material);
+            SandboxServices.Instance?.ElementalFire?.SpawnFractureDustParticles(
+                worldCenter, Vector3.Up, new Color(tint.X, tint.Y, tint.Z, 1.0f),
+                count: Math.Clamp(modified / 4, 4, 16), spreadRadius: radiusMeters * 0.65f, speedScale: 0.75f);
+        }
+
+        return modified;
+    }
+
     public bool TryDetectVehicleAt(
         Vector3 worldPos,
         Vector3 surfaceNormal,

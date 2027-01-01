@@ -820,6 +820,10 @@ public partial class SandboxBootstrapper : Node3D
                 if (Activator.CreateInstance(type) is Node instance)
                 {
                     instance.Name = nodeName;
+                    // SandboxBootstrapper runs ProcessMode=Always (for camera/HUD/capture); mark simulation
+                    // engines explicitly Pausable so Freeze Time halts 100% of physics, fire, smoke, water & props!
+                    if (nodeName is "VoxelSandboxEngine" or "ElementalFireEngine" or "GpuWaterEngine" or "PropManager" or "TimeRewindEngine")
+                        instance.ProcessMode = ProcessModeEnum.Pausable;
                     AddChild(instance);
                     _wiredEngines.Add(fullTypeName);
                 }

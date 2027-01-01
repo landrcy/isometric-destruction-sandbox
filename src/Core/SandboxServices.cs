@@ -293,6 +293,7 @@ public partial class SandboxServices : Node
 
     public void SetPaused(bool paused, bool showToast = true)
     {
+        bool changed = IsPaused != paused;
         IsPaused = paused;
         _singleStepTicksRemaining = 0;
         _hitstopRemaining = 0f;
@@ -303,8 +304,10 @@ public partial class SandboxServices : Node
 
         ApplyTimeScale();
         TimeScaleChanged?.Invoke(TimeScale, IsPaused);
-        if (showToast)
-            StatusToastRequested?.Invoke(paused ? "Simulation Paused (P · '.' Step Frame)" : $"Resumed ({TimeScale:0.##}x)");
+        if (changed)
+            Audio?.PlayFreezeToggle(paused);
+        if (showToast && !paused)
+            StatusToastRequested?.Invoke($"Time Resumed ({TimeScale:0.##}x)");
     }
 
     public void TogglePause() => SetPaused(!IsPaused, showToast: true);

@@ -86,6 +86,7 @@ public partial class RopeTool : Node3D, IDemolitionTool
     public override void _Ready()
     {
         Name = "RopeTool";
+        ProcessMode = ProcessModeEnum.Always;
         _gizmo = new GizmoCanvas("RopeToolGizmo");
         AddChild(_gizmo.Instance);
     }
@@ -263,7 +264,7 @@ public partial class RopeTool : Node3D, IDemolitionTool
         if (_activeRopes.Count == 0)
             return;
 
-        if (SandboxServices.Instance?.TimeRewind?.IsRewinding ?? false)
+        if ((SandboxServices.Instance?.IsPaused ?? false) || (SandboxServices.Instance?.TimeRewind?.IsRewinding ?? false))
             return;
 
         float simDt = MathF.Min(dt, 1.0f / 24.0f);

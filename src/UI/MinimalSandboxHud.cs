@@ -84,6 +84,10 @@ public partial class MinimalSandboxHud : CanvasLayer
     private Button[] _waterModeButtons = Array.Empty<Button>();
     private HBoxContainer _c4CountGroup = null!;
     private Button _c4CountBadge = null!;
+    private HBoxContainer _sculptOptionsGroup = null!;
+    private Button _sculptModeBtn = null!;
+    private Button[] _sculptSizeButtons = Array.Empty<Button>();
+    private Control _buildPlaceExtraControls = null!;
 
     // 2. Top-Right Wind Dial
     private PanelContainer _windCard = null!;
@@ -105,8 +109,9 @@ public partial class MinimalSandboxHud : CanvasLayer
     private PanelContainer _helpPopover = null!;
     private PanelContainer _utilityPopover = null!;
 
-    // 4. Top-Center Rewind Bar & Status Toast
+    // 4. Top-Center Rewind Bar, Freeze Time Banner & Status Toast
     private VBoxContainer _topCenterAnchor = null!;
+    private PanelContainer _freezeBannerPanel = null!;
     private PanelContainer _rewindBarPanel = null!;
     private Label _rewindTimeLabel = null!;
     private ProgressBar _rewindProgressBar = null!;
@@ -316,6 +321,11 @@ public partial class MinimalSandboxHud : CanvasLayer
             UpdateAnvilTierVisuals();
         }
 
+        if (svc.ActiveMode == SandboxMode.Tool && svc.ActiveTool == ToolKind.Sculpt)
+        {
+            UpdateSculptControlsVisuals();
+        }
+
         // Poll placed explosive barrel / armed C4 charge counts at 10Hz via ToolController
         _c4PollAccum += unscaledDt;
         if (_c4PollAccum >= 0.10f)
@@ -433,18 +443,18 @@ public partial class MinimalSandboxHud : CanvasLayer
             return;
         }
 
-        if (keyEvt.IsActionPressed("toggle_slowmo") || keyEvt.Keycode == Key.Space)
+        if (keyEvt.Keycode == Key.Space || keyEvt.Keycode == Key.P)
         {
-            if (svc.IsDrivingVehicle)
+            if (keyEvt.Keycode == Key.Space && svc.IsDrivingVehicle)
                 return; // Space acts as Handbrake while driving a car/truck!
-            svc.ToggleSlowMo();
+            svc.TogglePause();
             GetViewport()?.SetInputAsHandled();
             return;
         }
 
-        if (keyEvt.Keycode == Key.P)
+        if (keyEvt.IsActionPressed("toggle_slowmo"))
         {
-            svc.TogglePause();
+            svc.ToggleSlowMo();
             GetViewport()?.SetInputAsHandled();
             return;
         }
@@ -632,6 +642,33 @@ public partial class MinimalSandboxHud : CanvasLayer
         };
         _topCenterAnchor.AddThemeConstantOverride("separation", 8);
         _root.AddChild(_topCenterAnchor);
+
+        // Icy-Cyan Freeze Time Banner (visible only while time is frozen via Space / P / Freeze button)
+        _freezeBannerPanel = new PanelContainer
+        {
+            Name = "FreezeTimeBanner",
+            Visible = false,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter
+        };
+        var freezeStyle = UiThemeFactory.CreateGlassPanelStyle(new Color(0.05f, 0.12f, 0.18f, 0.92f), 14, 16, 6, withShadow: true);
+        freezeStyle.BorderColor = new Color(0.32f, 0.88f, 1.0f, 0.92f);
+        freezeStyle.BorderWidthLeft = 2;
+        freezeStyle.BorderWidthRight = 2;
+        freezeStyle.BorderWidthTop = 2;
+        freezeStyle.BorderWidthBottom = 2;
+        _freezeBannerPanel.AddThemeStyleboxOverride("panel", freezeStyle);
+
+        var freezeLbl = new Label
+        {
+            Text = "❄  TIME FROZEN  ·  ORBIT / PLACE / WELD / SCULPT FREELY  ·  SPACE / P TO RESUME",
+            HorizontalAlignment = HorizontalAlignment.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        freezeLbl.AddThemeFontSizeOverride("font_size", 11);
+        freezeLbl.AddThemeColorOverride("font_color", new Color(0.68f, 0.96f, 1.0f, 1.0f));
+        _freezeBannerPanel.AddChild(freezeLbl);
+        _topCenterAnchor.AddChild(_freezeBannerPanel);
 
         // Reverse-Progress Rewind Bar (hidden unless holding Ctrl+Z)
         _rewindBarPanel = new PanelContainer
@@ -862,11 +899,15 @@ public partial class MinimalSandboxHud : CanvasLayer
         _buildMetaStrip = new HBoxContainer();
         _buildMetaStrip.AddThemeConstantOverride("separation", 4);
 
-        // Color-coded PBR Material Swatches (dynamic from Catalog.Materials)
+        // Color-coded PBR Material Swatches (dynamic from Catalog.Materials — shown in Place Mode AND Sculpt Tool!)
         _materialSwatchContainer = new HBoxContainer();
         _materialSwatchContainer.AddThemeConstantOverride("separation", 3);
         _buildMetaStrip.AddChild(_materialSwatchContainer);
-        _buildMetaStrip.AddChild(UiThemeFactory.CreateHairlineVDivider(18f));
+
+        var placeExtras = new HBoxContainer();
+        placeExtras.AddThemeConstantOverride("separation", 4);
+        _buildPlaceExtraControls = placeExtras;
+        placeExtras.AddChild(UiThemeFactory.CreateHairlineVDivider(18f));
 
         // Static vs Dynamic toggle for Place Mode voxel blocks/beams/walls!
         _placeDynamicBtn = UiThemeFactory.CreatePillButton("Static", true, "Toggle placing blocks as Static structures vs Dynamic physics pieces (great for welding onto cars!)", 11, 8, 4);
@@ -876,7 +917,7 @@ public partial class MinimalSandboxHud : CanvasLayer
             Services.SetPlaceAsDynamic(!Services.PlaceAsDynamic);
             Services.Audio?.PlayUiClick(Services.PlaceAsDynamic ? 1.15f : 0.96f);
         };
-        _buildMetaStrip.AddChild(_placeDynamicBtn);
+        placeExtras.AddChild(_placeDynamicBtn);
 
         // Rotate R button
         _rotateButton = UiThemeFactory.CreatePillButton("R 0°", false, "Rotate piece 90° clockwise (R)", 11, 7, 4);
@@ -886,7 +927,7 @@ public partial class MinimalSandboxHud : CanvasLayer
             Services.BuildRotY = (Services.BuildRotY + 1) % 4;
             Services.Audio?.PlayUiClick(1.1f);
         };
-        _buildMetaStrip.AddChild(_rotateButton);
+        placeExtras.AddChild(_rotateButton);
 
         // Y-Slice Indicator (- / Y: All / +)
         var sliceDown = UiThemeFactory.CreatePillButton("−", false, "Lower Y-Slice Cutaway (PageDown / Shift+Scroll)", 11, 6, 4);
@@ -898,9 +939,10 @@ public partial class MinimalSandboxHud : CanvasLayer
         var sliceUp = UiThemeFactory.CreatePillButton("+", false, "Raise Y-Slice Cutaway (PageUp / Shift+Scroll)", 11, 6, 4);
         sliceUp.Pressed += () => StepSliceLayer(+1);
 
-        _buildMetaStrip.AddChild(sliceDown);
-        _buildMetaStrip.AddChild(_sliceLabelButton);
-        _buildMetaStrip.AddChild(sliceUp);
+        placeExtras.AddChild(sliceDown);
+        placeExtras.AddChild(_sliceLabelButton);
+        placeExtras.AddChild(sliceUp);
+        _buildMetaStrip.AddChild(placeExtras);
         modeRow.AddChild(_buildMetaStrip);
 
         _detonateHeaderBtn = UiThemeFactory.CreatePillButton("Detonate (G)", false, "Detonate all placed explosive barrels (G)", 11, 10, 4);
@@ -1081,6 +1123,8 @@ public partial class MinimalSandboxHud : CanvasLayer
         row1.AddThemeConstantOverride("separation", 4);
         var row2 = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
         row2.AddThemeConstantOverride("separation", 4);
+        var row3 = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
+        row3.AddThemeConstantOverride("separation", 4);
 
         (ToolKind Tool, string Label, string Tip, Color Swatch, int RowIdx)[] tools =
         [
@@ -1215,42 +1259,77 @@ public partial class MinimalSandboxHud : CanvasLayer
                 "Sledge",
                 "Left-click (or hold) to swing a heavy 3D forged-steel Sledgehammer through brick, glass, wood & concrete · Right-click for Heavy Overhead Smash",
                 new Color(0.76f, 0.78f, 0.84f, 1.0f),
-                1
+                2
             ),
             (
                 ToolKind.Interact,
                 "Interact",
                 "Left-click any car or truck (Sedan, Pickup, Fuel Tanker) to drive & climb over rubble! WASD move · SHIFT boost · SPACE brake · R 3rd-Person Follow Cam (F5) · Esc/RMB exit",
                 new Color(0.18f, 0.90f, 0.56f, 1.0f),
-                1
+                2
             ),
             (
                 ToolKind.Rope,
                 "Rope",
                 "Click Point A then Point B to tie a multi-limb voxel rope (limb count scales with length) · Tethers cars, rubble & walls with real physics · RMB snips nearest · R cuts all",
                 new Color(0.84f, 0.67f, 0.40f, 1.0f),
-                1
+                2
             ),
             (
                 ToolKind.Balloon,
                 "Balloon",
                 "Left-click to tie a bright solid-color voxel balloon that pulls upward! Right-click ties a 5-balloon bouquet (floats cars, barrels & rips chunks skyward) · R pops all",
                 new Color(0.98f, 0.34f, 0.62f, 1.0f),
-                1
+                2
             ),
             (
                 ToolKind.Weld,
                 "Weld",
                 "Click Object A -> Object B to rigidly weld stuff together! Joins cars, beams, barrels, rubble & static voxel steel bridges · Right-click cuts nearest weld",
                 new Color(1.0f, 0.66f, 0.14f, 1.0f),
-                1
+                2
+            ),
+            (
+                ToolKind.Thruster,
+                "Thruster",
+                "100% Voxel Rocket Thruster! LMB attach to any car, barrel, or block · RMB or T to ignite/cut roaring voxel flames & rocket-boost cars through walls!",
+                new Color(1.0f, 0.36f, 0.10f, 1.0f),
+                2
+            ),
+            (
+                ToolKind.Motor,
+                "Motor",
+                "100% Voxel Spinning Motor / Axle! Click Base -> Click Rotor (or click twice on same surface to auto-mount a 3.5m spinning steel demolition blade!) · RMB/M reverses or stops",
+                new Color(0.24f, 0.58f, 0.98f, 1.0f),
+                2
+            ),
+            (
+                ToolKind.Piston,
+                "Piston",
+                "100% Voxel Hydraulic Piston! LMB mount industrial yellow cylinder with telescoping chrome ram · RMB or X to fire/retract — punches walls & launches cars/barrels!",
+                new Color(0.98f, 0.78f, 0.14f, 1.0f),
+                2
+            ),
+            (
+                ToolKind.Spring,
+                "Spring",
+                "100% Voxel Helical Bungee Spring! Click Point A -> Point B to stretch a 42-segment coiled voxel spring for real Hooke's Law slingshots & bungee drops · RMB snips",
+                new Color(0.98f, 0.44f, 0.12f, 1.0f),
+                2
+            ),
+            (
+                ToolKind.Sculpt,
+                "Sculpt",
+                "Live Voxel Sculpting & Painting! LMB drag to Add or Paint micro-voxels (pick material above) · RMB drag to Carve clean tunnels/doorways · R toggles Add/Paint · B cycles brush size",
+                new Color(0.68f, 0.42f, 0.98f, 1.0f),
+                2
             )
         ];
 
         foreach (var (tool, label, tip, swatch, rowIdx) in tools)
         {
             var t = tool;
-            var targetRow = rowIdx == 0 ? row1 : row2;
+            var targetRow = rowIdx == 0 ? row1 : (rowIdx == 1 ? row2 : row3);
             var btn = UiThemeFactory.CreatePillButton(label, true, tip, 11, 7, 4);
             btn.Icon = UiThemeFactory.BuildSwatchTexture(swatch, 8);
             btn.Pressed += () => Services?.SetTool(t);
@@ -1338,10 +1417,45 @@ public partial class MinimalSandboxHud : CanvasLayer
 
                 targetRow.AddChild(_c4CountGroup);
             }
+
+            if (t == ToolKind.Sculpt)
+            {
+                _sculptOptionsGroup = new HBoxContainer { Visible = false };
+                _sculptOptionsGroup.AddThemeConstantOverride("separation", 3);
+                _sculptOptionsGroup.AddChild(UiThemeFactory.CreateHairlineVDivider(18f));
+
+                _sculptModeBtn = UiThemeFactory.CreatePillButton("Add", true, "Toggle LMB between Add Voxels and Paint Material (R) · RMB always Carves", 10, 7, 4);
+                _sculptModeBtn.Pressed += () =>
+                {
+                    var sculpt = ToolController.Instance?.Sculpt;
+                    if (sculpt == null) return;
+                    sculpt.SetMode(sculpt.PrimaryMode == SculptBrushMode.Add ? SculptBrushMode.Paint : SculptBrushMode.Add);
+                    UpdateSculptControlsVisuals();
+                };
+                _sculptOptionsGroup.AddChild(_sculptModeBtn);
+
+                string[] sizeLabels = ["S", "M", "L"];
+                _sculptSizeButtons = new Button[sizeLabels.Length];
+                for (int i = 0; i < sizeLabels.Length; i++)
+                {
+                    int sizeIdx = i;
+                    var sBtn = UiThemeFactory.CreatePillButton(sizeLabels[i], true, $"Sculpt brush size {sizeLabels[i]} (B)", 10, 6, 4);
+                    sBtn.Pressed += () =>
+                    {
+                        ToolController.Instance?.Sculpt?.SetBrushSizeIndex(sizeIdx);
+                        UpdateSculptControlsVisuals();
+                    };
+                    _sculptSizeButtons[i] = sBtn;
+                    _sculptOptionsGroup.AddChild(sBtn);
+                }
+
+                targetRow.AddChild(_sculptOptionsGroup);
+            }
         }
 
         outer.AddChild(row1);
         outer.AddChild(row2);
+        outer.AddChild(row3);
         return outer;
     }
 
@@ -1525,8 +1639,9 @@ public partial class MinimalSandboxHud : CanvasLayer
             ("[M] Missile", "LMB Guided Missile · RMB Carpet Airstrike"),
             ("G", "Detonate All C4 & Barrels"),
             ("Hold Ctrl+Z", "Time Rewind (15s)"),
-            ("Space / [ ]", "Slow-Mo Toggle / Cycle (0.1x–1.0x)"),
-            ("P / .", "Pause Simulation / Step +1 Frame"),
+            ("Space / P", "Freeze Time (Orbit / Place / Weld / Sculpt)"),
+            ("[ / ] / .", "Cycle Slow-Mo (0.1x–1.0x) / Step +1 Frame"),
+            ("T / M / X", "Toggle Thrusters / Motors / Pistons"),
             ("V / F9", "Stress X-Ray View / Reset Map"),
             ("WASD / Q / E", "Pan / Rotate 90° · Scroll Zoom"),
             ("H / F1", "Hide HUD / Engine Customizer")
@@ -1621,7 +1736,7 @@ public partial class MinimalSandboxHud : CanvasLayer
         _utilityPopover.AddChild(utilBox);
         _bottomRightAnchor.AddChild(_utilityPopover);
 
-        // Main Bottom-Right Multi-Speed Slow-Mo & Pause Glass Pill
+        // Main Bottom-Right Multi-Speed Slow-Mo & Freeze Time Glass Pill
         _bottomRightPillPanel = new PanelContainer
         {
             Name = "SlowMoPill",
@@ -1635,7 +1750,7 @@ public partial class MinimalSandboxHud : CanvasLayer
         var pillRow = new HBoxContainer();
         pillRow.AddThemeConstantOverride("separation", 4);
 
-        _pauseBtn = UiThemeFactory.CreatePillButton("⏸", true, "Pause / Resume Simulation (P)", 11, 8, 5);
+        _pauseBtn = UiThemeFactory.CreatePillButton("Freeze", true, "Freeze / Resume Time (Space / P) — orbit, place, weld & sculpt freely while frozen!", 11, 8, 5);
         _pauseBtn.Pressed += () => Services?.TogglePause();
         pillRow.AddChild(_pauseBtn);
 
@@ -1731,7 +1846,8 @@ public partial class MinimalSandboxHud : CanvasLayer
             {
                 if (Services == null) return;
                 Services.SelectedMaterialId = mid;
-                Services.SetMode(SandboxMode.Build);
+                if (!(Services.ActiveMode == SandboxMode.Tool && Services.ActiveTool == ToolKind.Sculpt))
+                    Services.SetMode(SandboxMode.Build);
                 _lastMaterialId = mid;
                 UpdateMaterialSelectionVisuals();
             };
@@ -2210,13 +2326,18 @@ public partial class MinimalSandboxHud : CanvasLayer
         foreach (var kv in _modeButtons)
             kv.Value.SetPressedNoSignal(kv.Key == mode);
 
-        _buildMetaStrip.Visible = mode == SandboxMode.Build;
+        bool sculptSelected = mode == SandboxMode.Tool && Services?.ActiveTool == ToolKind.Sculpt;
+        _buildMetaStrip.Visible = mode == SandboxMode.Build || sculptSelected;
+        if (_buildPlaceExtraControls != null)
+            _buildPlaceExtraControls.Visible = mode == SandboxMode.Build;
+
         _buildRow.Visible = mode == SandboxMode.Build;
         _prebuiltsRow.Visible = mode == SandboxMode.PrebuiltStamp;
         _propsRow.Visible = mode == SandboxMode.PropPlace;
         _toolsRow.Visible = mode == SandboxMode.Tool;
 
         UpdatePlaceModeVisuals();
+        UpdateSculptControlsVisuals();
         UpdateArmedC4Badges(Math.Max(0, _lastArmedC4Count));
         QueueResponsiveLayout();
     }
@@ -2229,25 +2350,54 @@ public partial class MinimalSandboxHud : CanvasLayer
         _anvilTierGroup.Visible = tool == ToolKind.MetalAnvil;
         _waterModeGroup.Visible = tool == ToolKind.WaterTool;
         _c4CountGroup.Visible = tool == ToolKind.RemoteC4;
+        if (_sculptOptionsGroup != null)
+            _sculptOptionsGroup.Visible = tool == ToolKind.Sculpt;
+
+        bool inToolMode = Services?.ActiveMode == SandboxMode.Tool;
+        if (inToolMode)
+        {
+            _buildMetaStrip.Visible = tool == ToolKind.Sculpt;
+            if (_buildPlaceExtraControls != null)
+                _buildPlaceExtraControls.Visible = false;
+        }
+
         UpdateAnvilTierVisuals();
         UpdateWaterModeVisuals();
+        UpdateSculptControlsVisuals();
         UpdateArmedC4Badges(Math.Max(0, _lastArmedC4Count));
         QueueResponsiveLayout();
+    }
+
+    private void UpdateSculptControlsVisuals()
+    {
+        var sculpt = ToolController.Instance?.Sculpt;
+        if (_sculptModeBtn != null)
+        {
+            bool isPaint = sculpt?.PrimaryMode == SculptBrushMode.Paint;
+            _sculptModeBtn.Text = isPaint ? "Paint" : "Add";
+            _sculptModeBtn.SetPressedNoSignal(isPaint);
+        }
+
+        int sizeIdx = sculpt?.BrushSizeIndex ?? 1;
+        for (int i = 0; i < _sculptSizeButtons.Length; i++)
+            _sculptSizeButtons[i].SetPressedNoSignal(i == sizeIdx);
     }
 
     private void OnTimeScaleChanged(float scale, bool paused)
     {
         _pauseBtn.SetPressedNoSignal(paused);
-        _pauseBtn.Text = paused ? "▶" : "⏸";
+        _pauseBtn.Text = paused ? "❄ Frozen" : "Freeze";
         _stepFrameBtn.Visible = paused;
+        if (_freezeBannerPanel != null)
+            _freezeBannerPanel.Visible = paused;
 
         if (paused)
         {
             UiThemeFactory.ApplyAccentButtonStyle(
                 _pauseBtn,
-                UiThemeFactory.AccentVermilion,
-                UiThemeFactory.AccentVermilionHover,
-                Colors.White,
+                new Color(0.14f, 0.72f, 0.94f, 0.95f),
+                new Color(0.24f, 0.84f, 1.00f, 1.0f),
+                new Color(0.04f, 0.08f, 0.12f, 1.0f),
                 6, 8, 5);
         }
         else
