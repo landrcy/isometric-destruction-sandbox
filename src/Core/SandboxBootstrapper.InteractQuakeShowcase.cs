@@ -8,24 +8,30 @@ namespace DestructionSandbox.Core;
 
 /// <summary>
 /// Dedicated 24.0s (576 frames @ 24 fps, 2 parallel chapters of 288f = 12.0s each) showcase verifying:
-///   - Chapter 1 (288f = 12.0s): UNIFIED-COLOR EARTHQUAKE RAVINE &amp; REAL STRUCTURAL OPENING —
-///     Single cohesive ground-matched cubic chasm walls (zero multi-color patches, zero neon);
-///     parts above NEVER disappear: unsupported mini-structures detach 100% intact and fall straight down into
-///     the open -5.25m chasm while structures supported on solid flanks hold &amp; bridge across the opening!
-///   - Chapter 2 (288f = 12.0s): NEW INTERACT TOOL &amp; DRIVABLE VOXEL VEHICLES —
-///     Click Red Sport Sedan with Interact -> Driving Tooltips banner immediately appears -> drive with WASD in
-///     Sandbox View smashing through Glass Wall -> press R to swap into Minecraft-F5-style 3rd-Person Follow Cam
-///     steering &amp; plowing through Wood &amp; Brick Walls -> hop into Fuel Tanker Semi in F5 Follow Cam &amp; smash Concrete!
+///   - Chapter 1 (288f = 12.0s): PLACE MODE &amp; RIGID VOXEL WELDING —
+///     Opens the new Place tab in the HUD, places 100% voxel Ramp, Mini-House, Red Sport Sedan,
+///     Dynamic Structural Steel Battering-Ram Beam, and Explosive Barrels -> switches to Weld ->
+///     welds the Steel Ram + Barrels rigidly onto the Red Sedan (with voxel steel brackets, cooling molten seam &amp; sparks)
+///     + welds a static StructuralSteel voxel bridge between two walls -> hops into the welded War-Sedan with Interact
+///     and rams straight through the Brick Wall &amp; Mini-House!
+///   - Chapter 2 (288f = 12.0s): 100% PURE VOXEL CLASSIC BALLOONS —
+///     Classic teardrop/pear voxel balloons (single solid color per balloon with crisp flat voxel shading)
+///     lifting the Red Sedan, Blue Pickup, Brick Mini-House chunk, and Fuel Tanker Semi!
 /// Triggered via <c>--record-video-interact-quake=&lt;dir&gt;</c> with optional <c>--iq-chapter=&lt;1..2&gt;</c>.
 /// </summary>
 public partial class SandboxBootstrapper
 {
-    private const int IqChapter1Frames = 288; // 12.0s: Unified-Color Ravine & Real Structural Opening (No Disappearing Parts)
-    private const int IqChapter2Frames = 288; // 12.0s: Interact Tool, WASD Driving, R -> Minecraft F5 Follow Cam & Tooltips
+    private const int IqChapter1Frames = 288; // 12.0s: Place Mode + Rigid Voxel Welding + War-Sedan Drive Ram
+    private const int IqChapter2Frames = 288; // 12.0s: 100% Pure Voxel Classic Solid-Color Balloons
     private const int VideoIqTotalFrames = IqChapter1Frames + IqChapter2Frames;
 
     private bool _videoInteractQuakeMode;
     private int _videoIqChapter;
+
+    private RigidBody3D? _scWarSedan;
+    private RigidBody3D? _scRamBeam;
+    private RigidBody3D? _scHoodBarrel;
+    private RigidBody3D? _scRoofBarrel;
 
     private static int GetIqChapterFrameCount(int chapter) => chapter switch
     {
@@ -45,22 +51,20 @@ public partial class SandboxBootstrapper
 
     private void InitializeInteractQuakeShowcase(SandboxServices services)
     {
-        ToolKind initialTool = _videoIqChapter == 2 ? ToolKind.Balloon : ToolKind.Rope;
+        _scWarSedan = null;
+        _scRamBeam = null;
+        _scHoodBarrel = null;
+        _scRoofBarrel = null;
+
+        ToolKind initialTool = _videoIqChapter == 2 ? ToolKind.Balloon : ToolKind.Weld;
         InitializeSingleWeaponShowcaseArena(services, initialTool);
 
-        // Stamp vehicles cleanly in both chapters so Ch1 shows Rope + Ground-Only Towing and Ch2 shows Balloons lifting cars & structures!
         if (services.Structural is IVoxelSandboxEngine voxel && _singleWeaponLayout != null)
         {
             float laneZ = _singleWeaponLayout.GlassWallCenter.Z + 7.2f;
-            if (_videoIqChapter == 1)
+            if (_videoIqChapter == 2)
             {
-                // Line Sedan ahead of Pickup on the left runway for live Voxel Rope towing!
-                voxel.StampVoxelVehicle("sedan", new Vector3(_singleWeaponLayout.GlassWallCenter.X, 0f, laneZ - 1.2f), yawDeg: 270f, spawnEmbeddedFuelCores: false);
-                voxel.StampVoxelVehicle("pickup", new Vector3(_singleWeaponLayout.GlassWallCenter.X, 0f, laneZ + 6.4f), yawDeg: 270f, spawnEmbeddedFuelCores: false);
-            }
-            else
-            {
-                // Space Sedan, Pickup & Fuel Tanker cleanly in front of the arena for multi-colored Balloon lifting!
+                // Space Sedan, Pickup & Fuel Tanker cleanly in front of the arena for pure-voxel Balloon lifting!
                 voxel.StampVoxelVehicle("sedan", new Vector3(_singleWeaponLayout.GlassWallCenter.X, 0f, laneZ), yawDeg: 270f, spawnEmbeddedFuelCores: false);
                 voxel.StampVoxelVehicle("pickup", new Vector3(_singleWeaponLayout.WoodWallCenter.X, 0f, laneZ + 0.4f), yawDeg: 270f, spawnEmbeddedFuelCores: false);
                 voxel.StampVoxelVehicle("tanker", new Vector3(_singleWeaponLayout.BrickWallCenter.X + 2.2f, 0f, laneZ + 4.4f), yawDeg: 270f, spawnEmbeddedFuelCores: true);
@@ -77,129 +81,176 @@ public partial class SandboxBootstrapper
 
         var (chapter, lf) = ResolveIqChapterFrame(f);
         if (chapter == 1)
-            StepIqChapter1VoxelRopeAndGroundTow(services, tc, layout, lf);
+            StepIqChapter1PlaceAndWeld(services, tc, layout, lf);
         else
             StepIqChapter2MultiColorBalloons(services, tc, layout, lf);
     }
 
     // =========================================================================
-    // Chapter 1: Multi-Limb Voxel Rope Tool (Length-Scaled Limbs + Car Towing, Ground-Only!)
+    // Chapter 1: Place Mode (100% Voxel Items) + Rigid Welding + War-Sedan Ram!
     // =========================================================================
-    private void StepIqChapter1VoxelRopeAndGroundTow(
+    private void StepIqChapter1PlaceAndWeld(
         SandboxServices services,
         ToolController tc,
         SingleWeaponShowcaseLayout layout,
         int lf)
     {
-        RopeTool rope = tc.Rope;
+        IVoxelSandboxEngine? voxel = services.Structural as IVoxelSandboxEngine;
+        WeldTool weld = tc.Weld;
         InteractTool interact = tc.Interact;
+        if (voxel == null) return;
 
-        float laneZ = layout.GlassWallCenter.Z + 7.2f;
-        Vector3 sedanPos = new(layout.GlassWallCenter.X, 0.55f, laneZ - 1.2f);
-        Vector3 pickupPos = new(layout.GlassWallCenter.X, 0.65f, laneZ + 6.4f);
+        float laneZ = layout.BrickWallCenter.Z + 8.6f;
+        Vector3 sedanBase = new(layout.BrickWallCenter.X, 0f, laneZ);
+        Vector3 rampBase = new(layout.WoodWallCenter.X, 0f, laneZ - 1.2f);
+        Vector3 bridgeA = ToGdVec(layout.MiniWoodCenter) + new Vector3(1.35f, 2.0f, 0f);
+        Vector3 bridgeB = ToGdVec(layout.MiniBrickCenter) + new Vector3(-1.35f, 2.0f, 0f);
 
-        Vector3 woodRoof = ToGdVec(layout.MiniWoodCenter) + new Vector3(0f, 1.45f, 0f);
-        Vector3 brickRoof = ToGdVec(layout.MiniBrickCenter) + new Vector3(0f, 1.45f, 0f);
-        Vector3 heroTop = ToGdVec(layout.HeroBuildingCenter) + new Vector3(-2.6f, 2.2f, 2.5f);
-        Vector3 concreteTop = ToGdVec(layout.ConcreteWallCenter) + new Vector3(0f, 1.35f, 0f);
-
-        // 0..95: Tie a short voxel rope (between Wood & Brick mini-houses) and a long voxel rope (Hero Building -> Concrete Wall)
-        // to clearly show discrete braided voxel limbs scaling automatically with distance!
         if (lf == 0)
         {
-            services.SetTool(ToolKind.Rope);
+            services.SetMode(SandboxMode.Build);
+            services.SetPlaceAsDynamic(false);
+            services.SetPlaceItem(PlaceableItemKind.Ramp, enterPlaceMode: true);
+            services.SelectedMaterialId = "wood";
             services.SetStressOverlay(false, showToast: false);
-            rope.ClearAllRopes();
+            weld.ClearAllWelds();
             interact.ExitVehicle(showToast: false);
             SetShowcaseBanner(
-                "THICK SOLID-COLOR VOXEL ROPE · FULL 3D COLLISION!",
-                "Uniform Hemp Color · Thick 0.26m Voxel Limbs · Live Collision Against Walls & Falling Props!");
-        }
-        if (lf is >= 8 and <= 24)
-            rope.SetScriptedPreview(woodRoof, brickRoof);
-        if (lf == 25)
-        {
-            rope.ClearScriptedPreview();
-            int limbs1 = rope.ScriptedCreateRope(woodRoof, brickRoof);
-            SetShowcaseBanner(
-                $"THICK SOLID ROPE ({limbs1} LIMBS) · DROPPING ANVIL ONTO ROPE!",
-                "Live Per-Limb Jolt Colliders Physically Catch & Deflect Falling Objects!");
-        }
-        if (lf == 34)
-        {
-            Vector3 dropPos = (woodRoof + brickRoof) * 0.5f + new Vector3(0f, 3.0f, 0f);
-            services.Props?.SpawnProp("drop_weight", dropPos, rotDeg: 18f);
-        }
-        if (lf is >= 48 and <= 62)
-            rope.SetScriptedPreview(heroTop, concreteTop);
-        if (lf == 63)
-        {
-            rope.ClearScriptedPreview();
-            int limbs2 = rope.ScriptedCreateRope(heroTop, concreteTop);
-            SetShowcaseBanner(
-                $"LONG SPAN ({limbs2} LIMBS) · DRAPES OVER SOLID WALLS!",
-                "Voxel Collision Keeps Rope Resting Cleanly Over Solid Roofs & Walls Without Clipping!");
+                "NEW PLACE MODE · PLACE 100% VOXEL STUFF & WELD!",
+                "Place Blocks, Walls, Ramps, Houses, Cars & Props — Static or Dynamic!");
         }
 
-        if (lf <= 95)
+        // 12: Place a Static Wood Voxel Ramp
+        if (lf == 12)
         {
-            float t = SmoothStep01(lf / 95.0f);
-            services.Camera?.FocusOn(
-                new Vector3(Mathf.Lerp(-1.5f, 0.8f, t), 1.6f, Mathf.Lerp(layout.MiniBrickCenter.Z, layout.ConcreteWallCenter.Z - 1.0f, t)),
-                Mathf.Lerp(25.0f, 29.0f, t));
-            return;
+            voxel.StampPlaceableVoxelItem(PlaceableItemKind.Ramp, VoxelMaterial.WoodPlank, rampBase, rotY: 2, asDynamic: false, out _);
+            SetShowcaseBanner(
+                "PLACED VOXEL RAMP & RED SPORT SEDAN!",
+                "Every Placed Object Is 100% Breakable Micro-Voxels!");
         }
 
-        // 96..287: Tie a voxel rope between the Red Sport Sedan (rear bumper) & Blue Pickup Truck (front bumper),
-        // then drive the Red Sedan with Interact (GROUND-ONLY — NO FLYING!) towing the Pickup straight through the Glass Wall!
-        if (lf is >= 96 and <= 116)
+        // 24: Place a 100% Voxel Red Sport Sedan right in front of the Brick Wall (facing -Z, rotY=3 -> yaw=270°)
+        if (lf == 24)
         {
-            rope.SetScriptedPreview(sedanPos + new Vector3(0f, 0.15f, 2.0f), pickupPos + new Vector3(0f, 0.15f, -2.2f));
-            if (lf == 96)
+            services.SetPlaceItem(PlaceableItemKind.Sedan, enterPlaceMode: true);
+            voxel.StampPlaceableVoxelItem(PlaceableItemKind.Sedan, VoxelMaterial.StructuralSteel, sedanBase, rotY: 3, asDynamic: true, out _scWarSedan);
+        }
+
+        // 42: Switch to Dynamic Steel Beam & place a chunky 3.5m Steel Battering Ram right in front of the Sedan!
+        if (lf == 42)
+        {
+            services.SetPlaceAsDynamic(true);
+            services.SelectedMaterialId = "steel";
+            services.SetPlaceItem(PlaceableItemKind.Beam, enterPlaceMode: true);
+            Vector3 ramPos = sedanBase + new Vector3(0f, 0.45f, -2.55f);
+            voxel.StampPlaceableVoxelItem(PlaceableItemKind.Beam, VoxelMaterial.StructuralSteel, ramPos, rotY: 0, asDynamic: true, out _scRamBeam);
+            SetShowcaseBanner(
+                "PLACED DYNAMIC STEEL RAM BEAM & EXPLOSIVE BARRELS!",
+                "Next: Click WELD to Fuse the Ram & Barrels Rigidly Onto the Car!");
+        }
+
+        // 56: Place 2 Voxel Explosive Barrels right on top of the Sedan hood & roof!
+        if (lf == 56)
+        {
+            services.SetPlaceItem(PlaceableItemKind.ExplosiveBarrel, enterPlaceMode: true);
+            voxel.StampPlaceableVoxelItem(PlaceableItemKind.ExplosiveBarrel, VoxelMaterial.StructuralSteel, sedanBase + new Vector3(-0.42f, 1.38f, -0.35f), rotY: 0, asDynamic: true, out _scHoodBarrel);
+            voxel.StampPlaceableVoxelItem(PlaceableItemKind.ExplosiveBarrel, VoxelMaterial.StructuralSteel, sedanBase + new Vector3( 0.42f, 1.38f, -0.35f), rotY: 0, asDynamic: true, out _scRoofBarrel);
+        }
+
+        // 70..84: Preview Weld between Sedan & Steel Battering Ram
+        if (lf == 70)
+        {
+            services.SetPlaceWeldSubMode(true, enterPlaceMode: true);
+            SetShowcaseBanner(
+                "WELD MODE · WELDING STEEL RAM & BARRELS ONTO CAR!",
+                "Click Object A -> Object B: Real Rigid Jolt 6DOF Weld With Voxel Brackets & Sparks!");
+        }
+        if (lf is >= 70 and <= 82)
+            weld.SetScriptedPreview(sedanBase + new Vector3(0f, 0.65f, -1.95f), sedanBase + new Vector3(0f, 0.65f, -2.50f));
+
+        // 83: WELD Steel Ram Beam rigidly to Red Sedan!
+        if (lf == 83)
+        {
+            weld.ClearScriptedPreview();
+            weld.ScriptedCreateWeld(
+                sedanBase + new Vector3(0f, 0.65f, -1.95f),
+                sedanBase + new Vector3(0f, 0.65f, -2.50f),
+                _scWarSedan,
+                _scRamBeam);
+        }
+
+        // 94: WELD both Explosive Barrels rigidly onto the Sedan roof!
+        if (lf == 94)
+        {
+            if (_scWarSedan != null && _scHoodBarrel != null)
             {
-                SetShowcaseBanner(
-                    "TYING THICK SOLID ROPE BETWEEN TWO VEHICLES",
-                    "Click Rear Bumper of Red Sedan -> Front Bumper of Blue Pickup Truck!");
+                Vector3 pA = _scWarSedan.GlobalPosition + new Vector3(-0.42f, 0.52f, -0.35f);
+                Vector3 pB = _scHoodBarrel.GlobalPosition;
+                weld.ScriptedCreateWeld(pA, pB, _scWarSedan, _scHoodBarrel);
+            }
+            if (_scWarSedan != null && _scRoofBarrel != null)
+            {
+                Vector3 pA = _scWarSedan.GlobalPosition + new Vector3(0.42f, 0.52f, -0.35f);
+                Vector3 pB = _scRoofBarrel.GlobalPosition;
+                weld.ScriptedCreateWeld(pA, pB, _scWarSedan, _scRoofBarrel);
             }
         }
-        if (lf == 117)
+
+        // 108: ALSO demonstrate Static <-> Static Voxel Weld Bridge fusing Wood & Brick Mini-Houses with StructuralSteel voxels!
+        if (lf == 108)
         {
-            rope.ClearScriptedPreview();
-            int towLimbs = rope.ScriptedCreateRope(sedanPos + new Vector3(0f, 0.15f, 2.0f), pickupPos + new Vector3(0f, 0.15f, -2.2f));
+            weld.ScriptedCreateWeld(bridgeA, bridgeB);
             SetShowcaseBanner(
-                $"TOW ROPE TIED ({towLimbs} THICK LIMBS) · GROUND-ONLY DRIVING!",
-                "Driving Red Sedan With WASD + SHIFT Boost — Physically Tows the Blue Pickup Behind It!");
+                "STATIC VOXEL WELD STRUT + CUSTOM WELDED WAR-SEDAN!",
+                "Now Hopping Into Our Welded Car With Interact — Watch Everything Stay Welded!");
         }
-        if (lf == 124)
+
+        // 128: Hop into the custom welded War-Sedan and drive straight into the Brick Wall & Brick Mini-House!
+        if (lf == 128 && _scWarSedan != null && GodotObject.IsInstanceValid(_scWarSedan))
         {
             services.SetTool(ToolKind.Interact);
-            interact.ScriptedEnterVehicleAt(sedanPos, showToast: false);
+            interact.ScriptedEnterVehicleAt(_scWarSedan.GlobalPosition, showToast: false);
+            SetShowcaseBanner(
+                "DRIVING CUSTOM WELDED WAR-SEDAN INTO BRICK WALL!",
+                "Steel Battering Ram & Barrels Ride Rigidly Welded to the Car Until Impact!");
         }
-        if (lf is >= 126 and <= 246)
+        if (lf is >= 132 and <= 248)
         {
-            // Drive straight forward & gentle right turn (GROUND-ONLY, zero flying!) pulling the roped Pickup behind!
-            float steer = lf >= 198 ? -0.45f : 0.0f;
-            interact.SetScriptedDriveInput(throttle: 1.0f, steer: steer, handbrake: false, boost: true);
+            interact.SetScriptedDriveInput(throttle: 1.0f, steer: 0f, handbrake: false, boost: true);
         }
-        if (lf >= 247)
+        if (lf >= 249)
         {
             interact.SetScriptedDriveInput(throttle: 0f, steer: 0f, handbrake: true, boost: false);
-            if (lf == 250)
+            if (lf == 252)
             {
                 SetShowcaseBanner(
-                    "SPACE HANDBRAKE · SOLID ROPE WITH FULL COLLISION!",
-                    "Zero Flying Cars — Clean Ground Driving, Thick Solid Rope & Live Collision!");
+                    "100% VOXEL PLACE + WELD SANDBOX!",
+                    "Build Contraptions, Weld Beams & Barrels Onto Cars, and Smash Through Walls!");
             }
         }
 
-        float towT = SmoothStep01((lf - 96) / 185.0f);
-        services.Camera?.FocusOn(
-            new Vector3(Mathf.Lerp(sedanPos.X + 1.5f, sedanPos.X + 4.0f, towT), 1.4f, Mathf.Lerp(laneZ + 2.0f, layout.MiniWoodCenter.Z - 2.0f, towT)),
-            Mathf.Lerp(26.5f, 31.0f, towT));
+        // Smooth camera tracking the build-up and the ramming charge!
+        if (lf <= 125)
+        {
+            float t = SmoothStep01(lf / 125.0f);
+            services.Camera?.FocusOn(
+                new Vector3(Mathf.Lerp(sedanBase.X - 0.8f, sedanBase.X - 0.5f, t), 1.35f, Mathf.Lerp(sedanBase.Z - 0.8f, layout.BrickWallCenter.Z + 3.2f, t)),
+                Mathf.Lerp(21.5f, 25.0f, t));
+        }
+        else
+        {
+            float t = SmoothStep01((lf - 125) / 140.0f);
+            Vector3 trackTarget = (_scWarSedan != null && GodotObject.IsInstanceValid(_scWarSedan))
+                ? _scWarSedan.GlobalPosition
+                : ToGdVec(layout.MiniBrickCenter);
+            services.Camera?.FocusOn(
+                new Vector3(Mathf.Lerp(sedanBase.X, trackTarget.X, t), 1.4f, Mathf.Lerp(layout.BrickWallCenter.Z + 3.2f, trackTarget.Z - 1.5f, t)),
+                Mathf.Lerp(25.0f, 27.5f, t));
+        }
     }
 
     // =========================================================================
-    // Chapter 2: Multi-Colored Classic Balloons (10 Solid Colors With Smooth Shading!)
+    // Chapter 2: 100% Pure Voxel Classic Solid-Color Balloons!
     // =========================================================================
     private void StepIqChapter2MultiColorBalloons(
         SandboxServices services,
@@ -213,7 +264,6 @@ public partial class SandboxBootstrapper
         Vector3 pickupPos = new(layout.WoodWallCenter.X, 1.05f, laneZ + 0.4f);
         Vector3 tankerPos = new(layout.BrickWallCenter.X + 2.2f, 1.65f, laneZ + 4.4f);
         Vector3 brickMiniTop = ToGdVec(layout.MiniBrickCenter) + new Vector3(0f, 1.35f, 0f);
-        Vector3 woodMiniTop = ToGdVec(layout.MiniWoodCenter) + new Vector3(0f, 1.35f, 0f);
 
         if (lf == 0)
         {
@@ -221,63 +271,54 @@ public partial class SandboxBootstrapper
             services.SetStressOverlay(false, showToast: false);
             balloon.ClearAllBalloons();
             tc.Rope.ClearAllRopes();
+            tc.Weld.ClearAllWelds();
             tc.Interact.ExitVehicle(showToast: false);
             SetShowcaseBanner(
-                "CLASSIC SOLID-COLOR BALLOONS · SMOOTH 3D SHADING!",
-                "Plump Teardrop Silhouette · 10 Rich Solid Colors With Soft Natural Shading!");
+                "100% VOXEL CLASSIC BALLOONS · ONE SOLID COLOR EACH!",
+                "Every Balloon Is Built From Pure Crisp Voxels With Natural Voxel-Face Shading!");
         }
 
-        // Phase A (10..80): Attach colorful 5-balloon bouquet to Red Sport Sedan AND single balloons onto Wood Mini-Cabin!
         if (lf == 14)
         {
             balloon.ScriptedAttachBalloons(sedanPos, count: 5);
             SetShowcaseBanner(
-                "5-BALLOON BOUQUET LIFTING THE RED SPORT SEDAN!",
-                "Classic Solid-Color Balloons With Smooth Shading Pull Upward With Real Buoyancy!");
+                "5-BALLOON VOXEL BOUQUET LIFTING THE RED SEDAN!",
+                "Classic Teardrop Silhouette Made 100% of Voxels With Pinched Voxel Tie-Knots!");
         }
-        if (lf == 36)
+        if (lf == 38)
         {
             balloon.ScriptedAttachBalloons(pickupPos, count: 6);
             SetShowcaseBanner(
-                "LIFTING BOTH CARS STRAIGHT INTO THE SKY!",
-                "6 Classic Solid-Color Balloons Hoist the Blue Pickup Truck Right Off the Ground!");
+                "100% VOXEL BALLOONS HOISTING BOTH CARS SKYWARD!",
+                "Pure Solid Colors With Crisp Sunlight Shading — Everything Stays 100% Voxel!");
         }
-        if (lf == 64)
+        if (lf == 68)
         {
-            // Right-click 5-balloon cluster on the Brick Mini-House roof -> rips a brick chunk right off & carries it skyward!
             balloon.ScriptedAttachBalloons(brickMiniTop, count: 5);
             SetShowcaseBanner(
-                "BALLOONS RIPPING A BRICK CHUNK OFF THE HOUSE!",
-                "3+ Balloons on a Static Structure Pull a Voxel Chunk Loose & Float It Skyward!");
+                "VOXEL BALLOONS RIPPING A BRICK CHUNK OFF THE HOUSE!",
+                "3+ Balloons on a Static Structure Pull a Voxel Chunk Loose & Float It Up!");
         }
-        if (lf == 92)
+        if (lf == 98)
         {
-            // Tie 10 colorful balloons (two 5-packs!) onto the massive 5.8-ton Fuel Tanker Semi!
-            balloon.ScriptedAttachBalloons(tankerPos + new Vector3(0f, 0f, -1.8f), count: 5);
-            balloon.ScriptedAttachBalloons(tankerPos + new Vector3(0f, 0f, +2.0f), count: 5);
+            balloon.ScriptedAttachBalloons(tankerPos + new Vector3(0f, 0.35f, -1.5f), count: 5);
+            balloon.ScriptedAttachBalloons(tankerPos + new Vector3(0f, 0.35f,  1.8f), count: 5);
             SetShowcaseBanner(
-                "10 COLORFUL BALLOONS LIFTING THE FUEL TANKER SEMI!",
-                "Every Object Responds to Real Mass-Aware Upward Buoyancy Pull!");
+                "10 VOXEL BALLOONS LIFTING THE FUEL TANKER SEMI!",
+                "Real Mass-Aware Buoyancy Pulling Cars, Brick Chunks & Heavy Trucks Into the Sky!");
         }
-        if (lf == 124)
-        {
-            // Tie a festive bouquet to the Wood Mini-Cabin too!
-            balloon.ScriptedAttachBalloons(woodMiniTop, count: 4);
-        }
-
-        // Phase C (205..287): Press R to POP ALL BALLOONS -> colorful confetti bursts & everything crashes back down!
-        if (lf == 205)
+        if (lf == 216)
         {
             balloon.PopAllBalloons();
             SetShowcaseBanner(
-                "PRESSED [R] · POPPED ALL BALLOONS!",
-                "Colorful Confetti Bursts Mid-Air — Floating Cars, Truck & Brick Chunks Crash Back Down!");
+                "PRESSED [R] · POPPED ALL VOXEL BALLOONS!",
+                "Floating Cars, Truck & Brick Chunks Crash Straight Back Down!");
         }
 
-        float camT = SmoothStep01(lf / 220.0f);
-        float lookY = lf < 205 ? Mathf.Lerp(1.6f, 6.2f, camT) : Mathf.Lerp(6.2f, 2.2f, SmoothStep01((lf - 205) / 55.0f));
+        // Frame slightly closer so every crisp voxel step on the classic balloons is clearly visible!
+        float t = SmoothStep01(lf / 260.0f);
         services.Camera?.FocusOn(
-            new Vector3(Mathf.Lerp(-1.2f, 0.8f, camT), lookY, Mathf.Lerp(laneZ - 1.5f, layout.MiniWoodCenter.Z + 2.5f, camT)),
-            Mathf.Lerp(30.0f, 38.0f, camT));
+            new Vector3(Mathf.Lerp(layout.WoodWallCenter.X - 0.5f, layout.BrickWallCenter.X + 0.5f, t), Mathf.Lerp(2.4f, 4.4f, MathF.Sin(t * MathF.PI)), Mathf.Lerp(laneZ - 0.5f, layout.MiniBrickCenter.Z + 2.5f, t)),
+            Mathf.Lerp(22.5f, 27.5f, t));
     }
 }

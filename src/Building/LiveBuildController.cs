@@ -189,6 +189,9 @@ public partial class LiveBuildController : Node3D, IBuildController
         if (mode == SandboxMode.Tool)
             return;
 
+        if (mode == SandboxMode.Build && services.PlaceWeldSubMode)
+            return;
+
         if (@event is InputEventKey keyEvent && keyEvent.Pressed && !keyEvent.Echo)
         {
             if (IsTextInputFocused())
@@ -253,9 +256,10 @@ public partial class LiveBuildController : Node3D, IBuildController
     public override void _Process(double delta)
     {
         var services = SandboxServices.Instance;
-        if (services == null || services.ActiveMode == SandboxMode.Tool)
+        if (services == null || services.ActiveMode == SandboxMode.Tool || (services.ActiveMode == SandboxMode.Build && services.PlaceWeldSubMode))
         {
             HideAllGhosts();
+            if (_voxelPlaceGhost != null) _voxelPlaceGhost.Visible = false;
             return;
         }
 
@@ -295,10 +299,120 @@ public partial class LiveBuildController : Node3D, IBuildController
         }
     }
 
+    private MeshInstance3D? _voxelPlaceGhost;
+    private BoxMesh? _voxelPlaceGhostBox;
+    private StandardMaterial3D? _voxelPlaceGhostMat;
+
+    private void EnsureVoxelPlaceGhost()
+    {
+        if (_voxelPlaceGhost != null) return;
+        _voxelPlaceGhostBox = new BoxMesh { Size = Vector3.One };
+        _voxelPlaceGhostMat = new StandardMaterial3D
+        {
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            AlbedoColor = new Color(0.22f, 0.86f, 1.0f, 0.36f),
+            EmissionEnabled = true,
+            Emission = new Color(0.18f, 0.78f, 1.0f, 1.0f),
+            EmissionEnergyMultiplier = 0.75f,
+            Roughness = 0.45f,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded
+        };
+        _voxelPlaceGhost = new MeshInstance3D
+        {
+            Name = "VoxelPlaceGhostBox",
+            Mesh = _voxelPlaceGhostBox,
+            MaterialOverride = _voxelPlaceGhostMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            Visible = false
+        };
+        AddChild(_voxelPlaceGhost);
+    }
+
+    private bool TryRaycastVoxelPlaceSurface(
+        SandboxServices services,
+        Camera3D cam,
+        out Vector3 hitPos,
+        out Vector3 hitNormal,
+        out GodotObject? collider)
+    {
+        const uint placeMask = BaseplateLayerBit | StaticStructureLayerBit | (1u << 2) | (1u << 4);
+        if (TryRaycastScene(services, cam, placeMask, out hitPos, out hitNormal, out collider))
+            return true;
+
+        Viewport? vp = GetViewport();
+        if (vp != null)
+        {
+            Vector2 m = vp.GetMousePosition();
+            Vector3 ro = cam.ProjectRayOrigin(m);
+            Vector3 rd = cam.ProjectRayNormal(m);
+            if (MathF.Abs(rd.Y) > 1e-4f)
+            {
+                float t = -ro.Y / rd.Y;
+                if (t > 0.1f && t < RayLengthMeters)
+                {
+                    hitPos = ro + rd * t;
+                    hitPos.Y = 0f;
+                    hitNormal = Vector3.Up;
+                    collider = null;
+                    return true;
+                }
+            }
+        }
+        hitPos = Vector3.Zero;
+        hitNormal = Vector3.Up;
+        collider = null;
+        return false;
+    }
+
     private void UpdateBuildPreview(SandboxServices services, Camera3D cam)
     {
         _blueprintGhostRoot.Visible = false;
         _propGhostRoot.Visible = false;
+
+        if (services.Structural is IVoxelSandboxEngine)
+        {
+            _singleGhostRoot.Visible = false;
+            SetGuideVisible(false);
+            EnsureVoxelPlaceGhost();
+
+            if (!TryRaycastVoxelPlaceSurface(services, cam, out Vector3 hitPos, out Vector3 hitNormal, out GodotObject? collider))
+            {
+                _hasValidTarget = false;
+                if (_voxelPlaceGhost != null) _voxelPlaceGhost.Visible = false;
+                return;
+            }
+
+            PlaceableItemKind kind = services.SelectedPlaceItem;
+            int rotY = NormalizeRotY(services.BuildRotY);
+            bool hitDynamic = collider is RigidBody3D;
+            bool snap = !hitDynamic && !services.PlaceAsDynamic && DestructionSandbox.Tools.PlaceWeldMath.IsStructuralVoxelItem(kind);
+            System.Numerics.Vector3 snappedNum = DestructionSandbox.Tools.PlaceWeldMath.SnapPlacementPosition(
+                new System.Numerics.Vector3(hitPos.X, hitPos.Y, hitPos.Z),
+                new System.Numerics.Vector3(hitNormal.X, hitNormal.Y, hitNormal.Z),
+                kind,
+                rotY,
+                snap);
+            System.Numerics.Vector3 sizeNum = DestructionSandbox.Tools.PlaceWeldMath.GetItemSizeMeters(kind, rotY);
+
+            _hasValidTarget = true;
+            _hoverPropWorldPos = new Vector3(snappedNum.X, snappedNum.Y, snappedNum.Z);
+
+            if (_voxelPlaceGhost != null && _voxelPlaceGhostBox != null && _voxelPlaceGhostMat != null)
+            {
+                _voxelPlaceGhostBox.Size = new Vector3(sizeNum.X, sizeNum.Y, sizeNum.Z);
+                _voxelPlaceGhost.GlobalPosition = _hoverPropWorldPos + new Vector3(0f, sizeNum.Y * 0.5f, 0f);
+                bool willBeDynamic = services.PlaceAsDynamic || hitDynamic || DestructionSandbox.Tools.PlaceWeldMath.IsPropItem(kind);
+                Color tint = willBeDynamic
+                    ? new Color(1.0f, 0.72f, 0.22f, 0.38f)
+                    : new Color(0.22f, 0.88f, 1.0f, 0.36f);
+                _voxelPlaceGhostMat.AlbedoColor = tint;
+                _voxelPlaceGhostMat.Emission = new Color(tint.R, tint.G, tint.B, 1.0f);
+                _voxelPlaceGhost.Visible = true;
+            }
+            return;
+        }
+
+        if (_voxelPlaceGhost != null) _voxelPlaceGhost.Visible = false;
 
         if (!TryResolveBuildGridCell(services, cam, out GridPos cell))
         {
@@ -313,11 +427,11 @@ public partial class LiveBuildController : Node3D, IBuildController
 
         string pieceId = string.IsNullOrWhiteSpace(services.SelectedPieceId) ? "wall" : services.SelectedPieceId;
         string matId = string.IsNullOrWhiteSpace(services.SelectedMaterialId) ? "concrete" : services.SelectedMaterialId;
-        int rotY = NormalizeRotY(services.BuildRotY);
+        int legacyRotY = NormalizeRotY(services.BuildRotY);
 
         if (services.Structural != null)
         {
-            _currentPreviewState = services.Structural.PreviewPlacement(cell, rotY, pieceId, matId, out _currentLoadRatio);
+            _currentPreviewState = services.Structural.PreviewPlacement(cell, legacyRotY, pieceId, matId, out _currentLoadRatio);
         }
         else
         {
@@ -330,10 +444,10 @@ public partial class LiveBuildController : Node3D, IBuildController
 
         Vector3 worldBase = ToGodot(cell.ToWorldBase(GridSizeMeters));
         _singleGhostRoot.Position = worldBase;
-        _singleGhostRoot.Rotation = new Vector3(0f, RotYToRadians(rotY), 0f);
+        _singleGhostRoot.Rotation = new Vector3(0f, RotYToRadians(legacyRotY), 0f);
         _singleGhostRoot.Visible = true;
 
-        UpdateBuildGuides(cell, worldBase, _currentPreviewState, pieceId, rotY);
+        UpdateBuildGuides(cell, worldBase, _currentPreviewState, pieceId, legacyRotY);
     }
 
     private void UpdateBlueprintPreview(SandboxServices services, Camera3D cam)
@@ -417,6 +531,38 @@ public partial class LiveBuildController : Node3D, IBuildController
 
         if (mode == SandboxMode.Build)
         {
+            if (services.Structural is IVoxelSandboxEngine voxel)
+            {
+                if (!TryRaycastVoxelPlaceSurface(services, cam, out Vector3 hitPos, out Vector3 hitNormal, out GodotObject? collider))
+                    return;
+
+                PlaceableItemKind kind = services.SelectedPlaceItem;
+                bool hitDynamic = collider is RigidBody3D;
+                bool asDynamic = services.PlaceAsDynamic || hitDynamic;
+                bool snap = !asDynamic && DestructionSandbox.Tools.PlaceWeldMath.IsStructuralVoxelItem(kind);
+                System.Numerics.Vector3 snappedNum = DestructionSandbox.Tools.PlaceWeldMath.SnapPlacementPosition(
+                    new System.Numerics.Vector3(hitPos.X, hitPos.Y, hitPos.Z),
+                    new System.Numerics.Vector3(hitNormal.X, hitNormal.Y, hitNormal.Z),
+                    kind,
+                    rotY,
+                    snap);
+                Vector3 placePos = new(snappedNum.X, snappedNum.Y, snappedNum.Z);
+                var mat = DestructionSandbox.Tools.PlaceWeldMath.ParseVoxelMaterial(services.SelectedMaterialId);
+
+                int count = voxel.StampPlaceableVoxelItem(kind, mat, placePos, rotY, asDynamic, out _);
+                if (count > 0)
+                {
+                    services.Audio?.PlayBuildSnap(overloaded: false);
+                    string dynTag = (asDynamic || DestructionSandbox.Tools.PlaceWeldMath.IsPropItem(kind)) ? "Dynamic" : "Static";
+                    services.NotifyStatusToast($"Placed {DestructionSandbox.Tools.PlaceWeldMath.GetItemLabel(kind)} ({dynTag}) · Click Weld to join objects");
+                }
+                else
+                {
+                    services.Audio?.PlayUiClick(0.55f);
+                }
+                return;
+            }
+
             if (services.Structural == null) return;
             if (!TryResolveBuildGridCell(services, cam, out GridPos cell)) return;
 
@@ -507,10 +653,32 @@ public partial class LiveBuildController : Node3D, IBuildController
         Camera3D? cam = services.Camera?.Camera ?? GetViewport()?.GetCamera3D();
         if (cam == null || !IsInstanceValid(cam)) return;
 
-        if (!TryRaycastScene(services, cam, StaticStructureLayerBit, out Vector3 hitPos, out Vector3 hitNormal, out GodotObject? collider))
+        if (services.Structural is IVoxelSandboxEngine voxel)
+        {
+            const uint eraseMask = StaticStructureLayerBit | (1u << 2) | (1u << 4);
+            if (!TryRaycastScene(services, cam, eraseMask, out Vector3 hitPos, out Vector3 hitNormal, out GodotObject? hitCol))
+                return;
+
+            if (hitCol is RigidBody3D rb && IsInstanceValid(rb))
+            {
+                rb.QueueFree();
+                services.Audio?.PlayUiClick(0.78f);
+                services.NotifyStatusToast("Removed placed object");
+                return;
+            }
+
+            int erased = voxel.EraseStaticVoxelBox(hitPos - hitNormal * 0.14f, 0.52f);
+            if (erased > 0)
+            {
+                services.Audio?.PlayUiClick(0.82f);
+            }
+            return;
+        }
+
+        if (!TryRaycastScene(services, cam, StaticStructureLayerBit, out Vector3 sHitPos, out Vector3 sHitNormal, out GodotObject? collider))
             return;
 
-        int nodeId = ResolveHitNodeId(services.Structural, hitPos, hitNormal, collider);
+        int nodeId = ResolveHitNodeId(services.Structural, sHitPos, sHitNormal, collider);
         if (nodeId < 0)
             return;
 

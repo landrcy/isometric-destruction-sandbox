@@ -55,7 +55,28 @@ public enum ToolKind
     Sledgehammer = 21,
     Interact = 22,
     Rope = 23,
-    Balloon = 24
+    Balloon = 24,
+    Weld = 25
+}
+
+/// <summary>
+/// 100% voxel-built placeable items available inside Place Mode (blocks, structural parts, mini-houses, vehicles, and props).
+/// </summary>
+public enum PlaceableItemKind
+{
+    Cube = 0,
+    Wall = 1,
+    Pillar = 2,
+    Beam = 3,
+    Slab = 4,
+    Ramp = 5,
+    MiniHouse = 6,
+    Sedan = 7,
+    Pickup = 8,
+    FuelTanker = 9,
+    ExplosiveBarrel = 10,
+    SteelAnvil = 11,
+    FuelTank = 12
 }
 
 public enum VoxelVehicleKind

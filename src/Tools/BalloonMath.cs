@@ -137,4 +137,63 @@ public static class BalloonMath
 
         return next;
     }
+
+    public const float VoxelBalloonCellSize = 0.105f;
+
+    /// <summary>
+    /// Generates a 100% pure 3D voxel grid for a classic plump teardrop/pear balloon silhouette
+    /// (pinched voxel tie-knot at y=0 -> tapered lower body -> wide plump upper belly -> rounded voxel crown).
+    /// Returns a 3D occupancy array [X, Y, Z] centered on X/Z with Y starting at 0.
+    /// </summary>
+    public static bool[,,] GenerateVoxelBalloonGrid(out int sizeX, out int sizeY, out int sizeZ, out int solidCount)
+    {
+        // Per-layer radius in voxel units for an unmistakable classic teardrop balloon silhouette!
+        // y=0: tie-knot; y=1: pinched neck; y=2..11: classic pear/teardrop balloon dome!
+        ReadOnlySpan<float> layerRadii =
+        [
+            1.10f, // y=0  flared tie-knot base (5-voxel cross)
+            0.55f, // y=1  pinched tie-neck (center voxel)
+            1.85f, // y=2  lower taper
+            2.95f, // y=3  expanding lower belly
+            3.85f, // y=4  mid-lower belly
+            4.55f, // y=5  wide mid belly
+            4.95f, // y=6  widest plump upper-mid belly!
+            4.95f, // y=7  plump upper belly
+            4.65f, // y=8  upper dome
+            4.05f, // y=9  rounding shoulder
+            3.10f, // y=10 upper crown
+            1.95f  // y=11 top cap
+        ];
+
+        const int halfXZ = 5;
+        sizeX = halfXZ * 2 + 1;    // 11 voxels (~1.15m wide)
+        sizeY = layerRadii.Length; // 12 voxels (~1.26m tall)
+        sizeZ = halfXZ * 2 + 1;    // 11 voxels
+        var grid = new bool[sizeX, sizeY, sizeZ];
+        solidCount = 0;
+
+        for (int y = 0; y < sizeY; y++)
+        {
+            float r = layerRadii[y];
+            float r2 = r * r;
+            for (int z = 0; z < sizeZ; z++)
+            {
+                float dz = z - halfXZ;
+                for (int x = 0; x < sizeX; x++)
+                {
+                    float dx = x - halfXZ;
+                    bool inside = y == 0
+                        ? (MathF.Abs(dx) + MathF.Abs(dz) <= 1.01f) // crisp 5-voxel cross tie-knot
+                        : (dx * dx + dz * dz <= r2);
+                    if (inside)
+                    {
+                        grid[x, y, z] = true;
+                        solidCount++;
+                    }
+                }
+            }
+        }
+
+        return grid;
+    }
 }

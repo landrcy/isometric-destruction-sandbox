@@ -232,6 +232,21 @@ public interface IVoxelSandboxEngine : IStructuralEngine
         VoxelVehicleKind kind,
         out float speedLossFraction);
 
+    /// <summary>Stamps any 100% voxel Place Mode item (static structure, dynamic physics voxel block, drivable vehicle, or voxel prop).</summary>
+    int StampPlaceableVoxelItem(
+        PlaceableItemKind kind,
+        DestructionSandbox.Voxel.VoxelMaterial material,
+        Vector3 worldBasePos,
+        int rotY,
+        bool asDynamic,
+        out RigidBody3D? spawnedBody);
+
+    /// <summary>Stamps a 100% breakable StructuralSteel micro-voxel weld strut physically fusing two static voxel points.</summary>
+    int StampVoxelWeldBridge(Vector3 pointA, Vector3 pointB);
+
+    /// <summary>Erases a compact box of static voxels around worldCenter (Place Mode right-click undo/remove) with lossless rewind.</summary>
+    int EraseStaticVoxelBox(Vector3 worldCenter, float halfExtentMeters = 0.55f);
+
     int TotalSolidVoxels { get; }
     int ActiveVoxelIslandCount { get; }
     int WholeBricksPoppedCount { get; }

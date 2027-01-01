@@ -45,5 +45,6 @@
     <Compile Include="../src/Tools/VehicleDriveMath.cs" LinkBase="Engine/Tools" />
     <Compile Include="../src/Tools/RopeMath.cs" LinkBase="Engine/Tools" />
     <Compile Include="../src/Tools/BalloonMath.cs" LinkBase="Engine/Tools" />
+    <Compile Include="../src/Tools/PlaceWeldMath.cs" LinkBase="Engine/Tools" />
   </ItemGroup>
 </Project>

@@ -35,6 +35,9 @@ public partial class SandboxServices : Node
     public string SelectedPropId { get; set; } = "explosive_barrel";
     public string SelectedBlueprintName { get; set; } = "office_tower";
     public int BuildRotY { get; set; } = 0;
+    public PlaceableItemKind SelectedPlaceItem { get; private set; } = PlaceableItemKind.Cube;
+    public bool PlaceAsDynamic { get; private set; }
+    public bool PlaceWeldSubMode { get; private set; }
 
     public static readonly float[] SlowMoPresets = [0.1f, 0.25f, 0.5f, 1.0f];
 
@@ -61,6 +64,7 @@ public partial class SandboxServices : Node
     public event Action<QualityPreset, bool>? QualityApplied;
     public event Action<SandboxMode>? ModeChanged;
     public event Action<ToolKind>? ToolChanged;
+    public event Action? PlaceStateChanged;
     public event Action<bool>? StressOverlayChanged;
     public event Action<bool>? SlowMoChanged;
     public event Action<float, bool>? TimeScaleChanged;
@@ -69,6 +73,30 @@ public partial class SandboxServices : Node
     public event Action<string>? StatusToastRequested;
     public event Action<bool, VoxelVehicleKind, VehicleCameraMode, float>? VehicleDriveStateChanged;
     public void NotifyStatusToast(string message) => StatusToastRequested?.Invoke(message);
+
+    public void SetPlaceItem(PlaceableItemKind item, bool enterPlaceMode = true)
+    {
+        SelectedPlaceItem = item;
+        PlaceWeldSubMode = false;
+        if (enterPlaceMode && ActiveMode != SandboxMode.Build)
+            SetMode(SandboxMode.Build);
+        PlaceStateChanged?.Invoke();
+    }
+
+    public void SetPlaceAsDynamic(bool dynamic)
+    {
+        if (PlaceAsDynamic == dynamic) return;
+        PlaceAsDynamic = dynamic;
+        PlaceStateChanged?.Invoke();
+    }
+
+    public void SetPlaceWeldSubMode(bool weldActive, bool enterPlaceMode = true)
+    {
+        PlaceWeldSubMode = weldActive;
+        if (enterPlaceMode && ActiveMode != SandboxMode.Build)
+            SetMode(SandboxMode.Build);
+        PlaceStateChanged?.Invoke();
+    }
 
     public void UpdateVehicleDriveState(bool driving, VoxelVehicleKind kind, VehicleCameraMode camMode, float speedKmh)
     {

@@ -44,6 +44,7 @@ public partial class ToolController : Node3D
     private InteractTool _interactTool = null!;
     private RopeTool _ropeTool = null!;
     private BalloonTool _balloonTool = null!;
+    private WeldTool _weldTool = null!;
 
     private IDemolitionTool? _activeHandler;
     private PropManager? _boundPropManager;
@@ -69,6 +70,7 @@ public partial class ToolController : Node3D
     public InteractTool Interact => _interactTool;
     public RopeTool Rope => _ropeTool;
     public BalloonTool Balloon => _balloonTool;
+    public WeldTool Weld => _weldTool;
     public int ArmedC4Count => (_c4Tool?.ArmedCount ?? 0) + (_barrelTool?.PlacedBarrelCount ?? 0);
     public event Action<int>? ArmedC4CountChanged;
 
@@ -104,6 +106,7 @@ public partial class ToolController : Node3D
         _interactTool = new InteractTool();
         _ropeTool = new RopeTool();
         _balloonTool = new BalloonTool();
+        _weldTool = new WeldTool();
 
         RegisterTool(_cannonTool);
         RegisterTool(_c4Tool);
@@ -130,6 +133,7 @@ public partial class ToolController : Node3D
         RegisterTool(_interactTool);
         RegisterTool(_ropeTool);
         RegisterTool(_balloonTool);
+        RegisterTool(_weldTool);
 
         _c4Tool.ArmedCountChanged += OnC4CountChanged;
         _barrelTool.PlacedBarrelCountChanged += OnC4CountChanged;
@@ -139,6 +143,7 @@ public partial class ToolController : Node3D
         {
             services.ModeChanged += OnModeChanged;
             services.ToolChanged += OnToolChanged;
+            services.PlaceStateChanged += OnPlaceStateChanged;
             SyncActiveTool(services.ActiveMode, services.ActiveTool);
             TryBindPropManager();
         }
@@ -165,6 +170,7 @@ public partial class ToolController : Node3D
         {
             services.ModeChanged -= OnModeChanged;
             services.ToolChanged -= OnToolChanged;
+            services.PlaceStateChanged -= OnPlaceStateChanged;
         }
     }
 
@@ -203,11 +209,19 @@ public partial class ToolController : Node3D
             SyncActiveTool(services.ActiveMode, tool);
     }
 
+    private void OnPlaceStateChanged()
+    {
+        var services = SandboxServices.Instance;
+        if (services != null)
+            SyncActiveTool(services.ActiveMode, services.ActiveTool);
+    }
+
     private void SyncActiveTool(SandboxMode mode, ToolKind kind)
     {
-        IDemolitionTool? next = (mode == SandboxMode.Tool && _tools.TryGetValue(kind, out var t))
-            ? t
-            : null;
+        bool placeWeldActive = mode == SandboxMode.Build && (SandboxServices.Instance?.PlaceWeldSubMode ?? false);
+        IDemolitionTool? next = placeWeldActive
+            ? _weldTool
+            : (mode == SandboxMode.Tool && _tools.TryGetValue(kind, out var t) ? t : null);
 
         if (ReferenceEquals(_activeHandler, next))
             return;
@@ -247,6 +261,7 @@ public partial class ToolController : Node3D
         _gravityWellTool?.ClearAllWells();
         _ropeTool?.ClearAllRopes();
         _balloonTool?.ClearAllBalloons();
+        _weldTool?.ClearAllWelds();
     }
 
     /// <summary>
@@ -350,7 +365,8 @@ public partial class ToolController : Node3D
             return;
         }
 
-        if (services.ActiveMode != SandboxMode.Tool)
+        bool placeWeldActive = services.ActiveMode == SandboxMode.Build && services.PlaceWeldSubMode;
+        if (services.ActiveMode != SandboxMode.Tool && !placeWeldActive)
             return;
 
         // Quick-select focused voxel tools 1..0 (Barrel, Fire, Anvil, Water, God Hand, Dynamite, Antimatter, C4, Molotov, Plasma Saw)

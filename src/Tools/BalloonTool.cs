@@ -563,7 +563,7 @@ public partial class BalloonTool : Node3D, IDemolitionTool
     private void EnsureSharedVisuals()
     {
         if (_sharedBalloonMesh == null)
-            _sharedBalloonMesh = BuildClassicBalloonMesh();
+            _sharedBalloonMesh = BuildVoxelClassicBalloonMesh();
         if (_sharedStringSegMesh == null)
             _sharedStringSegMesh = BuildVoxelStringSegMesh();
         if (_paletteMaterials == null)
@@ -576,83 +576,67 @@ public partial class BalloonTool : Node3D, IDemolitionTool
                 {
                     VertexColorUseAsAlbedo = false,
                     AlbedoColor = new Color(c.R, c.G, c.B, 1.0f),
-                    Roughness = 0.36f,
+                    Roughness = 0.42f,
                     Metallic = 0.0f,
-                    MetallicSpecular = 0.45f
+                    MetallicSpecular = 0.35f
                 };
             }
         }
     }
 
     /// <summary>
-    /// Builds a clean, classic plump teardrop/pear balloon silhouette (pinched tie-knot at Y=0 -> rounded dome at Y=1.24m)
-    /// with smooth radial normals so each balloon reads as ONE pure rich solid color with soft natural 3D shading!
+    /// Builds a 100% pure micro-voxel classic teardrop/pear balloon (pinched voxel tie-knot at Y=0 -> plump voxel dome)
+    /// by emitting only exposed exterior voxel faces with crisp flat voxel normals so each balloon is 100% voxel-built
+    /// in ONE rich solid color with clean natural sunlight shading!
     /// </summary>
-    private static ArrayMesh BuildClassicBalloonMesh()
+    private static ArrayMesh BuildVoxelClassicBalloonMesh()
     {
+        bool[,,] grid = BalloonMath.GenerateVoxelBalloonGrid(out int sx, out int sy, out int sz, out _);
+        float v = BalloonMath.VoxelBalloonCellSize;
+        float halfX = sx * 0.5f * v;
+        float halfZ = sz * 0.5f * v;
+
+        bool IsSolid(int x, int y, int z) =>
+            x >= 0 && x < sx && y >= 0 && y < sy && z >= 0 && z < sz && grid[x, y, z];
+
         var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Triangles);
-        st.SetSmoothGroup(0);
 
-        // Classic balloon profile (Y height, radial width): flared tie-knot -> pinched neck -> plump pear dome -> smooth crown
-        (float Y, float R)[] profile =
-        [
-            (0.000f, 0.000f), // bottom center of knot
-            (0.015f, 0.085f), // tie-knot skirt flare
-            (0.075f, 0.042f), // pinched tie-neck
-            (0.145f, 0.145f), // lower taper
-            (0.260f, 0.275f),
-            (0.410f, 0.395f),
-            (0.575f, 0.480f),
-            (0.745f, 0.525f), // widest plump upper-mid belly!
-            (0.905f, 0.510f),
-            (1.045f, 0.435f),
-            (1.150f, 0.305f),
-            (1.220f, 0.155f),
-            (1.250f, 0.000f)  // smooth top crown pole
-        ];
-
-        const int radialSegs = 20;
-        int ringCount = profile.Length;
-
-        for (int r = 0; r < ringCount - 1; r++)
+        for (int y = 0; y < sy; y++)
         {
-            float y0 = profile[r].Y;
-            float rad0 = profile[r].R;
-            float y1 = profile[r + 1].Y;
-            float rad1 = profile[r + 1].R;
-
-            for (int s = 0; s < radialSegs; s++)
+            float y0 = y * v;
+            float y1 = y0 + v;
+            for (int z = 0; z < sz; z++)
             {
-                float a0 = (s / (float)radialSegs) * MathF.Tau;
-                float a1 = ((s + 1) / (float)radialSegs) * MathF.Tau;
-                float c0 = MathF.Cos(a0), s0 = MathF.Sin(a0);
-                float c1 = MathF.Cos(a1), s1 = MathF.Sin(a1);
+                float z0 = z * v - halfZ;
+                float z1 = z0 + v;
+                for (int x = 0; x < sx; x++)
+                {
+                    if (!grid[x, y, z]) continue;
+                    float x0 = x * v - halfX;
+                    float x1 = x0 + v;
 
-                Vector3 p00 = new(c0 * rad0, y0, s0 * rad0);
-                Vector3 p10 = new(c1 * rad0, y0, s1 * rad0);
-                Vector3 p01 = new(c0 * rad1, y1, s0 * rad1);
-                Vector3 p11 = new(c1 * rad1, y1, s1 * rad1);
+                    Vector3 p000 = new(x0, y0, z0);
+                    Vector3 p100 = new(x1, y0, z0);
+                    Vector3 p110 = new(x1, y1, z0);
+                    Vector3 p010 = new(x0, y1, z0);
+                    Vector3 p001 = new(x0, y0, z1);
+                    Vector3 p101 = new(x1, y0, z1);
+                    Vector3 p111 = new(x1, y1, z1);
+                    Vector3 p011 = new(x0, y1, z1);
 
-                if (rad0 > 1e-4f && rad1 > 1e-4f)
-                {
-                    // Godot 4 CW front-face winding: Cross(c - a, b - a) points outward
-                    st.AddVertex(p00); st.AddVertex(p11); st.AddVertex(p01);
-                    st.AddVertex(p00); st.AddVertex(p10); st.AddVertex(p11);
-                }
-                else if (rad0 <= 1e-4f)
-                {
-                    st.AddVertex(p00); st.AddVertex(p11); st.AddVertex(p01);
-                }
-                else
-                {
-                    st.AddVertex(p00); st.AddVertex(p10); st.AddVertex(p01);
+                    // Emit only exposed exterior voxel faces with crisp Godot 4 CW outward winding
+                    if (!IsSolid(x, y, z + 1)) AddQuad(st, p001, p101, p111, p011, Colors.White); // +Z
+                    if (!IsSolid(x, y, z - 1)) AddQuad(st, p100, p000, p010, p110, Colors.White); // -Z
+                    if (!IsSolid(x, y + 1, z)) AddQuad(st, p010, p011, p111, p110, Colors.White); // +Y
+                    if (!IsSolid(x, y - 1, z)) AddQuad(st, p001, p000, p100, p101, Colors.White); // -Y
+                    if (!IsSolid(x + 1, y, z)) AddQuad(st, p101, p100, p110, p111, Colors.White); // +X
+                    if (!IsSolid(x - 1, y, z)) AddQuad(st, p000, p001, p011, p010, Colors.White); // -X
                 }
             }
         }
 
         st.GenerateNormals();
-        st.Index();
         return st.Commit();
     }
 

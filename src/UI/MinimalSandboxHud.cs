@@ -55,6 +55,9 @@ public partial class MinimalSandboxHud : CanvasLayer
     private Control _toolsRow = null!;
 
     private readonly Dictionary<string, Button> _pieceButtons = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<PlaceableItemKind, Button> _placeItemButtons = new();
+    private Button _placeDynamicBtn = null!;
+    private Button _placeWeldBtn = null!;
     private HBoxContainer _materialSwatchContainer = null!;
     private readonly Dictionary<string, Button> _materialButtons = new(StringComparer.OrdinalIgnoreCase);
     private Button _rotateButton = null!;
@@ -162,6 +165,7 @@ public partial class MinimalSandboxHud : CanvasLayer
         {
             svc.ModeChanged += OnModeChanged;
             svc.ToolChanged += OnToolChanged;
+            svc.PlaceStateChanged += UpdatePlaceModeVisuals;
             svc.TimeScaleChanged += OnTimeScaleChanged;
             svc.StressOverlayChanged += OnStressOverlayChanged;
             svc.MapChanged += OnMapChanged;
@@ -206,6 +210,7 @@ public partial class MinimalSandboxHud : CanvasLayer
         {
             svc.ModeChanged -= OnModeChanged;
             svc.ToolChanged -= OnToolChanged;
+            svc.PlaceStateChanged -= UpdatePlaceModeVisuals;
             svc.TimeScaleChanged -= OnTimeScaleChanged;
             svc.StressOverlayChanged -= OnStressOverlayChanged;
             svc.MapChanged -= OnMapChanged;
@@ -821,10 +826,10 @@ public partial class MinimalSandboxHud : CanvasLayer
 
         (SandboxMode Mode, string Label, string Tip)[] modes =
         [
-            (SandboxMode.Build, "Build", "Live physics piece snapping with instant stress preview"),
+            (SandboxMode.Build, "Place", "Place Mode: place 100% voxel blocks, walls, ramps, houses, cars & props, and Weld stuff together!"),
             (SandboxMode.PrebuiltStamp, "Prebuilts", "Stamp starter or custom JSON blueprints & manage arenas"),
             (SandboxMode.PropPlace, "Props", "Place explosive barrels, fuel tanks, and drop-weights"),
-            (SandboxMode.Tool, "Tools", "Focused voxel demolition weapons: [1] Explosive Barrel, [2] Spawn Fire, [3] Metal Anvil")
+            (SandboxMode.Tool, "Tools", "Focused voxel demolition weapons & physics tools")
         ];
 
         foreach (var (mode, label, tip) in modes)
@@ -845,7 +850,7 @@ public partial class MinimalSandboxHud : CanvasLayer
             modeRow.AddChild(btn);
         }
 
-        // Right-aligned Build context controls (Materials + Rotate + Y-Slice) & armed barrel alert badge
+        // Right-aligned Place Mode context controls (Materials + Static/Dynamic + Rotate + Y-Slice)
         var spacer = new Control
         {
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
@@ -862,6 +867,16 @@ public partial class MinimalSandboxHud : CanvasLayer
         _materialSwatchContainer.AddThemeConstantOverride("separation", 3);
         _buildMetaStrip.AddChild(_materialSwatchContainer);
         _buildMetaStrip.AddChild(UiThemeFactory.CreateHairlineVDivider(18f));
+
+        // Static vs Dynamic toggle for Place Mode voxel blocks/beams/walls!
+        _placeDynamicBtn = UiThemeFactory.CreatePillButton("Static", true, "Toggle placing blocks as Static structures vs Dynamic physics pieces (great for welding onto cars!)", 11, 8, 4);
+        _placeDynamicBtn.Pressed += () =>
+        {
+            if (Services == null) return;
+            Services.SetPlaceAsDynamic(!Services.PlaceAsDynamic);
+            Services.Audio?.PlayUiClick(Services.PlaceAsDynamic ? 1.15f : 0.96f);
+        };
+        _buildMetaStrip.AddChild(_placeDynamicBtn);
 
         // Rotate R button
         _rotateButton = UiThemeFactory.CreatePillButton("R 0°", false, "Rotate piece 90° clockwise (R)", 11, 7, 4);
@@ -916,25 +931,60 @@ public partial class MinimalSandboxHud : CanvasLayer
 
     private Control BuildBuildRow()
     {
-        var row = new HBoxContainer();
+        var row = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
         row.AddThemeConstantOverride("separation", 3);
 
-        // All 13 Architectural Pieces in one clean compact strip (zero scroll, zero overlap)
-        var addedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (id, shortLabel) in OrderedPieces)
+        (PlaceableItemKind Kind, string Label, string Tip, Color Swatch)[] items =
+        [
+            (PlaceableItemKind.Cube,            "Cube",    "1×1×1m solid voxel cube (LMB place · RMB erase · R rotate)", new Color(0.64f, 0.72f, 0.80f)),
+            (PlaceableItemKind.Wall,            "Wall",    "3×2.5×0.5m voxel wall", new Color(0.76f, 0.44f, 0.34f)),
+            (PlaceableItemKind.Pillar,          "Pillar",  "0.75×3m voxel support column", new Color(0.78f, 0.78f, 0.76f)),
+            (PlaceableItemKind.Beam,            "Beam",    "3.5m voxel structural girder / battering ram (awesome welded to cars!)", new Color(0.46f, 0.54f, 0.64f)),
+            (PlaceableItemKind.Slab,            "Slab",    "3×3m voxel floor / bridge deck", new Color(0.70f, 0.72f, 0.74f)),
+            (PlaceableItemKind.Ramp,            "Ramp",    "3×1.5m drivable stepped voxel ramp", new Color(0.72f, 0.58f, 0.40f)),
+            (PlaceableItemKind.MiniHouse,       "House",   "Breakable voxel mini-house with windows & doorway", new Color(0.84f, 0.54f, 0.36f)),
+            (PlaceableItemKind.Sedan,           "Sedan",   "100% voxel Red Sport Sedan (drivable with Interact!)", new Color(0.88f, 0.22f, 0.24f)),
+            (PlaceableItemKind.Pickup,          "Pickup",  "100% voxel Blue Pickup Truck (drivable with Interact!)", new Color(0.22f, 0.50f, 0.88f)),
+            (PlaceableItemKind.FuelTanker,      "Tanker",  "100% voxel Fuel Tanker Semi-Truck", new Color(0.80f, 0.84f, 0.88f)),
+            (PlaceableItemKind.ExplosiveBarrel, "Barrel",  "Voxel Explosive Barrel (weld onto cars or walls!)", UiThemeFactory.AccentVermilion),
+            (PlaceableItemKind.SteelAnvil,      "Anvil",   "3.5-Ton Voxel Steel Anvil", new Color(0.46f, 0.50f, 0.56f)),
+            (PlaceableItemKind.FuelTank,        "Fuel",    "Pressurized Voxel Fuel Tank", UiThemeFactory.AccentAmber)
+        ];
+
+        for (int i = 0; i < items.Length; i++)
         {
-            addedIds.Add(id);
-            row.AddChild(CreatePieceDockButton(id, shortLabel));
+            if (i == 7 || i == 10)
+                row.AddChild(UiThemeFactory.CreateHairlineVDivider(18f));
+
+            var item = items[i];
+            var k = item.Kind;
+            var btn = UiThemeFactory.CreatePillButton(item.Label, true, item.Tip, 11, 6, 4);
+            btn.Icon = UiThemeFactory.BuildSwatchTexture(item.Swatch, 8);
+            btn.Pressed += () =>
+            {
+                Services?.SetPlaceItem(k, enterPlaceMode: true);
+                Services?.Audio?.PlayUiClick(1.06f);
+            };
+            _placeItemButtons[k] = btn;
+            row.AddChild(btn);
         }
 
-        if (Services != null)
+        row.AddChild(UiThemeFactory.CreateHairlineVDivider(18f));
+
+        // Rigid Weld Mode right inside Place Mode!
+        _placeWeldBtn = UiThemeFactory.CreatePillButton(
+            "Weld",
+            true,
+            "Click Object A -> Object B to rigidly weld stuff together! (Cars + Beams + Barrels + Static Voxel Bridges · RMB cuts weld)",
+            11, 9, 4);
+        _placeWeldBtn.Icon = UiThemeFactory.BuildSwatchTexture(new Color(1.0f, 0.66f, 0.14f, 1.0f), 8);
+        _placeWeldBtn.Pressed += () =>
         {
-            foreach (var kv in Services.Catalog.Pieces)
-            {
-                if (!addedIds.Add(kv.Key)) continue;
-                row.AddChild(CreatePieceDockButton(kv.Key, kv.Value.DisplayName));
-            }
-        }
+            if (Services == null) return;
+            Services.SetPlaceWeldSubMode(!Services.PlaceWeldSubMode, enterPlaceMode: true);
+            Services.Audio?.PlayUiClick(1.18f);
+        };
+        row.AddChild(_placeWeldBtn);
 
         return row;
     }
@@ -1184,8 +1234,15 @@ public partial class MinimalSandboxHud : CanvasLayer
             (
                 ToolKind.Balloon,
                 "Balloon",
-                "Left-click to tie a bright multi-colored voxel balloon that pulls upward! Right-click ties a 5-balloon bouquet (floats cars, barrels & rips chunks skyward) · R pops all",
+                "Left-click to tie a bright solid-color voxel balloon that pulls upward! Right-click ties a 5-balloon bouquet (floats cars, barrels & rips chunks skyward) · R pops all",
                 new Color(0.98f, 0.34f, 0.62f, 1.0f),
+                1
+            ),
+            (
+                ToolKind.Weld,
+                "Weld",
+                "Click Object A -> Object B to rigidly weld stuff together! Joins cars, beams, barrels, rubble & static voxel steel bridges · Right-click cuts nearest weld",
+                new Color(1.0f, 0.66f, 0.14f, 1.0f),
                 1
             )
         ];
@@ -2124,8 +2181,28 @@ public partial class MinimalSandboxHud : CanvasLayer
         UpdatePropSelectionVisuals();
         UpdateAnvilTierVisuals();
         UpdateWaterModeVisuals();
+        UpdatePlaceModeVisuals();
         SyncWindVisuals();
         UpdateArmedC4Badges(QueryArmedC4Count());
+    }
+
+    private void UpdatePlaceModeVisuals()
+    {
+        var svc = Services;
+        if (svc == null) return;
+
+        bool weldActive = svc.PlaceWeldSubMode;
+        foreach (var kv in _placeItemButtons)
+            kv.Value.SetPressedNoSignal(!weldActive && kv.Key == svc.SelectedPlaceItem);
+
+        if (_placeWeldBtn != null)
+            _placeWeldBtn.SetPressedNoSignal(weldActive);
+
+        if (_placeDynamicBtn != null)
+        {
+            _placeDynamicBtn.SetPressedNoSignal(svc.PlaceAsDynamic);
+            _placeDynamicBtn.Text = svc.PlaceAsDynamic ? "Dynamic" : "Static";
+        }
     }
 
     private void OnModeChanged(SandboxMode mode)
@@ -2139,6 +2216,7 @@ public partial class MinimalSandboxHud : CanvasLayer
         _propsRow.Visible = mode == SandboxMode.PropPlace;
         _toolsRow.Visible = mode == SandboxMode.Tool;
 
+        UpdatePlaceModeVisuals();
         UpdateArmedC4Badges(Math.Max(0, _lastArmedC4Count));
         QueueResponsiveLayout();
     }

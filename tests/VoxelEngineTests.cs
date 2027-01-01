@@ -2609,6 +2609,131 @@ public static class VoxelEngineTests
 
             return $"colors={seen.Count}, barrel1Lift={barrelLift:F1}m/s2, sedan4Lift={sedanLift4:F1}m/s2, ceilingLift={ceilingLift:F1}m/s2, tether={tetherDist:F2}/3.20m";
         });
+
+        runner.Run(Suite, "BalloonTool_PureVoxelClassicSilhouette_TieKnotAndConnectedShape", () =>
+        {
+            bool[,,] grid = DestructionSandbox.Tools.BalloonMath.GenerateVoxelBalloonGrid(
+                out int sx, out int sy, out int sz, out int solidCount);
+
+            Assert.Greater(solidCount, 400, $"Pure voxel classic balloon must contain rich micro-voxel volume (got {solidCount})");
+
+            int countLayer(int y)
+            {
+                int c = 0;
+                for (int z = 0; z < sz; z++)
+                    for (int x = 0; x < sx; x++)
+                        if (grid[x, y, z]) c++;
+                return c;
+            }
+
+            int knotCount = countLayer(0);
+            int neckCount = countLayer(1);
+            int bellyCount = countLayer(6);
+            int crownCount = countLayer(sy - 1);
+
+            Assert.True(knotCount > neckCount && bellyCount > knotCount * 8 && crownCount < bellyCount,
+                $"Voxel balloon must form pinched tie-knot -> plump belly -> rounded crown (knot={knotCount}, neck={neckCount}, belly={bellyCount}, crown={crownCount})");
+
+            // Verify 100% 6-connected voxel silhouette (0 floating sub-voxels)
+            var visited = new bool[sx, sy, sz];
+            var q = new Queue<(int X, int Y, int Z)>();
+            int cx = sx / 2, cz = sz / 2;
+            Assert.True(grid[cx, 0, cz], "Center tie-knot voxel must be solid");
+            visited[cx, 0, cz] = true;
+            q.Enqueue((cx, 0, cz));
+            int reached = 0;
+            (int dx, int dy, int dz)[] dirs = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
+            while (q.Count > 0)
+            {
+                var (x, y, z) = q.Dequeue();
+                reached++;
+                foreach (var (dx, dy, dz) in dirs)
+                {
+                    int nx = x + dx, ny = y + dy, nz = z + dz;
+                    if (nx >= 0 && nx < sx && ny >= 0 && ny < sy && nz >= 0 && nz < sz &&
+                        grid[nx, ny, nz] && !visited[nx, ny, nz])
+                    {
+                        visited[nx, ny, nz] = true;
+                        q.Enqueue((nx, ny, nz));
+                    }
+                }
+            }
+            Assert.Equal(solidCount, reached, $"Every voxel in classic balloon silhouette must be 6-connected ({reached}/{solidCount})");
+
+            return $"voxels={solidCount} ({sx}x{sy}x{sz}), knot={knotCount}->neck={neckCount}->belly={bellyCount}->crown={crownCount}, 100% connected";
+        });
+
+        runner.Run(Suite, "PlaceMode_AllVoxelItems_StaticZeroFloating_DynamicClusters_AndRewind", () =>
+        {
+            var world = new VoxelWorldCore();
+            var detached = new List<DetachedVoxelCluster>();
+            int totalStamped = 0;
+
+            DestructionSandbox.Data.PlaceableItemKind[] structItems =
+            [
+                DestructionSandbox.Data.PlaceableItemKind.Cube,
+                DestructionSandbox.Data.PlaceableItemKind.Wall,
+                DestructionSandbox.Data.PlaceableItemKind.Pillar,
+                DestructionSandbox.Data.PlaceableItemKind.Beam,
+                DestructionSandbox.Data.PlaceableItemKind.Slab,
+                DestructionSandbox.Data.PlaceableItemKind.Ramp,
+                DestructionSandbox.Data.PlaceableItemKind.MiniHouse
+            ];
+
+            for (int i = 0; i < structItems.Length; i++)
+            {
+                var pos = new Vector3(i * 5.0f, 0f, 0f);
+                int n = DestructionSandbox.Tools.PlaceWeldMath.StampPlaceableIntoWorld(
+                    world, structItems[i], VoxelMaterial.Brick, pos, rotY: i % 4, recordMutation: true, simTime: 1.0f);
+                Assert.Greater(n, 200, $"{structItems[i]} must stamp rich micro-voxel geometry (got {n})");
+                totalStamped += n;
+
+                // Also verify dynamic cluster generation produces valid physics mass & voxel array
+                DetachedVoxelCluster dyn = DestructionSandbox.Tools.PlaceWeldMath.CreateDynamicPlaceableCluster(
+                    structItems[i], VoxelMaterial.StructuralSteel, pos + new Vector3(0f, 2f, 6f), rotY: i % 4);
+                Assert.Equal(n, dyn.Voxels.Length, $"Dynamic cluster for {structItems[i]} must match static voxel count");
+                Assert.Greater(dyn.TotalMassKg, 40f, $"Dynamic {structItems[i]} must have realistic steel mass (got {dyn.TotalMassKg:F1} kg)");
+            }
+
+            int floating = VoxelStructuralSolver.SolveConnectivity(world, null, 1.0f, detached);
+            Assert.Equal(0, floating, $"All 7 ground-placed voxel items must have 0 floating voxels (found {floating})");
+
+            // Rewind to t=0.5s removes 100% of placed static items cleanly
+            world.CommitAtTime(0.5f);
+            Assert.Equal(0, world.SolidVoxelCount, "Time Rewind must cleanly undo all static placed voxel items");
+
+            return $"7 structural voxel items stamped={totalStamped:N0} vox (0 floating, all dynamic clusters valid, 100% rewind)";
+        });
+
+        runner.Run(Suite, "WeldTool_StaticVoxelSteelBridge_FusesSeparateStructures_AndRewind", () =>
+        {
+            var world = new VoxelWorldCore();
+
+            // Left grounded brick pillar at X=0, Y=0..3m
+            DestructionSandbox.Tools.PlaceWeldMath.StampPlaceableIntoWorld(
+                world, DestructionSandbox.Data.PlaceableItemKind.Pillar, VoxelMaterial.Brick, new Vector3(0f, 0f, 0f), 0, false, 0f);
+
+            // Right elevated floating cube at X=2.2m, Y=2.0..3.0m (disconnected until welded!)
+            DestructionSandbox.Tools.PlaceWeldMath.StampPlaceableIntoWorld(
+                world, DestructionSandbox.Data.PlaceableItemKind.Cube, VoxelMaterial.Brick, new Vector3(2.2f, 2.0f, 0f), 0, false, 0f);
+
+            int baseVoxels = world.SolidVoxelCount;
+
+            // Weld them together with a real StructuralSteel micro-voxel weld bridge!
+            int weldVox = DestructionSandbox.Tools.PlaceWeldMath.StampStaticVoxelWeldBridge(
+                world, new Vector3(0.25f, 2.4f, 0f), new Vector3(1.85f, 2.4f, 0f), simTime: 1.0f, recordMutation: true);
+            Assert.Greater(weldVox, 40, $"Static voxel weld strut must stamp solid StructuralSteel micro-voxels (got {weldVox})");
+
+            var detached = new List<DetachedVoxelCluster>();
+            int floatingAfterWeld = VoxelStructuralSolver.SolveConnectivity(world, null, 1.0f, detached);
+            Assert.Equal(0, floatingAfterWeld, $"Welded elevated cube must stay 100% supported via steel voxel weld strut (detached={floatingAfterWeld})");
+
+            // Lossless rewind removes the weld strut cleanly
+            world.CommitAtTime(0.5f);
+            Assert.Equal(baseVoxels, world.SolidVoxelCount, "Rewind must cleanly remove the stamped steel weld strut");
+
+            return $"weldStrut={weldVox} StructuralSteel vox, floatingAfterWeld=0, 100% rewind";
+        });
     }
 }
 

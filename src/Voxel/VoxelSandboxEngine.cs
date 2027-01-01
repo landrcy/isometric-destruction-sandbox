@@ -1291,6 +1291,132 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         return res.VoxelsPlaced;
     }
 
+    public int StampPlaceableVoxelItem(
+        PlaceableItemKind kind,
+        VoxelMaterial material,
+        Vector3 worldBasePos,
+        int rotY,
+        bool asDynamic,
+        out RigidBody3D? spawnedBody)
+    {
+        spawnedBody = null;
+        if (IsRewindingNow())
+            return 0;
+
+        float yawDeg = (((rotY % 4) + 4) % 4) * 90f;
+
+        // 1. Voxel Interactive Props (Barrel, Steel Anvil, Fuel Tank)
+        if (DestructionSandbox.Tools.PlaceWeldMath.IsPropItem(kind))
+        {
+            string propId = DestructionSandbox.Tools.PlaceWeldMath.GetPropId(kind);
+            Node3D? prop = SandboxServices.Instance?.Props?.SpawnProp(propId, worldBasePos + new Vector3(0f, 0.06f, 0f), yawDeg);
+            spawnedBody = prop as RigidBody3D;
+            return prop != null ? 1 : 0;
+        }
+
+        // 2. 100% Breakable & Drivable Voxel Vehicles (Sedan, Pickup, Fuel Tanker)
+        if (DestructionSandbox.Tools.PlaceWeldMath.IsVehicleItem(kind))
+        {
+            string vehKind = DestructionSandbox.Tools.PlaceWeldMath.GetVehicleKindId(kind);
+            bool withCores = kind == PlaceableItemKind.FuelTanker;
+            int vox = StampVoxelVehicle(vehKind, worldBasePos, yawDeg, spawnEmbeddedFuelCores: withCores);
+            if (vox > 0 && asDynamic)
+            {
+                spawnedBody = TryAcquireDrivableVehicle(worldBasePos + new Vector3(0f, 0.7f, 0f), Vector3.Up, null, out _);
+            }
+            return vox;
+        }
+
+        // 3. Dynamic Physics Voxel Items (Cube, Wall, Pillar, Beam, Slab, Ramp, MiniHouse)
+        if (asDynamic)
+        {
+            DetachedVoxelCluster cluster = DestructionSandbox.Tools.PlaceWeldMath.CreateDynamicPlaceableCluster(
+                kind, material, ToNum(worldBasePos), rotY);
+            if (cluster.Voxels.Length == 0)
+                return 0;
+
+            _clusterScratch.Clear();
+            _clusterScratch.Add(cluster);
+            VoxelIslandBody? island = SpawnIslandsFromClusters(_clusterScratch);
+            _clusterScratch.Clear();
+            spawnedBody = island;
+            return island != null ? cluster.Voxels.Length : 0;
+        }
+
+        // 4. Static Breakable Micro-Voxel Structures (Full Lossless Rewind + Connectivity)
+        bool record = _simTime > 0.05f;
+        int placed = DestructionSandbox.Tools.PlaceWeldMath.StampPlaceableIntoWorld(
+            World, kind, material, ToNum(worldBasePos), rotY, record, _simTime);
+
+        if (placed > 0)
+        {
+            RebuildDirtyChunks(48);
+            OccupancyDirty = true;
+            _pressureSolveRequested = true;
+        }
+
+        return placed;
+    }
+
+    public int StampVoxelWeldBridge(Vector3 pointA, Vector3 pointB)
+    {
+        if (IsRewindingNow())
+            return 0;
+
+        bool record = _simTime > 0.05f;
+        int stamped = DestructionSandbox.Tools.PlaceWeldMath.StampStaticVoxelWeldBridge(
+            World, ToNum(pointA), ToNum(pointB), _simTime, record);
+
+        if (stamped > 0)
+        {
+            RebuildDirtyChunks(32);
+            OccupancyDirty = true;
+            _pressureSolveRequested = true;
+        }
+
+        return stamped;
+    }
+
+    public int EraseStaticVoxelBox(Vector3 worldCenter, float halfExtentMeters = 0.55f)
+    {
+        if (IsRewindingNow())
+            return 0;
+
+        int r = Math.Clamp((int)MathF.Ceiling(halfExtentMeters / VoxelConstants.VoxelSize), 1, 10);
+        int cx = (int)MathF.Floor(worldCenter.X / VoxelConstants.VoxelSize);
+        int cy = (int)MathF.Floor(worldCenter.Y / VoxelConstants.VoxelSize);
+        int cz = (int)MathF.Floor(worldCenter.Z / VoxelConstants.VoxelSize);
+
+        bool record = _simTime > 0.05f;
+        int removed = 0;
+        for (int dy = -r; dy <= r; dy++)
+        {
+            int wy = cy + dy;
+            if (wy < 0) continue;
+            for (int dz = -r; dz <= r; dz++)
+            {
+                for (int dx = -r; dx <= r; dx++)
+                {
+                    var wc = new VoxelCoord(cx + dx, wy, cz + dz);
+                    VoxelCell c = World.GetVoxel(wc);
+                    if (c.IsAir) continue;
+                    // Never erase preset terrain floor layer below Y=0
+                    World.SetVoxel(wc, VoxelCell.Air, record, _simTime);
+                    removed++;
+                }
+            }
+        }
+
+        if (removed > 0)
+        {
+            RebuildDirtyChunks(32);
+            OccupancyDirty = true;
+            _pressureSolveRequested = true;
+        }
+
+        return removed;
+    }
+
     public bool TryDetectVehicleAt(
         Vector3 worldPos,
         Vector3 surfaceNormal,
