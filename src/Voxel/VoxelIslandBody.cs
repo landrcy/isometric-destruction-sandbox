@@ -192,9 +192,9 @@ public partial class VoxelIslandBody : RigidBody3D
 
         Name = $"VoxelIsland_{bodyId}";
         Mass = Mathf.Max(0.8f, cluster.TotalMassKg);
-        ContinuousCd = Voxels.Length <= 48;
+        ContinuousCd = !IsTinyLooseRubble && Voxels.Length <= 24;
         ContactMonitor = true;
-        MaxContactsReported = 6;
+        MaxContactsReported = 3;
         CanSleep = true;
         LinearDamp = 0.04f;
         AngularDamp = 0.08f;

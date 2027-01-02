@@ -305,46 +305,46 @@ public sealed class SandboxDataCatalog
             MeshPath = "res://assets/meshes/intact/drop_weight.glb"
         };
 
-        // 4 Graphics & Simulation Quality Tiers (Hard floor >= 30 FPS on good PC)
+        // 4 Graphics & Simulation Quality Tiers (Fast 60+ FPS defaults; baked voxel AO replaces heavy SSAO on Low/Med/High)
         cat.QualityPresets[QualityTier.Low] = new QualityPreset
         {
             Tier = QualityTier.Low,
             MaxWaterParticles = 5000, WaterSolverIterations = 2, WaterBlurPasses = 1,
             WaterRefraction = false, WaterFoam = false, WaterCaustics = false,
-            MaxActiveShards = 200, MaxStaticRubble = 400,
-            MaxFireSmokeParticles = 2000, MaxDynamicFireLights = 0, ShadowCastingFireLights = 0,
+            MaxActiveShards = 140, MaxStaticRubble = 300,
+            MaxFireSmokeParticles = 1200, MaxDynamicFireLights = 0, ShadowCastingFireLights = 0,
             ShadowMapSize = 1024, ShadowCascades = 2,
-            EnableSsao = false, EnableSsil = false, EnableTaa = false, EnableGlow = true
+            EnableSsao = false, EnableSsil = false, EnableTaa = false, EnableGlow = false
         };
         cat.QualityPresets[QualityTier.Medium] = new QualityPreset
         {
             Tier = QualityTier.Medium,
-            MaxWaterParticles = 15000, WaterSolverIterations = 2, WaterBlurPasses = 2,
+            MaxWaterParticles = 9000, WaterSolverIterations = 2, WaterBlurPasses = 2,
             WaterRefraction = true, WaterFoam = false, WaterCaustics = false,
-            MaxActiveShards = 350, MaxStaticRubble = 700,
-            MaxFireSmokeParticles = 6000, MaxDynamicFireLights = 2, ShadowCastingFireLights = 0,
-            ShadowMapSize = 2048, ShadowCascades = 3,
-            EnableSsao = true, EnableSsil = false, EnableTaa = false, EnableGlow = true
+            MaxActiveShards = 220, MaxStaticRubble = 500,
+            MaxFireSmokeParticles = 3000, MaxDynamicFireLights = 1, ShadowCastingFireLights = 0,
+            ShadowMapSize = 1536, ShadowCascades = 2,
+            EnableSsao = false, EnableSsil = false, EnableTaa = false, EnableGlow = true
         };
         cat.QualityPresets[QualityTier.High] = new QualityPreset
         {
             Tier = QualityTier.High,
-            MaxWaterParticles = 30000, WaterSolverIterations = 3, WaterBlurPasses = 3,
+            MaxWaterParticles = 14000, WaterSolverIterations = 2, WaterBlurPasses = 3,
             WaterRefraction = true, WaterFoam = true, WaterCaustics = false,
-            MaxActiveShards = 500, MaxStaticRubble = 1000,
-            MaxFireSmokeParticles = 14000, MaxDynamicFireLights = 4, ShadowCastingFireLights = 0,
-            ShadowMapSize = 4096, ShadowCascades = 4,
-            EnableSsao = true, EnableSsil = false, EnableTaa = true, EnableGlow = true
+            MaxActiveShards = 300, MaxStaticRubble = 750,
+            MaxFireSmokeParticles = 6000, MaxDynamicFireLights = 2, ShadowCastingFireLights = 0,
+            ShadowMapSize = 2048, ShadowCascades = 2,
+            EnableSsao = false, EnableSsil = false, EnableTaa = false, EnableGlow = true
         };
         cat.QualityPresets[QualityTier.Ultra] = new QualityPreset
         {
             Tier = QualityTier.Ultra,
-            MaxWaterParticles = 60000, WaterSolverIterations = 4, WaterBlurPasses = 4,
+            MaxWaterParticles = 30000, WaterSolverIterations = 3, WaterBlurPasses = 4,
             WaterRefraction = true, WaterFoam = true, WaterCaustics = true,
-            MaxActiveShards = 800, MaxStaticRubble = 1500,
-            MaxFireSmokeParticles = 30000, MaxDynamicFireLights = 8, ShadowCastingFireLights = 2,
+            MaxActiveShards = 550, MaxStaticRubble = 1200,
+            MaxFireSmokeParticles = 16000, MaxDynamicFireLights = 6, ShadowCastingFireLights = 1,
             ShadowMapSize = 4096, ShadowCascades = 4,
-            EnableSsao = true, EnableSsil = true, EnableTaa = true, EnableGlow = true
+            EnableSsao = true, EnableSsil = false, EnableTaa = true, EnableGlow = true
         };
 
         return cat;

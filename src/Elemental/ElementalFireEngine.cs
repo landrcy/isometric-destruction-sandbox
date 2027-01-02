@@ -92,6 +92,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
     private bool _clustersDirty;
     private float _steamActivityDecay;
     private float _puddleVoxelIgniteTimer;
+    private float _pyroUploadAccum;
     private uint _rngState = 0x9E3779B9u;
     private FractureDustSystem _fractureDust = null!;
     private BurningLiquidSystem _burningLiquid = null!;
@@ -293,7 +294,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
                 }
             }
 
-            // 5. Advance the 3D Navier-Stokes volumetric solver & upload dirty RGBAHalf ImageTexture3D
+            // 5. Advance the 3D Navier-Stokes volumetric solver & upload dirty RGBAHalf ImageTexture3D (throttled to ~24 Hz)
             bool stepped = _pyro.Advance(
                 dt,
                 _core.CurrentWind,
@@ -303,8 +304,13 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             );
             if (stepped || _volumeDirty)
             {
-                UploadPyroVolumeTexture();
-                _volumeDirty = false;
+                _pyroUploadAccum += dt;
+                if (_pyroUploadAccum >= 0.041f || _volumeDirty)
+                {
+                    UploadPyroVolumeTexture();
+                    _volumeDirty = false;
+                    _pyroUploadAccum = 0f;
+                }
             }
 
             // 6. Emit ultra-fine 2-4cm hot micro-embers only (zero smoke/flame circles!)
@@ -782,21 +788,21 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         // Volumetric raymarch step count & Jacobi iterations per quality tier
         int raySteps = _effectiveQuality.Tier switch
         {
-            QualityTier.Low => 44,
-            QualityTier.Medium => 58,
-            QualityTier.High => 72,
-            QualityTier.Ultra => 92,
-            _ => 72
+            QualityTier.Low => 32,
+            QualityTier.Medium => 40,
+            QualityTier.High => 48,
+            QualityTier.Ultra => 72,
+            _ => 48
         };
         if (_governorThrottled)
-            raySteps = Math.Max(40, (int)(raySteps * 0.80f));
+            raySteps = Math.Max(28, (int)(raySteps * 0.78f));
 
         string adapterName = RenderingServer.GetVideoAdapterName() ?? string.Empty;
         if (adapterName.Contains("llvmpipe", StringComparison.OrdinalIgnoreCase) ||
             adapterName.Contains("lavapipe", StringComparison.OrdinalIgnoreCase) ||
             adapterName.Contains("swiftshader", StringComparison.OrdinalIgnoreCase))
         {
-            raySteps = Math.Min(raySteps, 56);
+            raySteps = Math.Min(raySteps, 44);
         }
 
         _raymarchMaterial?.SetShaderParameter("u_step_count", raySteps);
@@ -805,11 +811,11 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         {
             _pyro.JacobiIterations = _effectiveQuality.Tier switch
             {
-                QualityTier.Low => 4,
-                QualityTier.Medium => 5,
-                QualityTier.High => 6,
-                QualityTier.Ultra => 8,
-                _ => 6
+                QualityTier.Low => 3,
+                QualityTier.Medium => 4,
+                QualityTier.High => 4,
+                QualityTier.Ultra => 6,
+                _ => 4
             };
         }
 

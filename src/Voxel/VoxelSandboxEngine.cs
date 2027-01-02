@@ -146,7 +146,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     private readonly Dictionary<VoxelCoord, float> _macroStressMap = new(2048);
     private readonly Dictionary<VoxelCoord, int> _macroStressBuckets = new(2048);
 
-    private int _maxActiveIslands = 550;
+    private int _maxActiveIslands = 300;
     private bool _governorThrottled;
     private int _nextIslandBodyId = 300_000;
     private bool _stressOverlayEnabled;
@@ -156,6 +156,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     private bool _wasRewinding;
     private float _pressureTimer;
     private bool _pressureSolveRequested;
+    private ulong _lastPressureLoadHash;
     private float _fireStepAccum;
     private float _pruneTimer;
     private int _ticksWithoutExternalLoad;
@@ -282,15 +283,22 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             _fireStepAccum = 0f;
         }
 
-        // 3. Periodic weight & structural pressure solve (0.20s cadence when resting loads or structural edits exist)
+        // 3. Periodic weight & structural pressure solve (only when structural edits happen or heavy loads actually move!)
         _pressureTimer += dt;
         if (_pressureTimer >= PressureSolveIntervalSec)
         {
             _pressureTimer = 0f;
-            if (_pressureSolveRequested || _latestExternalLoads.Count > 0 || HasHeavyElevatedIslands())
+            ulong loadHash = ComputeHeavyLoadSignature();
+            bool loadsChanged = loadHash != _lastPressureLoadHash;
+            if (_pressureSolveRequested || (loadsChanged && loadHash != 0UL))
             {
                 _pressureSolveRequested = false;
+                _lastPressureLoadHash = loadHash;
                 RunWeightAndPressureSolve();
+            }
+            else if (loadsChanged)
+            {
+                _lastPressureLoadHash = 0UL;
             }
         }
 
@@ -3760,8 +3768,20 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         }
     }
 
-    private bool HasHeavyElevatedIslands()
+    private ulong ComputeHeavyLoadSignature()
     {
+        ulong hash = 0UL;
+        for (int i = 0; i < _latestExternalLoads.Count; i++)
+        {
+            ExternalWeightLoad load = _latestExternalLoads[i];
+            int qx = (int)MathF.Round(load.WorldCenter.X * 2.0f);
+            int qy = (int)MathF.Round(load.WorldCenter.Y * 2.0f);
+            int qz = (int)MathF.Round(load.WorldCenter.Z * 2.0f);
+            int qf = (int)MathF.Round(load.WeightNewtons * 0.01f);
+            ulong item = ((ulong)(uint)qx * 73856093UL) ^ ((ulong)(uint)qy * 19349663UL) ^ ((ulong)(uint)qz * 83492791UL) ^ ((ulong)(uint)qf * 2654435761UL);
+            hash ^= item + 0x9E3779B97F4A7C15UL + (hash << 6) + (hash >> 2);
+        }
+
         for (int i = 0; i < _islands.Count; i++)
         {
             VoxelIslandBody island = _islands[i];
@@ -3771,10 +3791,15 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                 island.GlobalPosition.Y >= HeavyIslandLoadMinY &&
                 island.LinearVelocity.LengthSquared() < 4.0f)
             {
-                return true;
+                Vector3 pos = island.GlobalPosition;
+                int qx = (int)MathF.Round(pos.X * 2.0f);
+                int qy = (int)MathF.Round(pos.Y * 2.0f);
+                int qz = (int)MathF.Round(pos.Z * 2.0f);
+                ulong item = ((ulong)(uint)island.IslandBodyId * 2654435761UL) ^ ((ulong)(uint)qx * 73856093UL) ^ ((ulong)(uint)qy * 19349663UL) ^ ((ulong)(uint)qz * 83492791UL);
+                hash ^= item + 0x9E3779B97F4A7C15UL + (hash << 6) + (hash >> 2);
             }
         }
-        return false;
+        return hash;
     }
 
     private void RunWeightAndPressureSolve()
@@ -4209,14 +4234,14 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         _governorThrottled = governorThrottled;
         _maxActiveIslands = preset.Tier switch
         {
-            QualityTier.Low => 280,
-            QualityTier.Medium => 400,
-            QualityTier.High => 550,
-            QualityTier.Ultra => 750,
-            _ => 550
+            QualityTier.Low => 160,
+            QualityTier.Medium => 220,
+            QualityTier.High => 300,
+            QualityTier.Ultra => 500,
+            _ => 300
         };
         if (governorThrottled)
-            _maxActiveIslands = Math.Max(220, (_maxActiveIslands * 3) / 4);
+            _maxActiveIslands = Math.Max(140, (_maxActiveIslands * 3) / 4);
 
         EnforceIslandSafetyCap();
     }

@@ -731,7 +731,7 @@ public partial class SandboxBootstrapper : Node3D
                 TonemapMode = Godot.Environment.ToneMapper.Agx,
                 TonemapExposure = 1.06f,
                 TonemapWhite = 6.0f,
-                SsaoEnabled = true,
+                SsaoEnabled = false,
                 SsaoRadius = 1.8f,
                 SsaoIntensity = 1.65f,
                 SsaoPower = 1.65f,
@@ -769,8 +769,8 @@ public partial class SandboxBootstrapper : Node3D
                 ShadowBias = 0.035f,
                 ShadowNormalBias = 1.25f,
                 ShadowBlur = 0.9f,
-                DirectionalShadowMode = DirectionalLight3D.ShadowMode.Parallel4Splits,
-                DirectionalShadowMaxDistance = 280.0f
+                DirectionalShadowMode = DirectionalLight3D.ShadowMode.Parallel2Splits,
+                DirectionalShadowMaxDistance = 240.0f
             };
             AddChild(sun);
         }

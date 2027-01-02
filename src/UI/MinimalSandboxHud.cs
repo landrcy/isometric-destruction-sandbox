@@ -132,6 +132,7 @@ public partial class MinimalSandboxHud : CanvasLayer
     private readonly Dictionary<LightingPresetKind, Button> _lightingButtons = new();
     private readonly Dictionary<CameraLensMode, Button> _lensButtons = new();
     private Button _stressViewBtn = null!;
+    private Button? _muteAudioBtn;
     private readonly Dictionary<DestructionSandbox.Voxel.SandboxMapKind, Button> _mapButtons = new();
 
     // Runtime sync & ToolController loose binding
@@ -439,6 +440,19 @@ public partial class MinimalSandboxHud : CanvasLayer
         if (keyEvt.IsActionPressed("toggle_hud") || keyEvt.Keycode == Key.H)
         {
             svc.ToggleHudVisible();
+            GetViewport()?.SetInputAsHandled();
+            return;
+        }
+
+        if (keyEvt.Keycode == Key.F2 && svc.Audio != null)
+        {
+            bool muted = svc.Audio.ToggleMuted();
+            if (_muteAudioBtn != null)
+            {
+                _muteAudioBtn.Text = muted ? "Muted" : "SFX";
+                _muteAudioBtn.SetPressedNoSignal(muted);
+            }
+            ShowToast(muted ? "Audio Muted (F2)" : "Audio Unmuted (F2)");
             GetViewport()?.SetInputAsHandled();
             return;
         }
@@ -1771,6 +1785,16 @@ public partial class MinimalSandboxHud : CanvasLayer
             pillRow.AddChild(sBtn);
         }
 
+        _muteAudioBtn = UiThemeFactory.CreatePillButton("SFX", true, "Mute / Unmute Sound Effects (F2)", 11, 8, 5);
+        _muteAudioBtn.Pressed += () =>
+        {
+            if (Services?.Audio == null) return;
+            bool muted = Services.Audio.ToggleMuted();
+            _muteAudioBtn.Text = muted ? "Muted" : "SFX";
+            _muteAudioBtn.SetPressedNoSignal(muted);
+            ShowToast(muted ? "Audio Muted (F2)" : "Audio Unmuted (F2)");
+        };
+
         _customizerBtn = UiThemeFactory.CreatePillButton("F1", true, "Open Live Engine Customizer Drawer (F1)", 11, 9, 5);
         _customizerBtn.Pressed += () => Services?.ToggleCustomizer();
 
@@ -1781,7 +1805,6 @@ public partial class MinimalSandboxHud : CanvasLayer
             CloseAllPopovers();
             _helpPopover.Visible = next;
             _helpBtn.SetPressedNoSignal(next);
-            Services?.Audio?.PlayUiClick(1.08f);
             QueueResponsiveLayout();
         };
 
@@ -1792,11 +1815,11 @@ public partial class MinimalSandboxHud : CanvasLayer
             CloseAllPopovers();
             _utilityPopover.Visible = next;
             _utilityBtn.SetPressedNoSignal(next);
-            Services?.Audio?.PlayUiClick(1.04f);
             QueueResponsiveLayout();
         };
 
         pillRow.AddChild(UiThemeFactory.CreateHairlineVDivider(18f));
+        pillRow.AddChild(_muteAudioBtn);
         pillRow.AddChild(_customizerBtn);
         pillRow.AddChild(_helpBtn);
         pillRow.AddChild(_utilityBtn);

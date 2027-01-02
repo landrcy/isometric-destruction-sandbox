@@ -1,7 +1,7 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
 
-// Teardown / Houdini Architectural Render PBR shader for greedy-meshed 0.125m micro-voxels.
+// Fast Architectural PBR shader for greedy-meshed 0.125m micro-voxels.
 // Channel contracts matched 1:1 with VoxelGreedyMesher.cs & VoxelMeshBridge.cs:
 //   COLOR.rgb  = per-brick/plank/voxel sRGB albedo (converted to linear below)
 //   COLOR.a    = baked 4-neighbor corner Ambient Occlusion [0.42..1.0]
@@ -12,6 +12,9 @@ render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_sc
 //   CUSTOM0.g  = effective surface metallic  [0..1]
 //   CUSTOM0.b  = char level normalized       [0..1]
 //   CUSTOM0.a  = state flag (0.00=normal, 0.35=stressed, 0.70=burning, 1.00=burning+stressed)
+//
+// Performance-optimized: uses fast face-projected 2D noise (~6x fewer ALU ops than 3D fbm3 +
+// 4-tap finite-difference 3D normal gradients) and zero-cost dFdx/dFdy micro-bump relief.
 
 global uniform float u_slice_y;
 global uniform float u_stress_view;
@@ -31,52 +34,41 @@ varying vec2 v_uv2;
 varying float v_cam_dist;
 
 vec3 srgb_to_linear(vec3 c) {
-	vec3 lo = c / 12.92;
-	vec3 hi = pow((c + vec3(0.055)) / 1.055, vec3(2.4));
-	return mix(lo, hi, step(vec3(0.04045), c));
+	// Fast accurate sRGB -> linear approximation (avoids per-pixel branching)
+	return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
 }
 
-float hash31(vec3 p) {
-	p = fract(p * 0.1031);
-	p += dot(p, p.yzx + 33.33);
-	return fract((p.x + p.y) * p.z);
+float hash21(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
 }
 
-float noise3(vec3 p) {
-	vec3 i = floor(p);
-	vec3 f = fract(p);
+float noise2(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
-
-	float n000 = hash31(i + vec3(0.0, 0.0, 0.0));
-	float n100 = hash31(i + vec3(1.0, 0.0, 0.0));
-	float n010 = hash31(i + vec3(0.0, 1.0, 0.0));
-	float n110 = hash31(i + vec3(1.0, 1.0, 0.0));
-	float n001 = hash31(i + vec3(0.0, 0.0, 1.0));
-	float n101 = hash31(i + vec3(1.0, 0.0, 1.0));
-	float n011 = hash31(i + vec3(0.0, 1.0, 1.0));
-	float n111 = hash31(i + vec3(1.0, 1.0, 1.0));
-
-	float nx00 = mix(n000, n100, f.x);
-	float nx10 = mix(n010, n110, f.x);
-	float nx01 = mix(n001, n101, f.x);
-	float nx11 = mix(n011, n111, f.x);
-	float nxy0 = mix(nx00, nx10, f.y);
-	float nxy1 = mix(nx01, nx11, f.y);
-	return mix(nxy0, nxy1, f.z);
+	float a = hash21(i);
+	float b = hash21(i + vec2(1.0, 0.0));
+	float c = hash21(i + vec2(0.0, 1.0));
+	float d = hash21(i + vec2(1.0, 1.0));
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-float fbm3(vec3 p) {
-	return noise3(p) * 0.58 + noise3(p * 2.13 + vec3(3.1, 1.7, 5.3)) * 0.28 + noise3(p * 4.41 + vec3(7.9, 4.1, 2.3)) * 0.14;
+// Fast 2-octave 2D FBM (8 hash21 calls vs 24 hash31 calls in 3D fbm3)
+float fbm2(vec2 p) {
+	return noise2(p) * 0.65 + noise2(p * 2.17 + vec2(4.1, 2.7)) * 0.35;
 }
 
-vec3 micro_normal_grad(vec3 p, vec3 scale) {
-	float e = 0.12;
-	vec3 sp = p * scale;
-	float c = noise3(sp);
-	float gx = noise3(sp + vec3(e, 0.0, 0.0)) - c;
-	float gy = noise3(sp + vec3(0.0, e, 0.0)) - c;
-	float gz = noise3(sp + vec3(0.0, 0.0, e)) - c;
-	return vec3(gx, gy, gz);
+// Axis-aligned face projection in chunk/island local space (100% locked -> zero swimming!)
+vec2 face_local_coords(vec3 lp, vec3 ln) {
+	vec3 an = abs(ln);
+	if (an.y >= an.x && an.y >= an.z) {
+		return lp.xz + vec2(lp.y * 0.37, -lp.y * 0.29);
+	} else if (an.x >= an.z) {
+		return lp.zy + vec2(lp.x * 0.31, -lp.x * 0.23);
+	}
+	return lp.xy + vec2(lp.z * 0.27, -lp.z * 0.33);
 }
 
 // 5-stop vivid engineering stress heatmap (Blue Safe -> Emerald -> Gold -> Orange -> Pulsing Crimson)
@@ -134,13 +126,13 @@ void fragment() {
 	float nyquist_fade = clamp(1.0 - max(fw.x, fw.y) * 2.1, 0.0, 1.0);
 
 	float mat_bevel_scale = 1.0;
-	if (mat_id == 18) { // LeafFoliage: very soft bevels so canopies read organic & lush
+	if (mat_id == 18) { // LeafFoliage
 		mat_bevel_scale = 0.24;
-	} else if (mat_id == 15) { // GrassTop: gentle organic meadow turf bevels
+	} else if (mat_id == 15) { // GrassTop
 		mat_bevel_scale = 0.34;
-	} else if (mat_id == 16) { // DirtSoil: subtle earthy clod bevels
+	} else if (mat_id == 16) { // DirtSoil
 		mat_bevel_scale = 0.42;
-	} else if (mat_id == 17) { // TreeBark: medium vertical bark seams
+	} else if (mat_id == 17) { // TreeBark
 		mat_bevel_scale = 0.52;
 	}
 
@@ -155,101 +147,90 @@ void fragment() {
 	float left_lip = (1.0 - smoothstep(0.04, 0.14 + fw.x, cell_f.x)) * (1.0 - seam_u);
 	float chamfer_catch = max(top_lip, left_lip * 0.65) * bevel_vis * 0.42;
 
-	// 2. Material-specific local-space procedural PBR textures (100% locked to chunk/island local space -> zero swimming!)
-	float grain_fade = 1.0 - smoothstep(18.0, 56.0, v_cam_dist);
+	// 2. Fast local-space 2D procedural PBR textures (2 noise2 samples base instead of 3+ noise3 + 4-tap gradient!)
+	float grain_fade = 1.0 - smoothstep(18.0, 52.0, v_cam_dist);
 	vec3 gp = v_local_pos;
-	float n_macro = noise3(gp * 2.8 + vec3(1.7, 4.3, 2.9));
-	float n_fine = noise3(gp * 24.0 + vec3(7.1, 2.3, 5.4));
-	float n_micro = noise3(gp * 56.0 + vec3(11.3, 8.7, 3.1));
-
-	vec3 bump_scale = vec3(22.0);
-	float bump_strength = 0.16;
+	vec2 fp = face_local_coords(gp, v_local_normal);
+	float n_macro = noise2(fp * 2.8 + vec2(1.7, 4.3));
+	float n_fine = grain_fade > 0.01 ? noise2(fp * 22.0 + vec2(7.1, 2.3)) : 0.5;
+	float height_h = n_fine;
+	float bump_amt = 0.0;
 
 	if (mat_id == 15) {
-		// GRASS TOP: Rich sunlit meadow grass blades on top + organic overhanging grassy turf lip on vertical sides!
+		// GRASS TOP: Rich sunlit meadow grass blades on top + organic overhanging grassy turf lip on vertical sides
 		vec3 soil_linear = srgb_to_linear(vec3(0.32, 0.22, 0.14));
 		if (v_local_normal.y > 0.5) {
-			float meadow_patch = fbm3(gp * 0.55 + vec3(4.2, 0.0, 7.8));
-			float tuft = noise3(vec3(gp.x * 38.0, gp.y * 8.0, gp.z * 38.0));
-			float blades = noise3(vec3(gp.x * 78.0 + tuft * 1.4, gp.y * 12.0, gp.z * 78.0 - tuft * 1.2));
+			float meadow_patch = fbm2(gp.xz * 0.55 + vec2(4.2, 7.8));
+			float blades = grain_fade > 0.01 ? noise2(gp.xz * 56.0 + vec2(n_fine * 1.2, -n_fine)) : 0.5;
 			vec3 lush_green = srgb_to_linear(vec3(0.22, 0.48, 0.14));
 			vec3 sun_clover = srgb_to_linear(vec3(0.41, 0.61, 0.19));
 			vec3 deep_moss = srgb_to_linear(vec3(0.14, 0.34, 0.11));
 			vec3 grass_col = mix(lush_green, sun_clover, smoothstep(0.32, 0.72, meadow_patch));
-			grass_col = mix(grass_col, deep_moss, smoothstep(0.62, 0.88, 1.0 - tuft) * 0.48);
-			// Fine sunlit blade tip highlights vs base shadow
+			grass_col = mix(grass_col, deep_moss, smoothstep(0.62, 0.88, 1.0 - n_fine) * 0.48);
 			grass_col *= (0.86 + blades * 0.30);
 			albedo = mix(albedo, grass_col, 0.72);
 			roughness = clamp(0.86 + (1.0 - blades) * 0.10, 0.72, 0.98);
-			bump_scale = vec3(48.0, 12.0, 48.0);
-			bump_strength = 0.24;
+			height_h = blades;
+			bump_amt = 0.22;
 		} else if (v_local_normal.y > -0.5) {
-			// Vertical side of grass turf voxel: ragged overhanging grass fringe over rich earth!
-			float overhang = 0.54 + (noise3(gp * vec3(18.0, 2.0, 18.0)) - 0.5) * 0.38
-			                      + (noise3(gp * vec3(42.0, 3.0, 42.0)) - 0.5) * 0.16;
+			float overhang = 0.54 + (noise2(vec2((gp.x + gp.z) * 16.0, gp.y * 2.0)) - 0.5) * 0.42;
 			float lip_mask = smoothstep(overhang - 0.08, overhang + 0.06, cell_f.y);
-			float dirt_pebble = smoothstep(0.72, 0.88, n_micro);
+			float dirt_pebble = smoothstep(0.72, 0.88, n_fine);
 			vec3 side_soil = soil_linear * (0.82 + n_fine * 0.34) + vec3(0.035, 0.028, 0.022) * dirt_pebble;
 			vec3 lip_grass = albedo * (0.82 + n_fine * 0.32);
-			// Darken thin shadow crease directly beneath overhanging grass edge
 			float under_lip = smoothstep(overhang - 0.18, overhang - 0.04, cell_f.y) * (1.0 - lip_mask);
 			side_soil *= (1.0 - under_lip * 0.34);
 			albedo = mix(side_soil, lip_grass, lip_mask);
 			roughness = mix(0.95, 0.88, lip_mask);
-			bump_scale = vec3(32.0, 24.0, 32.0);
-			bump_strength = 0.22;
+			height_h = n_fine;
+			bump_amt = 0.18;
 		} else {
 			albedo = soil_linear * (0.82 + n_fine * 0.28);
 			roughness = 0.96;
 		}
 	} else if (mat_id == 16) {
-		// DIRT SOIL: Stratified horizontal earth bands + scattered tiny mineral pebbles & root flecks
-		float strata = noise3(vec3(gp.x * 2.2, gp.y * 14.0, gp.z * 2.2));
-		float clod = fbm3(gp * 9.5 + vec3(3.7, 1.9, 6.4));
-		float pebble = smoothstep(0.76, 0.90, noise3(gp * 46.0 + vec3(5.2, 8.1, 2.7)));
+		// DIRT SOIL: Stratified horizontal earth bands + mineral pebbles
+		float strata = noise2(vec2(fp.x * 2.4, gp.y * 14.0));
+		float clod = n_macro * 0.55 + n_fine * 0.45;
+		float pebble = smoothstep(0.78, 0.91, n_fine);
 		float dark_humus = smoothstep(0.68, 0.88, 1.0 - clod);
 		albedo *= mix(0.80, 1.18, strata * 0.55 + clod * 0.45);
 		albedo = mix(albedo, albedo * 0.68, dark_humus * 0.45);
 		albedo = mix(albedo, srgb_to_linear(vec3(0.58, 0.54, 0.48)), pebble * 0.58);
 		roughness = clamp(0.92 + (1.0 - pebble) * 0.06 - pebble * 0.14, 0.72, 0.99);
-		bump_scale = vec3(28.0, 36.0, 28.0);
-		bump_strength = 0.28;
+		height_h = clod;
+		bump_amt = 0.24;
 	} else if (mat_id == 17) {
-		// TREE BARK: Deep vertical furrowed bark ridges with warm-brown crests and dark recessed fissures
-		float furrow_w = noise3(vec3(gp.x * 26.0, gp.y * 4.2, gp.z * 26.0));
-		float furrow_fine = noise3(vec3(gp.x * 54.0, gp.y * 9.5, gp.z * 54.0));
-		float bark_ridge = smoothstep(0.24, 0.74, furrow_w * 0.72 + furrow_fine * 0.28);
-		// Cut-end wood rings on top/bottom faces (+Y/-Y) when a trunk is chopped!
+		// TREE BARK: Vertical furrowed bark ridges + heartwood end-grain rings on cut tops
 		if (abs(v_local_normal.y) > 0.5) {
 			float ring = sin(length(fract(gp.xz * 1.6) - vec2(0.5)) * 36.0 + n_fine * 2.5) * 0.5 + 0.5;
 			vec3 heartwood = srgb_to_linear(vec3(0.62, 0.45, 0.26));
 			albedo = mix(heartwood * 0.78, heartwood * 1.12, ring);
 			roughness = 0.82;
-			bump_scale = vec3(30.0, 12.0, 30.0);
-			bump_strength = 0.16;
+			height_h = ring;
+			bump_amt = 0.14;
 		} else {
+			float furrow = noise2(vec2(fp.x * 28.0, gp.y * 4.5));
+			float bark_ridge = smoothstep(0.24, 0.74, furrow * 0.72 + n_fine * 0.28);
 			albedo *= mix(0.56, 1.24, bark_ridge);
 			roughness = clamp(0.94 - bark_ridge * 0.10, 0.76, 0.98);
-			bump_scale = vec3(36.0, 6.0, 36.0);
-			bump_strength = 0.34;
+			height_h = bark_ridge;
+			bump_amt = 0.30;
 		}
 	} else if (mat_id == 18) {
-		// LEAF FOLIAGE: Lush multi-tone dappled botanical leaf clusters with bright sunlit tips
-		float cluster = fbm3(gp * 4.8 + vec3(2.4, 6.1, 1.9));
-		float leaf_dot = noise3(gp * 34.0 + vec3(9.3, 4.7, 3.2));
-		float leaf_micro = noise3(gp * 64.0);
+		// LEAF FOLIAGE: Lush multi-tone dappled botanical leaf clusters
+		float cluster = n_macro * 0.65 + n_fine * 0.35;
 		vec3 sun_leaf = srgb_to_linear(vec3(0.32, 0.58, 0.18));
 		vec3 deep_leaf = srgb_to_linear(vec3(0.08, 0.23, 0.08));
-		vec3 foliage = mix(deep_leaf, sun_leaf, smoothstep(0.22, 0.80, cluster * 0.65 + leaf_dot * 0.35));
-		// Sunlit top-crown boost
+		vec3 foliage = mix(deep_leaf, sun_leaf, smoothstep(0.22, 0.80, cluster));
 		foliage *= mix(0.84, 1.18, smoothstep(-0.3, 0.85, v_local_normal.y));
-		foliage *= (0.86 + leaf_micro * 0.28);
+		foliage *= (0.88 + n_fine * 0.24);
 		albedo = mix(albedo, foliage, 0.74);
-		roughness = clamp(0.78 + (1.0 - leaf_dot) * 0.14, 0.66, 0.95);
-		bump_scale = vec3(38.0);
-		bump_strength = 0.28;
+		roughness = clamp(0.78 + (1.0 - n_fine) * 0.14, 0.66, 0.95);
+		height_h = cluster;
+		bump_amt = 0.22;
 	} else if (mat_id == 19 || mat_id == 12) {
-		// MOSSY STONE (19) & CUT STONE (12): Chiseled ashlar masonry blocks + crevices + moss patina
+		// MOSSY STONE (19) & CUT STONE (12): Chiseled ashlar masonry blocks + moss patina
 		float course_v = fract(UV.y * 0.5);
 		float course_row = floor(UV.y * 0.5);
 		float block_u = fract(UV.x * 0.25 + mod(course_row, 2.0) * 0.5);
@@ -257,20 +238,19 @@ void fragment() {
 			1.0 - smoothstep(0.0, 0.055 + fw.y * 0.8, min(course_v, 1.0 - course_v)),
 			1.0 - smoothstep(0.0, 0.040 + fw.x * 0.8, min(block_u, 1.0 - block_u))
 		) * dist_fade * nyquist_fade;
-		float stone_tex = fbm3(gp * 8.5 + vec3(1.1, 4.7, 8.3));
-		float mineral = smoothstep(0.78, 0.92, n_micro);
+		float stone_tex = n_macro * 0.60 + n_fine * 0.40;
+		float mineral = smoothstep(0.78, 0.92, n_fine);
 		albedo *= mix(0.82, 1.16, stone_tex);
 		albedo += vec3(0.025) * mineral;
 		albedo *= (1.0 - joint * 0.26);
 		if (mat_id == 19) {
-			float moss_n = fbm3(gp * 2.6 + vec3(5.3, 1.2, 7.9));
-			float moss_top = smoothstep(0.32, 0.72, moss_n + max(v_local_normal.y, 0.0) * 0.36 + joint * 0.22);
+			float moss_top = smoothstep(0.34, 0.72, n_macro + max(v_local_normal.y, 0.0) * 0.36 + joint * 0.22);
 			vec3 moss_col = srgb_to_linear(vec3(0.18, 0.39, 0.14)) * (0.85 + n_fine * 0.30);
 			albedo = mix(albedo, moss_col, moss_top * 0.68);
 			roughness = mix(roughness, 0.94, moss_top * 0.6);
 		}
-		bump_scale = vec3(24.0);
-		bump_strength = 0.26;
+		height_h = stone_tex - joint * 0.35;
+		bump_amt = 0.24;
 	} else if (mat_id == 1) {
 		// BRICK: Rich kiln-fired clay grain + crisp running-bond lime mortar courses
 		float row_idx = floor(UV.y);
@@ -280,54 +260,53 @@ void fragment() {
 			1.0 - smoothstep(0.0, 0.085 + fw.y, min(b_v, 1.0 - b_v)),
 			1.0 - smoothstep(0.0, 0.055 + fw.x, min(b_u, 1.0 - b_u))
 		) * dist_fade * nyquist_fade;
-		float clay = (n_fine * 0.6 + n_micro * 0.4 - 0.5) * 2.0;
+		float clay = (n_fine * 0.65 + n_macro * 0.35 - 0.5) * 2.0;
 		albedo *= (1.0 + clay * 0.085);
 		vec3 mortar_col = srgb_to_linear(vec3(0.66, 0.63, 0.57));
 		albedo = mix(albedo, mortar_col, mortar * 0.58);
 		roughness = clamp(roughness + mortar * 0.08 - clay * 0.05, 0.08, 0.98);
-		bump_scale = vec3(26.0);
-		bump_strength = 0.22;
+		height_h = n_fine - mortar * 0.40;
+		bump_amt = 0.20;
 	} else if (mat_id == 3 || mat_id == 4) {
-		// WOOD PLANK & TIMBER BEAM: Warm elongated wood-grain fibers + subtle plank lap lines
-		float fiber = noise3(vec3(gp.x * 5.0 + gp.z * 5.0, gp.y * 34.0, gp.z * 26.0 - gp.x * 4.0));
+		// WOOD PLANK & TIMBER BEAM: Warm elongated wood-grain fibers
+		float fiber = noise2(vec2(fp.x * 6.0, fp.y * 28.0));
 		float ring_streak = sin((gp.y * 28.0 + fiber * 4.2)) * 0.5 + 0.5;
 		albedo *= mix(0.88, 1.11, ring_streak * 0.65 + n_fine * 0.35);
 		roughness = clamp(roughness + (0.5 - ring_streak) * 0.09, 0.45, 0.96);
-		bump_scale = vec3(10.0, 32.0, 10.0);
-		bump_strength = 0.18;
+		height_h = ring_streak;
+		bump_amt = 0.16;
 	} else if (mat_id == 20) {
-		// CRYO ICE: Sparkling crystalline frost facets, internal glacial fracture veins & subtle cyan subsurface glow
-		float crystal = fbm3(gp * 10.0 + vec3(3.1, 7.4, 2.2));
-		float facet = noise3(gp * 34.0 + vec3(8.2, 1.9, 5.7));
+		// CRYO ICE: Sparkling crystalline frost facets & glacial fracture veins
+		float crystal = fbm2(fp * 10.0 + vec2(3.1, 7.4));
 		float vein = 1.0 - smoothstep(0.0, 0.12, abs(crystal - 0.52));
 		vec3 deep_ice = srgb_to_linear(vec3(0.36, 0.74, 0.96));
 		vec3 frost_white = srgb_to_linear(vec3(0.86, 0.96, 1.00));
-		albedo = mix(deep_ice, frost_white, smoothstep(0.28, 0.78, crystal * 0.65 + facet * 0.35));
+		albedo = mix(deep_ice, frost_white, smoothstep(0.28, 0.78, crystal * 0.65 + n_fine * 0.35));
 		albedo = mix(albedo, frost_white, vein * 0.55);
-		roughness = clamp(0.10 + (1.0 - facet) * 0.18 + vein * 0.14, 0.06, 0.42);
+		roughness = clamp(0.10 + (1.0 - n_fine) * 0.18 + vein * 0.14, 0.06, 0.42);
 		metallic = 0.08;
-		bump_scale = vec3(36.0);
-		bump_strength = 0.20;
+		height_h = crystal;
+		bump_amt = 0.16;
 	} else if (mat_id == 21 || mat_id == 22 || mat_id == 23) {
-		// AUTOMOTIVE CLEARCOAT & STAINLESS TANKER CHROME: Glossy low-roughness metallic micro-flake finish
-		float flake = noise3(gp * 68.0 + vec3(2.1, 5.3, 8.7));
-		albedo *= (0.95 + flake * 0.10);
-		roughness = clamp(roughness - 0.04 + flake * 0.05, 0.10, 0.34);
-		bump_scale = vec3(48.0);
-		bump_strength = 0.05;
+		// AUTOMOTIVE CLEARCOAT & STAINLESS TANKER CHROME: Glossy low-roughness metallic finish
+		albedo *= (0.96 + n_fine * 0.08);
+		roughness = clamp(roughness - 0.04 + n_fine * 0.04, 0.10, 0.34);
+		bump_amt = 0.0;
 	} else if (mat_id == 24) {
 		// RUBBER TIRE: Deep matte vulcanized tread ridges
 		float tread = sin((gp.x + gp.y + gp.z) * 52.0) * 0.5 + 0.5;
 		albedo *= mix(0.82, 1.12, tread * 0.55 + n_fine * 0.45);
 		roughness = clamp(0.90 + (1.0 - tread) * 0.08, 0.80, 0.98);
-		bump_scale = vec3(44.0);
-		bump_strength = 0.26;
+		height_h = tread;
+		bump_amt = 0.22;
 	} else {
 		// CONCRETE / STEEL / ASPHALT / SHEET METAL: Crisp architectural micro-grain
-		float grain_signed = ((n_fine * 0.55 + n_micro * 0.25 * grain_fade + n_macro * 0.20) - 0.5) * 2.0;
+		float grain_signed = ((n_fine * 0.68 + n_macro * 0.32) - 0.5) * 2.0;
 		float grain_amt = u_grain_strength * mix(1.0, 0.55, metallic);
 		albedo *= (1.0 + grain_signed * 0.05 * grain_amt);
 		roughness = clamp(roughness - grain_signed * 0.06 * grain_amt, 0.04, 1.0);
+		height_h = n_fine;
+		bump_amt = 0.12;
 	}
 
 	// Apply subtle bevel groove & top-left chamfer catch after material texturing
@@ -335,14 +314,13 @@ void fragment() {
 	albedo = min(albedo * (1.0 + chamfer_catch * 0.09) + vec3(chamfer_catch * 0.004), vec3(1.0));
 	roughness = clamp(roughness + seam_mask * 0.05, 0.04, 1.0);
 
-	// Local-space micro-normal relief for sunlit grass, bark, dirt, stone, brick, concrete & wood
-	if (grain_fade > 0.02 && u_grain_strength > 0.01) {
-		vec3 mg = micro_normal_grad(gp, bump_scale);
-		mg -= v_local_normal * dot(mg, v_local_normal);
-		float b_amt = bump_strength * grain_fade * u_grain_strength * (1.0 - metallic * 0.55);
-		vec3 local_n = normalize(v_local_normal + mg * b_amt);
-		vec3 world_n = normalize((MODEL_MATRIX * vec4(local_n, 0.0)).xyz);
-		NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+	// Zero-extra-noise screen-space micro-bump relief via hardware dFdx/dFdy!
+	float eff_bump = bump_amt * grain_fade * u_grain_strength * (1.0 - metallic * 0.55);
+	if (eff_bump > 0.005) {
+		float dhx = dFdx(height_h);
+		float dhy = dFdy(height_h);
+		vec3 view_n = normalize(NORMAL - vec3(dhx, -dhy, 0.0) * (eff_bump * 1.35));
+		NORMAL = view_n;
 	}
 
 	// 3. Baked corner AO + ground-contact AO + hemisphere relief
@@ -368,8 +346,8 @@ void fragment() {
 	}
 
 	if (is_burning > 0.5 || char_level > 0.65) {
-		float vein_macro = noise3(gp * 4.2 + vec3(0.0, -u_sim_time * 0.22, 0.0));
-		float vein_detail = noise3(gp * 11.5 + vec3(2.3, -u_sim_time * 0.35, 1.7));
+		float vein_macro = noise2(fp * 4.2 + vec2(0.0, -u_sim_time * 0.22));
+		float vein_detail = noise2(fp * 11.5 + vec2(2.3, -u_sim_time * 0.35));
 		float hot_patch = smoothstep(0.56, 0.84, vein_macro) * smoothstep(0.46, 0.80, vein_detail);
 
 		float wave_a = sin(u_sim_time * 6.2 + gp.x * 2.8 + gp.y * 3.4 + gp.z * 2.5);
@@ -397,7 +375,6 @@ void fragment() {
 		float crit_pulse = 0.52 + 0.48 * sin(u_sim_time * 9.0 + v_world_pos.y * 2.6);
 		vec3 stress_col = eval_stress_heatmap(effective_stress, crit_pulse);
 
-		// Crisp subtle architectural load-contour elevation lines so structure depth reads effortlessly in X-Ray mode
 		float contour = 1.0 - smoothstep(0.0, 0.075, abs(fract(v_world_pos.y * 2.0) - 0.5));
 		float relief = clamp(combined_ao * 0.85 + 0.22, 0.48, 1.08) * (1.0 - seam_mask * 0.16);
 		vec3 xray_surface = stress_col * relief * (1.0 + contour * 0.14);

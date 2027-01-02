@@ -189,6 +189,9 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
         SyncLightingMoodUniforms();
     }
 
+    private float _gpuWaterStepAccum;
+    private const float GpuWaterStepInterval = 1.0f / 30.0f;
+
     public override void _PhysicsProcess(double delta)
     {
         float dt = Mathf.Clamp((float)delta, 1f / 240f, 1f / 20f);
@@ -201,14 +204,27 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
             _cpuCore.WindVelocity = new NumVec3(w.X, w.Y, w.Z);
         }
 
-        SyncOccupancyIfDirty();
-
         if (_gpuReady)
         {
-            StepGpu(dt);
+            bool hasDirtySpawns = _gpuDirtyEnd >= _gpuDirtyStart;
+            if (_gpuHighWater == 0 && !hasDirtySpawns && !_gpuEvaporating)
+            {
+                _gpuWaterStepAccum = 0f;
+                return;
+            }
+
+            _gpuWaterStepAccum += dt;
+            if (_gpuWaterStepAccum < GpuWaterStepInterval && !hasDirtySpawns && !_hasPendingBlast)
+                return;
+
+            float stepDt = Mathf.Clamp(_gpuWaterStepAccum, 1f / 60f, 1f / 24f);
+            _gpuWaterStepAccum = 0f;
+            SyncOccupancyIfDirty();
+            StepGpu(stepDt);
         }
         else
         {
+            SyncOccupancyIfDirty();
             StepCpuFallback(dt);
         }
     }

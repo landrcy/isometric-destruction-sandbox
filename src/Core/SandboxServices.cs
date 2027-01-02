@@ -403,6 +403,10 @@ public partial class SandboxServices : Node
         if (vp != null)
         {
             vp.UseTaa = eff.EnableTaa;
+            // Never stack MSAA on top of TAA; use fast 2x MSAA on Medium/High and Disabled on Low/Ultra(TAA)
+            vp.Msaa3D = eff.EnableTaa || eff.Tier == QualityTier.Low
+                ? Viewport.Msaa.Disabled
+                : Viewport.Msaa.Msaa2X;
         }
 
         QualityApplied?.Invoke(eff, Governor.IsThrottling);

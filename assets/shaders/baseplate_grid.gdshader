@@ -140,21 +140,26 @@ void fragment() {
 	ALPHA = is_solid;
 	ALPHA_SCISSOR_THRESHOLD = 0.5;
 
-	// Detect exposed concrete-to-hologram cliff edges on the 4 cardinal neighbor tiles
-	float n_px = tile_survival_margin(tile_id + vec2( 1.0,  0.0)) > 0.0 ? 1.0 : 0.0;
-	float n_nx = tile_survival_margin(tile_id + vec2(-1.0,  0.0)) > 0.0 ? 1.0 : 0.0;
-	float n_pz = tile_survival_margin(tile_id + vec2( 0.0,  1.0)) > 0.0 ? 1.0 : 0.0;
-	float n_nz = tile_survival_margin(tile_id + vec2( 0.0, -1.0)) > 0.0 ? 1.0 : 0.0;
-
+	// Detect exposed concrete-to-hologram cliff edges ONLY near the dissolve frontier (saves 4 hex-hashes per interior pixel!)
+	float d_box = max(abs(xz.x), abs(xz.y));
 	float dist_exposed = 1.0;
-	if (n_px < 0.5) dist_exposed = min(dist_exposed, 1.0 - tile_uv.x);
-	if (n_nx < 0.5) dist_exposed = min(dist_exposed, tile_uv.x);
-	if (n_pz < 0.5) dist_exposed = min(dist_exposed, 1.0 - tile_uv.y);
-	if (n_nz < 0.5) dist_exposed = min(dist_exposed, tile_uv.y);
+	float d_sub_edge = 1.0;
+	float partial_tile = 0.0;
+	if (d_box > u_half_size - 6.5) {
+		float n_px = tile_survival_margin(tile_id + vec2( 1.0,  0.0)) > 0.0 ? 1.0 : 0.0;
+		float n_nx = tile_survival_margin(tile_id + vec2(-1.0,  0.0)) > 0.0 ? 1.0 : 0.0;
+		float n_pz = tile_survival_margin(tile_id + vec2( 0.0,  1.0)) > 0.0 ? 1.0 : 0.0;
+		float n_nz = tile_survival_margin(tile_id + vec2( 0.0, -1.0)) > 0.0 ? 1.0 : 0.0;
 
-	float d_sub_edge = min(min(fract(tile_uv.x * 2.0), 1.0 - fract(tile_uv.x * 2.0)),
-	                       min(fract(tile_uv.y * 2.0), 1.0 - fract(tile_uv.y * 2.0)));
-	float partial_tile = (margin > 0.0 && margin < 0.22) ? 1.0 : 0.0;
+		if (n_px < 0.5) dist_exposed = min(dist_exposed, 1.0 - tile_uv.x);
+		if (n_nx < 0.5) dist_exposed = min(dist_exposed, tile_uv.x);
+		if (n_pz < 0.5) dist_exposed = min(dist_exposed, 1.0 - tile_uv.y);
+		if (n_nz < 0.5) dist_exposed = min(dist_exposed, tile_uv.y);
+
+		d_sub_edge = min(min(fract(tile_uv.x * 2.0), 1.0 - fract(tile_uv.x * 2.0)),
+		                 min(fract(tile_uv.y * 2.0), 1.0 - fract(tile_uv.y * 2.0)));
+		partial_tile = (margin > 0.0 && margin < 0.22) ? 1.0 : 0.0;
+	}
 
 	// 2K Photorealistic Weathered Cast Architectural Concrete
 	vec2 uv = xz * u_tex_scale;
@@ -191,7 +196,6 @@ void fragment() {
 	}
 
 	// Concentrate luminous holographic energy cleanly at the perimeter dissolve frontier (halfCore - 5m .. +6m)
-	float d_box = max(abs(xz.x), abs(xz.y));
 	float frontier_zone = smoothstep(u_half_size - 5.2, u_half_size - 0.8, d_box);
 
 	float exposed_core = 1.0 - smoothstep(0.012, 0.068, dist_exposed);

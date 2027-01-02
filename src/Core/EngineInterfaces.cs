@@ -309,6 +309,9 @@ public interface ITimeRewindEngine
 
 public interface IAudioEngine
 {
+    bool IsMuted { get; }
+    void SetMuted(bool muted);
+    bool ToggleMuted();
     void PlayImpact(ImpactAudioEvent evt);
     void PlayBlast(Vector3 worldPos, float radius);
     void PlayUiClick(float pitch = 1.0f);
