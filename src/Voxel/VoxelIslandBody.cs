@@ -25,9 +25,13 @@ namespace DestructionSandbox.Voxel;
 /// </summary>
 public partial class VoxelIslandBody : RigidBody3D
 {
-    public const float VoidParkY = -40.0f;
-    public const float VoidUnparkY = -38.0f;
+    public const float VoidParkY = -18.0f;
+    public const float VoidUnparkY = -16.0f;
     public const float RewindGraceRetentionSec = 16.0f;
+
+    private static readonly PhysicsMaterial SharedGlassPhysMat = new() { Friction = 0.16f, Bounce = 0.28f };
+    private static readonly PhysicsMaterial SharedWoodPhysMat = new() { Friction = 0.68f, Bounce = 0.12f };
+    private static readonly PhysicsMaterial SharedMasonryPhysMat = new() { Friction = 0.68f, Bounce = 0.05f };
 
     public const float HardImpactMinSpeedMps = 11.5f;
     public const float LargeSlabHardImpactSpeedMps = 5.2f;
@@ -370,9 +374,41 @@ public partial class VoxelIslandBody : RigidBody3D
     private float _nuclearDustEmitAccum;
     private Vector3 _nuclearBlastOrigin;
     private float _settleSleepAccum;
+    private float _settledFreezeAccum;
     private bool _appliedSettlingDamp;
     private bool _hasPendingHardImpact;
     private PendingImpact _pendingHardImpact;
+
+    public bool IsSettledStaticFreeze { get; private set; }
+
+    /// <summary>
+    /// Wakes a settled static-frozen rubble chunk immediately when hit by a blast, anvil, car, or God Hand.
+    /// </summary>
+    public void WakeFromSettledFreeze()
+    {
+        if (!IsSettledStaticFreeze)
+            return;
+        IsSettledStaticFreeze = false;
+        _settledFreezeAccum = 0f;
+        _settleSleepAccum = 0f;
+        Freeze = false;
+        Sleeping = false;
+    }
+
+    /// <summary>
+    /// Releases GPU mesh references immediately prior to QueueFree() so deleted chunks free VRAM right away.
+    /// </summary>
+    public void DisposeResourcesBeforeFree()
+    {
+        if (MeshNode != null && GodotObject.IsInstanceValid(MeshNode))
+            MeshNode.Mesh = null;
+        for (int i = 0; i < ColliderPool.Count; i++)
+        {
+            if (GodotObject.IsInstanceValid(ColliderPool[i]))
+                ColliderPool[i].Shape = null;
+        }
+        ColliderPool.Clear();
+    }
 
     /// <summary>
     /// Initializes this dynamic voxel island from a pure-C# <see cref="DetachedVoxelCluster"/>,
@@ -403,9 +439,9 @@ public partial class VoxelIslandBody : RigidBody3D
         DominantMaterial = cluster.DominantMaterial;
         IsWholeBrickUnit = cluster.IsWholeBrickUnit;
         FromInternalFracture = cluster.FromInternalFracture;
-        IsTinyLooseRubble = Voxels.Length <= VoxelConstants.TinyRubbleMaxVoxels;
+        IsTinyLooseRubble = !IsDrivableVehicle && Voxels.Length <= VoxelConstants.TinyRubbleMaxVoxels;
 
-        // Deterministic per-island weathering delay in [25.0s .. 32.0s] for tiny <= 6-voxel chips
+        // Deterministic staggered fade delay (~2.0s..2.4s) for smallest rubble chips
         uint hash = (uint)(bodyId * 747796405 + 2891336453);
         hash = ((hash >> ((int)(hash >> 28) + 4)) ^ hash) * 277803737u;
         float delayT = ((hash ^ (hash >> 22)) & 0xFFFFu) / 65535.0f;
@@ -424,13 +460,15 @@ public partial class VoxelIslandBody : RigidBody3D
         // Disable expensive Jolt CCD on rubble chunks (vehicles enable CCD in ConfigureAsDrivableVehicle)
         ContinuousCd = IsDrivableVehicle;
         // Only monitor Jolt contacts on medium/large chunks capable of secondary fracture or vehicles
-        ContactMonitor = (Voxels.Length >= 36 && SplitGeneration < MaxAllowedSplitGeneration) || IsDrivableVehicle;
+        ContactMonitor = (Voxels.Length >= 48 && SplitGeneration < MaxAllowedSplitGeneration) || IsDrivableVehicle;
         MaxContactsReported = 2;
         CanSleep = true;
         LinearDamp = 0.04f;
         AngularDamp = 0.08f;
         _appliedSettlingDamp = false;
         _settleSleepAccum = 0f;
+        _settledFreezeAccum = 0f;
+        IsSettledStaticFreeze = false;
 
         bool isGlass = DominantMaterial == VoxelMaterial.Glass;
         bool isWood = DominantMaterial is
@@ -439,11 +477,8 @@ public partial class VoxelIslandBody : RigidBody3D
             VoxelMaterial.CharredWood or
             VoxelMaterial.RoofShingle;
 
-        PhysicsMaterialOverride = new PhysicsMaterial
-        {
-            Friction = isGlass ? 0.16f : 0.68f,
-            Bounce = isGlass ? 0.28f : (isWood ? 0.12f : 0.05f)
-        };
+        // Share cached static PhysicsMaterial resources (zero per-chunk native Resource allocations!)
+        PhysicsMaterialOverride = isGlass ? SharedGlassPhysMat : (isWood ? SharedWoodPhysMat : SharedMasonryPhysMat);
 
         bool isSmallRubble = !IsDrivableVehicle && Voxels.Length <= 28;
         ActiveCollisionLayer = isSmallRubble
@@ -465,7 +500,7 @@ public partial class VoxelIslandBody : RigidBody3D
         // STRICT JOLT RULE: NEVER scale RigidBody3D or CollisionShape3D
         Scale = Vector3.One;
 
-        // Dynamic collider LOD budget: cuts a 250-piece rubble pile from ~4,000 compound boxes down to ~350
+        // Dynamic collider LOD budget: cuts a 250-piece rubble pile from ~4,000 compound boxes down to ~300
         // while keeping crisp multi-box hulls on large slabs, beams, and drivable vehicles!
         int colliderBudget = Voxels.Length <= 28
             ? 1
@@ -634,8 +669,8 @@ public partial class VoxelIslandBody : RigidBody3D
 
     /// <summary>
     /// Advances live island simulation for one physics tick (called by <see cref="VoxelSandboxEngine"/>
-    /// only when NOT rewinding). Returns <see langword="true"/> on the exact frame a tiny loose chip
-    /// finishes weathering into dust.
+    /// only when NOT rewinding). Returns <see langword="true"/> on the exact frame a chunk
+    /// finishes fading out and is ready for immediate deletion.
     /// </summary>
     public bool TickLive(float dt, float simTime, float plateHalfExtent)
     {
@@ -652,9 +687,24 @@ public partial class VoxelIslandBody : RigidBody3D
         if (IsVoidParked)
             return false;
 
-        // Zero-interop fast path for settled sleeping rubble chunks (> 6 voxels, non-vehicle, not decaying)
-        if (Sleeping && !IsDrivableVehicle && !IsTinyLooseRubble && !_isNuclearDecay && !_hasPendingHardImpact)
+        // Zero-interop fast path for settled static-frozen rubble chunks (0.000 ms Jolt & C# cost!)
+        if (IsSettledStaticFreeze && !DissolvingToDust && !_isNuclearDecay && !_hasPendingHardImpact)
             return false;
+
+        // Promote sleeping rubble (> 24 voxels) to static-kinematic freeze after 1.5s undisturbed sleep
+        if (Sleeping && !IsDrivableVehicle && !IsTinyLooseRubble && !DissolvingToDust && !_isNuclearDecay && !_hasPendingHardImpact)
+        {
+            _settledFreezeAccum += dt;
+            if (_settledFreezeAccum >= 1.5f)
+            {
+                FreezeMode = FreezeModeEnum.Kinematic;
+                Freeze = true;
+                ContactMonitor = false;
+                IsSettledStaticFreeze = true;
+            }
+            return false;
+        }
+        _settledFreezeAccum = 0f;
 
         if (_audioCooldown > 0f) _audioCooldown = MathF.Max(0f, _audioCooldown - dt);
         if (_hardImpactCooldown > 0f) _hardImpactCooldown = MathF.Max(0f, _hardImpactCooldown - dt);
@@ -679,38 +729,36 @@ public partial class VoxelIslandBody : RigidBody3D
             }
         }
 
-        // Void-fall parking below Y = -40m for lossless 15s Time Rewind
+        // Fast deletion once fallen off the arena edge below Y = -18m
         if (pos.Y < VoidParkY)
         {
             IsVoidParked = true;
             _hasPendingHardImpact = false;
-            SandboxServices.Instance?.TimeRewind?.ParkVoidBody(IslandBodyId, this);
             return false;
         }
 
         AgeSec += dt;
 
-        // Gentle settling damp after initial 1.2s tumble so stacked rubble piles stop micro-jittering cleanly
-        if (!_appliedSettlingDamp && !IsDrivableVehicle && !Freeze && AgeSec >= 1.2f)
+        // Gentle settling damp after initial 1.0s tumble so stacked rubble piles stop micro-jittering cleanly
+        if (!_appliedSettlingDamp && !IsDrivableVehicle && !Freeze && AgeSec >= 1.0f)
         {
             _appliedSettlingDamp = true;
-            LinearDamp = 0.25f;
-            AngularDamp = 0.42f;
+            LinearDamp = 0.28f;
+            AngularDamp = 0.46f;
         }
 
         // Fast settle-sleep: let large piles of resting debris drop to 0ms Jolt CPU quickly
-        if (!IsDrivableVehicle && !Sleeping && !Freeze && AgeSec >= 0.45f)
+        if (!IsDrivableVehicle && !Sleeping && !Freeze && AgeSec >= 0.40f)
         {
-            if (LinearVelocity.LengthSquared() < 0.22f && AngularVelocity.LengthSquared() < 0.30f)
+            if (LinearVelocity.LengthSquared() < 0.25f && AngularVelocity.LengthSquared() < 0.32f)
             {
                 _settleSleepAccum += dt;
-                if (_settleSleepAccum >= 0.25f)
+                if (_settleSleepAccum >= 0.22f)
                 {
                     LinearVelocity = Vector3.Zero;
                     AngularVelocity = Vector3.Zero;
                     Sleeping = true;
                     _settleSleepAccum = 0f;
-                    // Disable Jolt contact monitoring on settled non-slab rubble to save native callbacks if bumped gently
                     if (ContactMonitor && Voxels.Length < LargeSlabMinVoxels)
                         ContactMonitor = false;
                 }
@@ -731,37 +779,25 @@ public partial class VoxelIslandBody : RigidBody3D
                 return false;
         }
 
-        // ZERO-DISAPPEAR SOLID PERSISTENCE POLICY:
-        // Islands > 6 voxels stay PERMANENTLY SOLID forever unless explicitly decayed by a nuclear detonation!
-        if (!IsTinyLooseRubble && !_isNuclearDecay)
+        // Larger chunks stay solid unless explicitly dissolving (cap enforcement or nuclear decay)
+        if (!IsTinyLooseRubble && !DissolvingToDust && !_isNuclearDecay)
             return false;
 
         if (!DissolvingToDust)
         {
-            bool atRest = Sleeping ||
-                (LinearVelocity.LengthSquared() < 0.06f && AngularVelocity.LengthSquared() < 0.12f);
-            if (atRest)
-            {
-                RestAgeSec += dt;
-                if (RestAgeSec >= DustFadeDelaySec)
-                    BeginDustDissolve(simTime);
-            }
-            else
-            {
-                // Disturbed by another falling brick/blast: reset rest timer cleanly!
-                RestAgeSec = 0f;
-            }
+            // Smallest rubble pieces (<= 24 voxels) smoothly fade out and delete after 2.0 seconds!
+            if (AgeSec >= DustFadeDelaySec)
+                BeginDustDissolve(simTime);
             return false;
         }
 
-        // Progressive shrink & dust-fade (works for both resting tiny chips AND tumbling nuclear decay chunks!)
+        // Progressive shrink & fade-out (works for 2s small rubble, cap-pruned rubble, and nuclear decay!)
         AgeSinceDissolveSec += dt;
         float dissolveDur = _isNuclearDecay ? _nuclearDecayDurationSec : VoxelConstants.TinyRubbleDissolveDurationSec;
         float t = Mathf.Clamp(AgeSinceDissolveSec / MathF.Max(0.25f, dissolveDur), 0f, 1f);
 
         if (_isNuclearDecay)
         {
-            // Shed streams of warm ash & material-tinted dust while tumbling outward & decaying away!
             _nuclearDustEmitAccum += dt;
             if (_nuclearDustEmitAccum >= 0.15f && t < 0.96f)
             {
@@ -787,7 +823,6 @@ public partial class VoxelIslandBody : RigidBody3D
                 }
             }
 
-            // Smooth fade-shrink on child MeshNode starting at t=0.22 (strictly obeys Jolt Golden Rule!)
             float shrinkT = Mathf.Clamp((t - 0.22f) / 0.78f, 0f, 1f);
             if (GodotObject.IsInstanceValid(MeshNode))
             {
@@ -829,15 +864,16 @@ public partial class VoxelIslandBody : RigidBody3D
     }
 
     /// <summary>
-    /// Initiates gentle weathering dissolve into material-tinted dust for tiny (&lt;= 6 voxel) chips.
-    /// Obeys the strict Jolt Golden Rule: freeze + disable collision first, scale ONLY child MeshNode.
+    /// Initiates smooth fade-out shrink into subtle material-tinted dust for small (&lt;= 24 voxel) rubble
+    /// (or any rubble chunk when <paramref name="forceAnySize"/> is set for active-island budget cleanup).
     /// </summary>
-    public void BeginDustDissolve(float simTime)
+    public void BeginDustDissolve(float simTime, bool forceAnySize = false)
     {
-        if (DissolvingToDust || IsRetired || !IsTinyLooseRubble)
+        if (DissolvingToDust || IsRetired || (!IsTinyLooseRubble && !forceAnySize))
             return;
 
         DissolvingToDust = true;
+        IsSettledStaticFreeze = false;
         _isNuclearDecay = false;
         _dissolveStartSimTime = simTime;
         AgeSinceDissolveSec = 0f;
@@ -850,13 +886,15 @@ public partial class VoxelIslandBody : RigidBody3D
         CollisionLayer = 0;
         CollisionMask = 0;
 
-        ref readonly VoxelMaterialProps props = ref VoxelMaterialTable.Get(DominantMaterial);
-        float dustRadius = Mathf.Clamp(BoundingRadiusMeters * 1.9f, 0.35f, 0.85f);
-        SandboxServices.Instance?.ElementalFire?.InjectPulverizeDust(
-            GlobalPosition,
-            dustRadius,
-            props.LegacyMaterialId,
-            intensity: 0.36f);
+        // Emit lightweight 2-mote fracture dust puff (never spams the 3D volumetric fluid grid per tiny chip!)
+        NumVec3 tint = VoxelMaterialTable.GetDustTint(DominantMaterial);
+        SandboxServices.Instance?.ElementalFire?.SpawnFractureDustParticles(
+            LastKnownWorldPos,
+            Vector3.Up,
+            new Color(tint.X, tint.Y, tint.Z, 1.0f),
+            count: 2,
+            spreadRadius: Mathf.Clamp(BoundingRadiusMeters * 0.75f, 0.12f, 0.40f),
+            speedScale: 0.65f);
     }
 
     /// <summary>

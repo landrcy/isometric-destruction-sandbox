@@ -449,6 +449,11 @@ public partial class RopeTool : Node3D, IDemolitionTool
         Node? cur = node;
         while (cur != null)
         {
+            if (cur is DestructionSandbox.Voxel.VoxelIslandBody island && island.IsSettledStaticFreeze)
+            {
+                island.WakeFromSettledFreeze();
+                return island;
+            }
             if (cur is RigidBody3D rb && !rb.Freeze)
                 return rb;
             cur = cur.GetParent();

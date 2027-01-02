@@ -392,6 +392,10 @@ public partial class GodHandTool : Node3D, IDemolitionTool
             return;
 
         // Priority 1: Loose dynamic debris / voxel chunks / barrels / anvils (Layers 3, 4, 5)
+        if (hit.Collider is DestructionSandbox.Voxel.VoxelIslandBody islandBody && islandBody.IsSettledStaticFreeze)
+        {
+            islandBody.WakeFromSettledFreeze();
+        }
         if (hit.Collider is RigidBody3D rb && !rb.Freeze && PropPhysicsUtil.HasPhysicsLayer(rb, PhysicsLayers.GrabbableDynamic))
         {
             BeginHoldingDynamicBody(rb, screenPos);

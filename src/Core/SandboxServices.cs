@@ -343,14 +343,11 @@ public partial class SandboxServices : Node
 
     public void TriggerMicroHitstop(float realSeconds = 0.04f)
     {
-        if (IsPaused || (TimeRewind is { IsRewinding: true })) return;
-        _hitstopRemaining = MathF.Max(_hitstopRemaining, realSeconds);
-        Engine.TimeScale = Math.Min(0.06, TimeScale * 0.45);
+        // Automatic impact hitstop/freeze-frames disabled per user preference (manual Freeze button unchanged)
     }
 
     private void ApplyTimeScale()
     {
-        if (_hitstopRemaining > 0f && !IsPaused) return;
         Engine.TimeScale = TimeScale;
     }
 
@@ -403,10 +400,11 @@ public partial class SandboxServices : Node
         if (vp != null)
         {
             vp.UseTaa = eff.EnableTaa;
-            // Never stack MSAA on top of TAA; use fast 2x MSAA on Medium/High and Disabled on Low/Ultra(TAA)
-            vp.Msaa3D = eff.EnableTaa || eff.Tier == QualityTier.Low
-                ? Viewport.Msaa.Disabled
-                : Viewport.Msaa.Msaa2X;
+            // Forward+ MSAA 2x doubles framebuffer/depth resolve cost: use fast FXAA instead (~2x GPU FPS!)
+            vp.Msaa3D = Viewport.Msaa.Disabled;
+            vp.ScreenSpaceAA = eff.EnableTaa || eff.Tier == QualityTier.Low
+                ? Viewport.ScreenSpaceAAEnum.Disabled
+                : Viewport.ScreenSpaceAAEnum.Fxaa;
         }
 
         QualityApplied?.Invoke(eff, Governor.IsThrottling);

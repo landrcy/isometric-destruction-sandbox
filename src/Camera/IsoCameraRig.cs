@@ -389,13 +389,13 @@ public partial class IsoCameraRig : Node3D, ICameraController
 
     public void AddTrauma(float amount)
     {
-        if (amount <= 0f) return;
-        _trauma = Mathf.Clamp(_trauma + amount, 0f, 1f);
+        // Camera shake disabled per user preference — keep view completely steady
+        _trauma = 0f;
     }
 
     public void TriggerHitstop(float durationSec)
     {
-        SandboxServices.Instance?.TriggerMicroHitstop(durationSec);
+        // Automatic impact hitstop/freeze frames disabled per user preference
     }
 
     public void SetLensMode(CameraLensMode mode)

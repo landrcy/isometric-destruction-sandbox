@@ -56,8 +56,6 @@ public partial class ThrusterTool : Node3D, IDemolitionTool
     private ArrayMesh? _sharedPodMesh;
     private ArrayMesh? _sharedFlameCoreMesh;
     private ArrayMesh? _sharedFlameOuterMesh;
-    private StandardMaterial3D? _sharedFlameCoreMat;
-    private StandardMaterial3D? _sharedFlameOuterMat;
 
     public int ActiveThrusterCount => _thrusters.Count;
     public bool IsFiring => _thrustersFiring;
@@ -245,7 +243,7 @@ public partial class ThrusterTool : Node3D, IDemolitionTool
         {
             Name = "VoxelFlameCore",
             Mesh = _sharedFlameCoreMesh,
-            MaterialOverride = _sharedFlameCoreMat,
+            MaterialOverride = _sharedFlameCoreShaderMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             Visible = false
         };
@@ -253,7 +251,7 @@ public partial class ThrusterTool : Node3D, IDemolitionTool
         {
             Name = "VoxelFlameOuter",
             Mesh = _sharedFlameOuterMesh,
-            MaterialOverride = _sharedFlameOuterMat,
+            MaterialOverride = _sharedFlameOuterShaderMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             Visible = false
         };
@@ -342,6 +340,8 @@ public partial class ThrusterTool : Node3D, IDemolitionTool
                 Vector3 leverArm = worldMount - t.HostBody.GlobalPosition;
                 // Keep lever arm slightly clamped so off-center rockets spin fun without exploding solver
                 if (leverArm.Length() > 2.2f) leverArm = leverArm.Normalized() * 2.2f;
+                if (t.HostBody is VoxelIslandBody settledHost && settledHost.IsSettledStaticFreeze)
+                    settledHost.WakeFromSettledFreeze();
                 t.HostBody.Sleeping = false;
                 t.HostBody.ApplyForce(forceGd, leverArm);
 
@@ -357,23 +357,33 @@ public partial class ThrusterTool : Node3D, IDemolitionTool
                 }
             }
 
-            // Voxel exhaust smoke trail + scorch/ignite flammable wood right behind the nozzle!
+            // Realistic soft volumetric smoke trail + glowing hot micro-sparks (no blocky beige cubes!)
             t.SmokeAccum += dt;
-            if (t.SmokeAccum >= 0.08f)
+            if (t.SmokeAccum >= 0.065f)
             {
                 t.SmokeAccum = 0f;
-                Vector3 exhaustTip = worldMount + worldNozzle * 1.15f;
-                services.ElementalFire?.SpawnFractureDustParticles(
-                    exhaustTip, worldNozzle, new Color(0.76f, 0.72f, 0.68f, 1.0f),
-                    count: 3, spreadRadius: 0.16f, speedScale: 1.45f);
+                Vector3 exhaustTip = worldMount + worldNozzle * 1.35f;
+                if (services.ElementalFire is DestructionSandbox.Elemental.ElementalFireEngine fireEng)
+                {
+                    var tipSys = new NumVec3(exhaustTip.X, MathF.Max(0.18f, exhaustTip.Y), exhaustTip.Z);
+                    fireEng.Pyro?.InjectFireSource(
+                        tipSys,
+                        radius: 0.42f,
+                        tempRate: 1.55f,
+                        fuelRate: 0.25f,
+                        smokeRate: 1.15f,
+                        upwardVel: 2.2f,
+                        dt: 0.065f,
+                        jitterPhase: _simTime + t.PhaseSeed);
+                }
             }
 
             t.IgniteAccum += dt;
-            if (t.IgniteAccum >= 0.22f)
+            if (t.IgniteAccum >= 0.25f)
             {
                 t.IgniteAccum = 0f;
-                Vector3 jetPos = worldMount + worldNozzle * 1.45f;
-                services.ElementalFire?.IgniteAt(jetPos, radius: 0.85f, heatAmount: 1.6f);
+                Vector3 jetPos = worldMount + worldNozzle * 1.55f;
+                services.ElementalFire?.IgniteAt(jetPos, radius: 0.85f, heatAmount: 1.5f);
             }
         }
 
@@ -409,17 +419,13 @@ public partial class ThrusterTool : Node3D, IDemolitionTool
 
         if (isFiring)
         {
-            float pulse = 0.84f + 0.28f * MathF.Sin(simTime * 42.0f + t.PhaseSeed);
-            float pulse2 = 0.80f + 0.34f * MathF.Cos(simTime * 33.0f + t.PhaseSeed * 1.7f);
-            t.FlameCoreMesh.Position = new Vector3(0f, 0f, 0.54f);
-            t.FlameCoreMesh.Scale = new Vector3(0.95f, 0.95f, pulse * 1.25f);
+            float flicker = 0.92f + 0.14f * MathF.Sin(simTime * 54.0f + t.PhaseSeed)
+                          + 0.08f * MathF.Cos(simTime * 83.0f + t.PhaseSeed * 2.1f);
+            float swell = 0.95f + 0.09f * MathF.Sin(simTime * 37.0f + t.PhaseSeed * 1.4f);
+            t.FlameCoreMesh.Position = new Vector3(0f, 0f, 0.56f);
+            t.FlameCoreMesh.Scale = new Vector3(swell, swell, flicker * 1.12f);
             t.FlameOuterMesh.Position = new Vector3(0f, 0f, 0.54f);
-            t.FlameOuterMesh.Scale = new Vector3(1.05f, 1.05f, pulse2 * 1.45f);
-            t.ExhaustLight.LightEnergy = 2.6f * pulse;
-        }
-        else
-        {
-            t.ExhaustLight.LightEnergy = 0f;
+            t.FlameOuterMesh.Scale = new Vector3(swell * 1.04f, swell * 1.04f, flicker * 1.24f);
         }
     }
 
@@ -479,31 +485,148 @@ public partial class ThrusterTool : Node3D, IDemolitionTool
     }
 
     // =========================================================================
-    // 100% Pure Voxel Rocket Thruster Pod & Multi-Layer Voxel Exhaust Flames
+    // Realistic Supersonic Rocket Thruster Pod & Mach-Diamond Jet Plume
     // =========================================================================
+
+    private const string RocketJetPlumeShaderCode = @"
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;
+
+uniform float is_core = 1.0;
+uniform float intensity = 4.2;
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float n2(vec2 x) {
+    vec2 i = floor(x);
+    vec2 f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+        mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+        f.y);
+}
+
+void fragment() {
+    // UV.y = 0.0 at nozzle throat -> 1.0 at jet tip; UV.x wraps around circumference
+    float z = clamp(UV.y, 0.0, 1.0);
+    float t = TIME;
+
+    // High-speed supersonic axial jet turbulence
+    float turb1 = n2(vec2(UV.x * 6.0, z * 5.0 - t * 22.0));
+    float turb2 = n2(vec2(UV.x * 12.0 + 3.1, z * 10.0 - t * 36.0));
+    float flow = turb1 * 0.62 + turb2 * 0.38;
+
+    // Soft volumetric Fresnel so the jet has ZERO hard geometric edges!
+    float ndv = abs(dot(normalize(NORMAL), normalize(VIEW)));
+    float soft_edge = pow(clamp(ndv, 0.0, 1.0), is_core > 0.5 ? 1.15 : 1.55);
+
+    // Smooth entry out of the bell nozzle + turbulent wispy tip fadeout
+    float nozzle_in = smoothstep(0.0, 0.06, z);
+    float tip_fade = 1.0 - smoothstep(is_core > 0.5 ? 0.45 : 0.35, 1.0, z + (flow - 0.5) * 0.22);
+
+    vec3 col;
+    float alpha;
+    if (is_core > 0.5) {
+        // Supersonic Mach shock diamonds pulsing inside an incandescent blue-white plasma jet
+        float diamond_wave = pow(max(0.0, sin(z * 21.0 - t * 18.0 + 0.4)), 2.8) * (1.0 - z * 0.78);
+        vec3 blue_plasma = vec3(0.42, 0.72, 1.0);
+        vec3 white_hot = vec3(1.0, 0.96, 0.86);
+        vec3 gold_tail = vec3(1.0, 0.58, 0.12);
+        col = mix(white_hot, blue_plasma, smoothstep(0.05, 0.32, z) * 0.55);
+        col = mix(col, gold_tail, smoothstep(0.45, 0.92, z));
+        col += white_hot * (diamond_wave * 1.65);
+        alpha = soft_edge * nozzle_in * tip_fade * (0.78 + 0.42 * diamond_wave + 0.20 * flow);
+    } else {
+        // Turbulent golden-orange -> crimson outer exhaust afterburner sheath
+        vec3 inner_gold = vec3(1.0, 0.74, 0.22);
+        vec3 mid_orange = vec3(1.0, 0.34, 0.04);
+        vec3 deep_red   = vec3(0.65, 0.08, 0.01);
+        col = mix(inner_gold, mid_orange, smoothstep(0.08, 0.52, z));
+        col = mix(col, deep_red, smoothstep(0.55, 0.98, z));
+        alpha = soft_edge * nozzle_in * tip_fade * (0.45 + 0.65 * flow);
+    }
+
+    alpha = clamp(alpha, 0.0, 1.0);
+    ALBEDO = col * (intensity * (0.85 + 0.30 * flow));
+    ALPHA = alpha;
+}
+";
+
+    private ShaderMaterial? _sharedFlameCoreShaderMat;
+    private ShaderMaterial? _sharedFlameOuterShaderMat;
 
     private void EnsureSharedVisuals()
     {
         if (_sharedPodMesh == null) _sharedPodMesh = BuildVoxelThrusterPodMesh();
-        if (_sharedFlameCoreMesh == null) _sharedFlameCoreMesh = BuildVoxelFlameMesh(inner: true);
-        if (_sharedFlameOuterMesh == null) _sharedFlameOuterMesh = BuildVoxelFlameMesh(inner: false);
-        _sharedFlameCoreMat ??= new StandardMaterial3D
+        if (_sharedFlameCoreMesh == null) _sharedFlameCoreMesh = BuildSupersonicJetConeMesh(length: 1.42f, baseRadius: 0.135f, tipRadius: 0.025f, bulge: 0.032f);
+        if (_sharedFlameOuterMesh == null) _sharedFlameOuterMesh = BuildSupersonicJetConeMesh(length: 2.15f, baseRadius: 0.185f, tipRadius: 0.065f, bulge: 0.075f);
+
+        if (_sharedFlameCoreShaderMat == null || _sharedFlameOuterShaderMat == null)
         {
-            AlbedoColor = new Color(1.0f, 0.96f, 0.72f, 1.0f),
-            EmissionEnabled = true,
-            Emission = new Color(1.0f, 0.92f, 0.58f, 1.0f),
-            EmissionEnergyMultiplier = 4.2f,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded
-        };
-        _sharedFlameOuterMat ??= new StandardMaterial3D
+            var shader = new Shader { Code = RocketJetPlumeShaderCode };
+            _sharedFlameCoreShaderMat = new ShaderMaterial { Shader = shader, RenderPriority = 7 };
+            _sharedFlameCoreShaderMat.SetShaderParameter("is_core", 1.0f);
+            _sharedFlameCoreShaderMat.SetShaderParameter("intensity", 4.6f);
+
+            _sharedFlameOuterShaderMat = new ShaderMaterial { Shader = shader, RenderPriority = 6 };
+            _sharedFlameOuterShaderMat.SetShaderParameter("is_core", 0.0f);
+            _sharedFlameOuterShaderMat.SetShaderParameter("intensity", 2.8f);
+        }
+    }
+
+    private static ArrayMesh BuildSupersonicJetConeMesh(float length, float baseRadius, float tipRadius, float bulge)
+    {
+        var st = new SurfaceTool();
+        st.Begin(Mesh.PrimitiveType.Triangles);
+
+        const int segs = 16;
+        const int rings = 10;
+
+        for (int r = 0; r < rings; r++)
         {
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            AlbedoColor = new Color(1.0f, 0.36f, 0.06f, 0.88f),
-            EmissionEnabled = true,
-            Emission = new Color(1.0f, 0.38f, 0.06f, 1.0f),
-            EmissionEnergyMultiplier = 3.1f,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded
-        };
+            float v0 = r / (float)rings;
+            float v1 = (r + 1) / (float)rings;
+            float z0 = v0 * length;
+            float z1 = v1 * length;
+
+            // Realistic under-expanded rocket plume profile: swells right after nozzle exit, then tapers cleanly
+            float rad0 = Mathf.Lerp(baseRadius, tipRadius, MathF.Pow(v0, 0.85f)) + MathF.Sin(v0 * MathF.PI) * bulge;
+            float rad1 = Mathf.Lerp(baseRadius, tipRadius, MathF.Pow(v1, 0.85f)) + MathF.Sin(v1 * MathF.PI) * bulge;
+
+            for (int s = 0; s < segs; s++)
+            {
+                float u0 = s / (float)segs;
+                float u1 = (s + 1) / (float)segs;
+                float a0 = u0 * Mathf.Tau;
+                float a1 = u1 * Mathf.Tau;
+
+                float c0 = MathF.Cos(a0), sn0 = MathF.Sin(a0);
+                float c1 = MathF.Cos(a1), sn1 = MathF.Sin(a1);
+
+                Vector3 p00 = new(c0 * rad0, sn0 * rad0, z0);
+                Vector3 p10 = new(c1 * rad0, sn1 * rad0, z0);
+                Vector3 p01 = new(c0 * rad1, sn0 * rad1, z1);
+                Vector3 p11 = new(c1 * rad1, sn1 * rad1, z1);
+
+                Vector3 n0 = new Vector3(c0, sn0, 0.15f).Normalized();
+                Vector3 n1 = new Vector3(c1, sn1, 0.15f).Normalized();
+
+                st.SetNormal(n0); st.SetUV(new Vector2(u0, v0)); st.AddVertex(p00);
+                st.SetNormal(n1); st.SetUV(new Vector2(u1, v1)); st.AddVertex(p11);
+                st.SetNormal(n1); st.SetUV(new Vector2(u1, v0)); st.AddVertex(p10);
+
+                st.SetNormal(n0); st.SetUV(new Vector2(u0, v0)); st.AddVertex(p00);
+                st.SetNormal(n0); st.SetUV(new Vector2(u0, v1)); st.AddVertex(p01);
+                st.SetNormal(n1); st.SetUV(new Vector2(u1, v1)); st.AddVertex(p11);
+            }
+        }
+
+        return st.Commit();
     }
 
     private static ArrayMesh BuildVoxelThrusterPodMesh()
@@ -547,25 +670,6 @@ public partial class ThrusterTool : Node3D, IDemolitionTool
             Metallic = 0.42f
         });
         return mesh;
-    }
-
-    private static ArrayMesh BuildVoxelFlameMesh(bool inner)
-    {
-        var st = new SurfaceTool();
-        st.Begin(Mesh.PrimitiveType.Triangles);
-        if (inner)
-        {
-            AddBox(st, new Vector3(0f, 0f, 0.22f), new Vector3(0.20f, 0.20f, 0.44f), Colors.White);
-            AddBox(st, new Vector3(0f, 0f, 0.56f), new Vector3(0.13f, 0.13f, 0.32f), Colors.White);
-        }
-        else
-        {
-            AddBox(st, new Vector3(0f, 0f, 0.32f), new Vector3(0.32f, 0.32f, 0.56f), Colors.White);
-            AddBox(st, new Vector3(0f, 0f, 0.78f), new Vector3(0.22f, 0.22f, 0.46f), Colors.White);
-            AddBox(st, new Vector3(0f, 0f, 1.18f), new Vector3(0.12f, 0.12f, 0.30f), Colors.White);
-        }
-        st.GenerateNormals();
-        return st.Commit();
     }
 
     private static void AddBox(SurfaceTool st, Vector3 center, Vector3 size, Color col)

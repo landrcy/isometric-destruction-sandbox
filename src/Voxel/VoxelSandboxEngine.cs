@@ -148,7 +148,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     private readonly Dictionary<VoxelCoord, float> _macroStressMap = new(2048);
     private readonly Dictionary<VoxelCoord, int> _macroStressBuckets = new(2048);
 
-    private int _maxActiveIslands = 900;
+    private int _maxActiveIslands = 180;
     private bool _governorThrottled;
     private int _nextIslandBodyId = 300_000;
     private bool _stressOverlayEnabled;
@@ -254,7 +254,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         if (_pendingGlassRipples.Count > 0)
             TickGlassRipples(dt);
 
-        // 1. Tick all dynamic voxel islands (high-impact fracture dispatch, void parking, 25-32s tiny-chip dust)
+        // 1. Tick dynamic voxel islands & IMMEDIATELY DELETE any part that has faded out, split, been erased, or fallen off the map!
         float plateHalfExtent = (SandboxServices.Instance?.TestbedPlate?.SizeMeters ?? 64) * 0.5f;
         for (int i = _islands.Count - 1; i >= 0; i--)
         {
@@ -267,6 +267,14 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
 
             if (island.TickLive(dt, _simTime, plateHalfExtent))
                 ActivePulverizedCount++;
+
+            if (island.IsRetired || island.IsVoidParked)
+            {
+                rewind?.UnregisterTrackedBody(island.IslandBodyId);
+                island.DisposeResourcesBeforeFree();
+                island.QueueFree();
+                _islands.RemoveAt(i);
+            }
         }
 
         // 1b. Drive autonomous living cars & trucks (street cruising AI, obstacle braking, headlights, exhaust puffs)
@@ -2413,10 +2421,15 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                 continue;
 
             NumVec3 launch = DestructionSandbox.Tools.NukeMath.ComputeNuclearPushVelocity(origin, ToNum(island.GlobalPosition));
-            if (launch.LengthSquared() > 0.04f && !island.Freeze)
+            if (launch.LengthSquared() > 0.04f)
             {
-                island.Sleeping = false;
-                island.ApplyCentralImpulse(ToGd(launch) * island.Mass * 0.78f);
+                if (island.IsSettledStaticFreeze)
+                    island.WakeFromSettledFreeze();
+                if (!island.Freeze)
+                {
+                    island.Sleeping = false;
+                    island.ApplyCentralImpulse(ToGd(launch) * island.Mass * 0.78f);
+                }
             }
 
             if (dist <= decayRadiusMeters && !island.DissolvingToDust)
@@ -3609,13 +3622,34 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         ITimeRewindEngine? rewind = SandboxServices.Instance?.TimeRewind;
         IElementalFireEngine? fx = SandboxServices.Instance?.ElementalFire;
         VoxelIslandBody? firstSpawned = null;
-        int dustBudgetRemaining = 120;
+        int dustBudgetRemaining = 96;
 
+        // Hard per-blast spawn throttle: keep the largest, most impressive chunks as real physics bodies (<= 48 per burst)
+        // and turn excess tiny crumbs directly into crisp material-tinted dust instead of spawning 400 laggy 1-voxel RigidBody3Ds!
+        const int MaxClustersPerBurst = 48;
+        if (clusters.Count > MaxClustersPerBurst)
+        {
+            clusters.Sort((a, b) => (b.Voxels?.Length ?? 0).CompareTo(a.Voxels?.Length ?? 0));
+        }
+
+        int spawnedThisBurst = 0;
         for (int i = 0; i < clusters.Count; i++)
         {
             DetachedVoxelCluster c = clusters[i];
             if (c.Voxels == null || c.Voxels.Length == 0)
                 continue;
+
+            if (spawnedThisBurst >= MaxClustersPerBurst)
+            {
+                if (fx != null && dustBudgetRemaining > 0 && !IsRewindingNow())
+                {
+                    NumVec3 tint = VoxelMaterialTable.GetDustTint(c.DominantMaterial);
+                    Vector3 pos = ToGd(c.WorldOrigin);
+                    fx.SpawnFractureDustParticles(pos, Vector3.Up, new Color(tint.X, tint.Y, tint.Z, 1f), 2, spreadRadius: 0.22f, speedScale: 0.95f);
+                    dustBudgetRemaining -= 2;
+                }
+                continue;
+            }
 
             if (c.IsWholeBrickUnit)
                 WholeBricksPoppedCount++;
@@ -3629,6 +3663,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             island.Initialize(bodyId, c, _simTime, OnIslandHardImpact, inheritedBasis, splitGeneration);
             _islands.Add(island);
             firstSpawned ??= island;
+            spawnedThisBurst++;
 
             rewind?.RegisterTrackedBody(bodyId, island, "voxel_island");
 
@@ -3641,22 +3676,14 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                     ? ToGd(NumVec3.Normalize(c.InitialLinearVelocity))
                     : Vector3.Up;
 
-                int motesForChunk = c.Voxels.Length <= 4 ? 2 : (c.Voxels.Length <= 24 ? 4 : 6);
+                int motesForChunk = c.Voxels.Length <= 4 ? 1 : (c.Voxels.Length <= 24 ? 2 : 4);
                 motesForChunk = Math.Min(motesForChunk, dustBudgetRemaining);
                 dustBudgetRemaining -= motesForChunk;
 
-                // Sample 1..2 perimeter voxel coordinates on the chunk so dust hugs the actual fracture edge
-                int sampleStep = Math.Max(1, c.Voxels.Length / 2);
-                int perSample = Math.Max(1, motesForChunk / 2);
-                for (int s = 0; s < c.Voxels.Length && motesForChunk > 0; s += sampleStep)
-                {
-                    int emitNow = Math.Min(perSample, motesForChunk);
-                    VoxelCoord lc = c.Voxels[s].LocalCoord;
-                    Vector3 edgeWorld = ToGd(c.WorldOrigin + new NumVec3(lc.X, lc.Y, lc.Z) * VoxelConstants.VoxelSize);
-                    float spread = c.Voxels.Length <= 6 ? 0.14f : 0.28f;
-                    fx.SpawnFractureDustParticles(edgeWorld, breakNormal, dustColor, emitNow, spreadRadius: spread, speedScale: 0.90f);
-                    motesForChunk -= emitNow;
-                }
+                VoxelCoord lc = c.Voxels[0].LocalCoord;
+                Vector3 edgeWorld = ToGd(c.WorldOrigin + new NumVec3(lc.X, lc.Y, lc.Z) * VoxelConstants.VoxelSize);
+                float spread = c.Voxels.Length <= 6 ? 0.14f : 0.28f;
+                fx.SpawnFractureDustParticles(edgeWorld, breakNormal, dustColor, motesForChunk, spreadRadius: spread, speedScale: 0.90f);
             }
         }
 
@@ -3666,7 +3693,12 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
 
     private static void ApplySafeCentralImpulse(VoxelIslandBody island, Vector3 impulse)
     {
-        if (!GodotObject.IsInstanceValid(island) || island.Freeze)
+        if (!GodotObject.IsInstanceValid(island))
+            return;
+
+        if (island.IsSettledStaticFreeze)
+            island.WakeFromSettledFreeze();
+        if (island.Freeze)
             return;
 
         // Jolt Physics rejects ApplyCentralImpulse before a newly added RigidBody3D enters the physics space.
@@ -3792,17 +3824,21 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             VoxelIslandBody island = _islands[i];
             if (!GodotObject.IsInstanceValid(island) ||
                 !island.IsActiveInWorld ||
-                island.Freeze ||
+                (island.Freeze && !island.IsSettledStaticFreeze) ||
                 !island.IsInsideTree() ||
                 island.AgeSec < 0.08f)
             {
                 continue;
             }
 
-            Vector3 delta = island.GlobalPosition - blastOrigin;
+            Vector3 islandPos = island.IsSettledStaticFreeze ? island.LastKnownWorldPos : island.GlobalPosition;
+            Vector3 delta = islandPos - blastOrigin;
             float distSq = delta.LengthSquared();
             if (distSq > affectRadiusSq)
                 continue;
+
+            if (island.IsSettledStaticFreeze)
+                island.WakeFromSettledFreeze();
 
             float dist = MathF.Sqrt(MathF.Max(0.04f, distSq));
             float falloff = MathF.Max(0f, 1.0f - dist / affectRadius);
@@ -3812,14 +3848,13 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             float impulseMag = impulseStrength * falloff * falloff * MathF.Min(island.Mass, 180.0f) * 0.28f;
             ApplySafeCentralImpulse(island, pushDir * impulseMag);
 
-            // Trigger secondary fracture on large slabs right inside a heavy blast core
             if (dist < radius * 1.10f &&
                 island.AgeSec >= 0.18f &&
                 island.CanSecondarySplit &&
                 island.SplitGeneration < island.MaxAllowedSplitGeneration &&
                 island.Voxels.Length >= VoxelIslandBody.HardImpactMinVoxels &&
                 peakPressureKpa * falloff >= 115.0f &&
-                _splitCandidateScratch.Count < 6)
+                _splitCandidateScratch.Count < 4)
             {
                 _splitCandidateScratch.Add(island);
             }
@@ -3856,21 +3891,24 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             VoxelIslandBody island = _islands[i];
             if (!GodotObject.IsInstanceValid(island) ||
                 !island.IsActiveInWorld ||
-                island.Freeze ||
+                (island.Freeze && !island.IsSettledStaticFreeze) ||
                 !island.IsInsideTree() ||
                 island.AgeSec < 0.10f)
             {
                 continue;
             }
 
-            Vector3 d = island.GlobalPosition - footCenterWorld;
+            Vector3 pos = island.IsSettledStaticFreeze ? island.LastKnownWorldPos : island.GlobalPosition;
+            Vector3 d = pos - footCenterWorld;
             if (MathF.Abs(d.X) <= expandX && MathF.Abs(d.Y) <= expandY && MathF.Abs(d.Z) <= expandZ)
             {
+                if (island.IsSettledStaticFreeze)
+                    island.WakeFromSettledFreeze();
                 island.Sleeping = false;
                 if (island.CanSecondarySplit &&
                     island.SplitGeneration < island.MaxAllowedSplitGeneration &&
                     island.Voxels.Length >= VoxelIslandBody.HardImpactMinVoxels &&
-                    _splitCandidateScratch.Count < 6)
+                    _splitCandidateScratch.Count < 4)
                 {
                     _splitCandidateScratch.Add(island);
                 }
@@ -3893,24 +3931,38 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
 
         int excess = activeCount - _maxActiveIslands;
 
-        // NEVER delete falling, fresh, or > 6-voxel chunks!
-        // Only gently accelerate dust dissolve on the oldest undisturbed sleeping tiny (<= 6 voxel) chips.
+        // Pass 1: Immediately fade out & delete oldest small rubble (<= 24 voxels)
         for (int i = 0; i < _islands.Count && excess > 0; i++)
         {
             VoxelIslandBody island = _islands[i];
             if (!GodotObject.IsInstanceValid(island) ||
                 !island.IsActiveInWorld ||
+                island.IsDrivableVehicle ||
                 !island.IsTinyLooseRubble ||
                 island.DissolvingToDust)
             {
                 continue;
             }
 
-            if (island.RestAgeSec >= 6.0f)
+            island.BeginDustDissolve(_simTime, forceAnySize: true);
+            excess--;
+        }
+
+        // Pass 2: If still above cap (e.g., multiple buildings collapsed), fade out oldest non-vehicle rubble
+        for (int i = 0; i < _islands.Count && excess > 0; i++)
+        {
+            VoxelIslandBody island = _islands[i];
+            if (!GodotObject.IsInstanceValid(island) ||
+                !island.IsActiveInWorld ||
+                island.IsDrivableVehicle ||
+                island.DissolvingToDust ||
+                island.AgeSec < 1.5f)
             {
-                island.BeginDustDissolve(_simTime);
-                excess--;
+                continue;
             }
+
+            island.BeginDustDissolve(_simTime, forceAnySize: true);
+            excess--;
         }
     }
 
@@ -4622,14 +4674,14 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         _governorThrottled = governorThrottled;
         _maxActiveIslands = preset.Tier switch
         {
-            QualityTier.Low => 350,
-            QualityTier.Medium => 600,
-            QualityTier.High => 900,
-            QualityTier.Ultra => 1200,
-            _ => 900
+            QualityTier.Low => 100,
+            QualityTier.Medium => 140,
+            QualityTier.High => 180,
+            QualityTier.Ultra => 240,
+            _ => 180
         };
         if (governorThrottled)
-            _maxActiveIslands = Math.Max(280, (_maxActiveIslands * 3) / 4);
+            _maxActiveIslands = Math.Max(90, (_maxActiveIslands * 3) / 4);
 
         EnforceIslandSafetyCap();
     }
@@ -4670,17 +4722,21 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             VoxelIslandBody island = _islands[i];
             if (!GodotObject.IsInstanceValid(island) ||
                 !island.IsActiveInWorld ||
-                island.Freeze ||
+                (island.Freeze && !island.IsSettledStaticFreeze) ||
                 !island.IsInsideTree() ||
                 island.AgeSec < 0.08f)
             {
                 continue;
             }
 
-            Vector3 delta = island.GlobalPosition - worldPos;
+            Vector3 pos = island.IsSettledStaticFreeze ? island.LastKnownWorldPos : island.GlobalPosition;
+            Vector3 delta = pos - worldPos;
             float distSq = delta.LengthSquared();
             if (distSq > radSq)
                 continue;
+
+            if (island.IsSettledStaticFreeze)
+                island.WakeFromSettledFreeze();
 
             affected++;
             float dist = MathF.Sqrt(MathF.Max(0.04f, distSq));
@@ -4689,7 +4745,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
 
             if (island.CanSecondarySplit &&
                 (damage >= 45f || allowInstantPulverize) &&
-                _splitCandidateScratch.Count < 6)
+                _splitCandidateScratch.Count < 4)
             {
                 _splitCandidateScratch.Add(island);
             }
@@ -4713,6 +4769,9 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     {
         if (IsRewindingNow() || hitBody is not VoxelIslandBody island || !island.IsActiveInWorld)
             return false;
+
+        if (island.IsSettledStaticFreeze)
+            island.WakeFromSettledFreeze();
 
         Vector3 pushDir = (island.GlobalPosition - hitWorldPos).Normalized();
         if (pushDir.LengthSquared() < 0.01f)
@@ -4772,14 +4831,15 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             VoxelIslandBody island = _islands[i];
             if (!GodotObject.IsInstanceValid(island) ||
                 !island.IsActiveInWorld ||
-                island.Freeze ||
+                (island.Freeze && !island.IsSettledStaticFreeze) ||
                 !island.IsInsideTree() ||
                 island.AgeSec < 0.08f)
             {
                 continue;
             }
 
-            if (island.GlobalPosition.DistanceSquaredTo(worldPos) > radSq)
+            Vector3 pos = island.IsSettledStaticFreeze ? island.LastKnownWorldPos : island.GlobalPosition;
+            if (pos.DistanceSquaredTo(worldPos) > radSq)
                 continue;
 
             ApplySafeCentralImpulse(island, velocity * (strength * MathF.Min(island.Mass, 45f) * 0.06f));

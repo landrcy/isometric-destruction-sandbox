@@ -120,7 +120,7 @@ void fragment() {
 	vec2 edge_d = min(cell_f, 1.0 - cell_f);
 	vec2 fw = max(fwidth(UV), vec2(0.001));
 
-	float dist_fade = 1.0 - smoothstep(14.0, 42.0, v_cam_dist);
+	float dist_fade = 1.0 - smoothstep(10.0, 28.0, v_cam_dist);
 	float nyquist_fade = clamp(1.0 - max(fw.x, fw.y) * 2.1, 0.0, 1.0);
 
 	float mat_bevel_scale = 1.0;
@@ -146,7 +146,7 @@ void fragment() {
 	float chamfer_catch = max(top_lip, left_lip * 0.65) * bevel_vis * 0.42;
 
 	// 2. Fast local-space 2D procedural PBR textures (2 noise2 samples base instead of 3+ noise3 + 4-tap gradient!)
-	float grain_fade = 1.0 - smoothstep(18.0, 52.0, v_cam_dist);
+	float grain_fade = 1.0 - smoothstep(10.0, 28.0, v_cam_dist);
 	vec3 gp = v_local_pos;
 	vec2 fp = face_local_coords(gp, v_local_normal);
 	float n_macro = noise2(fp * 2.8 + vec2(1.7, 4.3));

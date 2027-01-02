@@ -32,12 +32,11 @@ public static class VoxelConstants
     public const int MacroCellVoxels = 4;
     public const float MacroCellMeters = MacroCellVoxels * VoxelSize; // 0.5m
 
-    // Debris persistence policy: NEVER delete on impact; only tiny loose chips (<= 6 voxels)
-    // softly weather into dust after sitting undisturbed for 25+ seconds.
-    public const int TinyRubbleMaxVoxels = 6;
-    public const float TinyRubbleDustDelayMinSec = 25.0f;
-    public const float TinyRubbleDustDelayMaxSec = 32.0f;
-    public const float TinyRubbleDissolveDurationSec = 2.2f;
+    // Smallest rubble pieces (<= 24 voxels) smoothly fade out & delete after 2 seconds to keep FPS high
+    public const int TinyRubbleMaxVoxels = 24;
+    public const float TinyRubbleDustDelayMinSec = 2.0f;
+    public const float TinyRubbleDustDelayMaxSec = 2.4f;
+    public const float TinyRubbleDissolveDurationSec = 0.75f;
 
     public static VoxelCoord WorldToVoxel(Vector3 worldPos) => new(
         (int)MathF.Floor(worldPos.X * InvVoxelSize),
