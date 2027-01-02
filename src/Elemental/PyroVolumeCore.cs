@@ -16,10 +16,10 @@ namespace DestructionSandbox.Elemental;
 /// </summary>
 public sealed class PyroVolumeCore
 {
-    public const int DefaultNx = 64;
-    public const int DefaultNy = 44;
-    public const int DefaultNz = 64;
-    public const float DefaultSimHz = 24.0f;
+    public const int DefaultNx = 48;
+    public const int DefaultNy = 32;
+    public const int DefaultNz = 48;
+    public const float DefaultSimHz = 16.0f;
 
     public int Nx { get; }
     public int Ny { get; }
@@ -152,8 +152,30 @@ public sealed class PyroVolumeCore
     public int LastPackedMaxZ { get; private set; } = -1;
     public int LastPackedTintMinZ { get; private set; }
     public int LastPackedTintMaxZ { get; private set; } = -1;
-    public int JacobiIterations { get; set; } = 5;
+    public int JacobiIterations { get; set; } = 3;
     public float FixedStepSec { get; set; } = 1.0f / DefaultSimHz;
+
+    public void GetActiveWorldBounds(out Vector3 minWorld, out Vector3 maxWorld)
+    {
+        if (_activeBox.IsEmpty)
+        {
+            minWorld = WorldMin;
+            maxWorld = WorldMin;
+            return;
+        }
+
+        float padX = CellSizeX * 1.6f;
+        float padY = CellSizeY * 1.6f;
+        float padZ = CellSizeZ * 1.6f;
+        minWorld = Vector3.Max(WorldMin, new Vector3(
+            WorldMin.X + _activeBox.MinX * CellSizeX - padX,
+            WorldMin.Y + _activeBox.MinY * CellSizeY - padY,
+            WorldMin.Z + _activeBox.MinZ * CellSizeZ - padZ));
+        maxWorld = Vector3.Min(WorldMax, new Vector3(
+            WorldMin.X + (_activeBox.MaxX + 1) * CellSizeX + padX,
+            WorldMin.Y + (_activeBox.MaxY + 1) * CellSizeY + padY,
+            WorldMin.Z + (_activeBox.MaxZ + 1) * CellSizeZ + padZ));
+    }
 
     public PyroVolumeCore(
         int nx = DefaultNx,

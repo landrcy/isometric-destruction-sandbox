@@ -284,22 +284,59 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
                 }
             }
 
-            // 2. Feed active thermal fires, puddles & burning debris into pure-voxel fire & smoke engine
+            // 2. Feed active thermal fires, puddles & burning debris into 3D volumetric pyro solver
             FeedActiveFiresIntoPyroVolume(dt, simTime);
 
-            // 3. Step lightweight voxel blast spark system
+            // 3. Step explosion boom system (plasma flash core, bouncing sparks, arcing cinders -> pyro smoke)
             var activeCam = services?.Camera?.Camera ?? GetViewport()?.GetCamera3D();
-            _boomSystem.Step(dt, null, activeCam);
+            if (_boomSystem.Step(dt, _pyro, activeCam))
+                _volumeDirty = true;
 
-            // 4. Advance single-draw-call pure-voxel translucent blooming Fire/Smoke/Steam/Dust engine (zero 3D raymarching!)
+            // 4. Sync structural solid obstacles into the pyro grid when structures change (throttled to 0.45s)
+            if (!_pyro.IsIdle)
+            {
+                _occSyncTimer -= dt;
+                int pieceCount = services?.Structural?.StaticPieceCount ?? 0;
+                if (_occSyncTimer <= 0f || pieceCount != _lastSyncedPieceCount)
+                {
+                    SyncSolidObstaclesToPyro(services?.Structural);
+                    _lastSyncedPieceCount = pieceCount;
+                    _occSyncTimer = 0.45f;
+                }
+            }
+
+            // 5. Advance the lightweight 48x32x48 @ 16Hz volumetric solver & upload dirty slices (~16 Hz)
+            bool stepped = _pyro.Advance(
+                dt,
+                _core.CurrentWind,
+                _atmosphere.CurlNoiseTurbulence,
+                _atmosphere.SmokeDensity,
+                _atmosphere.SteamDensity
+            );
+            if (stepped || _volumeDirty)
+            {
+                _pyroUploadAccum += dt;
+                if (_pyroUploadAccum >= 0.062f || _volumeDirty)
+                {
+                    UploadPyroVolumeTexture();
+                    _volumeDirty = false;
+                    _pyroUploadAccum = 0f;
+                }
+            }
+
+            // 6. Keep lightweight voxel exhaust puffs ticking for cruising cars/trucks
             _voxelPyro?.Tick(dt, simTime, CurrentWind, isRewinding: false);
 
-            // 5. Emit crisp micro-embers
+            // 7. Emit crisp micro-embers
             EmitMicroEmbers(dt, simTime);
         }
         else
         {
             SyncWindToWorld();
+            if (_pyro.ApplyRewindFade(dt))
+            {
+                UploadPyroVolumeTexture();
+            }
             _voxelPyro?.Tick(dt, simTime, CurrentWind, isRewinding: true);
             PruneScorchesAfterSimTime(simTime);
             if (_core.PrunePuddlesAfterSimTime(simTime) > 0)
@@ -311,8 +348,8 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
 
         _fractureDust?.Tick(dt, simTime, CurrentWind, isRewinding);
 
-        if (_volumeMesh != null && _volumeMesh.Visible)
-            _volumeMesh.Visible = false;
+        if (_volumeMesh != null)
+            _volumeMesh.Visible = !_pyro.IsIdle;
         _emberPool.UpdateIdleVisibility(simTime, isRewinding);
 
         UpdateFuelPuddleVisuals();
@@ -326,9 +363,23 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         float simTime = GetSimTime();
         ApplyStepOutput(_immediateOutput, simTime);
 
-        float colRad = Math.Clamp(radius * 0.36f, 0.45f, 1.35f);
+        float colRad = Math.Clamp(radius * 0.30f, 0.70f, 1.25f);
         float strength = Math.Clamp(heatAmount, 0.7f, 2.0f);
-        _voxelPyro?.SpawnFireColumn(worldPos, colRad, strength, simTime, emitSmoke: true);
+        _pyro.InjectBurningColumn(
+            ToSys(worldPos),
+            baseRadius: colRad,
+            columnHeight: Math.Clamp(2.4f + strength * 0.65f, 2.4f, 3.6f),
+            tempPeak: Math.Clamp(2.05f + strength * 0.25f, 1.95f, 2.55f),
+            fuelRate: 1.05f,
+            smokeRate: 1.45f,
+            upwardVel: 7.2f,
+            _core.CurrentWind,
+            dt: 0.08f,
+            jitterPhase: simTime
+        );
+        UploadPyroVolumeTexture();
+        _volumeDirty = false;
+        _volumeMesh.Visible = true;
 
         int embers = Math.Clamp((int)(radius * 4.0f), 6, 24);
         float spawnRad = Math.Clamp(radius * 0.45f, 0.35f, 2.4f);
@@ -349,8 +400,23 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
 
         if (burning && _core.TryGetNodeState(nodeId, out var st))
         {
+            _pyro.InjectBurningColumn(
+                st.LastWorldCenter,
+                baseRadius: 0.78f,
+                columnHeight: 2.9f,
+                tempPeak: 2.35f,
+                fuelRate: 1.05f,
+                smokeRate: 1.45f,
+                upwardVel: 7.4f,
+                _core.CurrentWind,
+                dt: 0.08f,
+                jitterPhase: simTime + nodeId * 0.37f
+            );
+            UploadPyroVolumeTexture();
+            _volumeDirty = false;
+            _volumeMesh.Visible = true;
+
             Vector3 center = ToGd(st.LastWorldCenter);
-            _voxelPyro?.SpawnFireColumn(center, 0.65f, 1.25f, simTime, emitSmoke: true);
             for (int i = 0; i < 6; i++)
                 SpawnMicroEmber(center + RandomInSphere(0.75f) + new Vector3(0f, 0.4f, 0f), simTime, 1.25f);
             _clustersDirty = true;
@@ -362,8 +428,22 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         float simTime = GetSimTime();
         _core.SpawnBurningFuelPuddle(ToSys(worldPos), radius, durationSec, simTime);
 
-        float colRad = Math.Clamp(radius * 0.46f, 0.65f, 1.65f);
-        _voxelPyro?.SpawnFireColumn(worldPos + new Vector3(0f, 0.16f, 0f), colRad, 1.45f, simTime, emitSmoke: true);
+        float colRad = Math.Clamp(radius * 0.44f, 0.95f, 1.75f);
+        _pyro.InjectBurningColumn(
+            ToSys(worldPos) + new SysVec3(0f, 0.20f, 0f),
+            baseRadius: colRad,
+            columnHeight: 3.4f,
+            tempPeak: 2.55f,
+            fuelRate: 1.25f,
+            smokeRate: 1.65f,
+            upwardVel: 8.6f,
+            _core.CurrentWind,
+            dt: 0.08f,
+            jitterPhase: simTime
+        );
+        UploadPyroVolumeTexture();
+        _volumeDirty = false;
+        _volumeMesh.Visible = true;
 
         int embers = Math.Clamp((int)(radius * 5.0f), 8, 24);
         for (int i = 0; i < embers; i++)
@@ -386,7 +466,21 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         _core.SpawnSpreadingFuelPuddle(ToSys(worldPos), initialRadius, targetRadius, spreadDurationSec, durationSec, simTime, sysNormal);
 
         float colRad = Math.Clamp(initialRadius * 0.65f, 0.36f, 0.85f);
-        _voxelPyro?.SpawnFireColumn(worldPos + new Vector3(0f, 0.12f, 0f), colRad, 1.05f, simTime, emitSmoke: true);
+        _pyro.InjectBurningColumn(
+            ToSys(worldPos) + new SysVec3(0f, 0.12f, 0f),
+            baseRadius: colRad,
+            columnHeight: Math.Clamp(1.05f + initialRadius * 0.85f, 1.05f, 1.85f),
+            tempPeak: 2.35f,
+            fuelRate: 0.72f,
+            smokeRate: 0.90f,
+            upwardVel: 4.6f,
+            _core.CurrentWind,
+            dt: 0.06f,
+            jitterPhase: simTime
+        );
+        UploadPyroVolumeTexture();
+        _volumeDirty = false;
+        _volumeMesh.Visible = true;
 
         int embers = Math.Clamp((int)(initialRadius * 8.0f), 5, 12);
         for (int i = 0; i < embers; i++)
@@ -405,9 +499,46 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
 
     public void InjectVoxelFlamePuff(Vector3 worldPos, float dt, float phase, bool emitSmoke = true)
     {
+        float clampedDt = Math.Clamp(dt, 0.016f, 0.15f);
+        float smokeMult = Math.Clamp(_atmosphere.SmokeDensity, 0.25f, 2.0f);
+        SysVec3 pos = ToSys(worldPos) + new SysVec3(0f, 0.12f, 0f);
+        SysVec3 wind = _core.CurrentWind;
+
+        if (emitSmoke)
+        {
+            _pyro.InjectBurningColumn(
+                pos,
+                baseRadius: 0.84f,
+                columnHeight: 3.2f,
+                tempPeak: 2.48f,
+                fuelRate: 1.00f,
+                smokeRate: Math.Clamp(1.32f * smokeMult, 0.90f, 1.55f),
+                upwardVel: 7.4f,
+                wind,
+                dt: clampedDt,
+                jitterPhase: phase,
+                injectFlames: false,
+                injectSmoke: true);
+        }
+
+        _pyro.InjectBurningColumn(
+            pos,
+            baseRadius: 0.82f,
+            columnHeight: 3.1f,
+            tempPeak: 2.52f,
+            fuelRate: 1.08f,
+            smokeRate: 0f,
+            upwardVel: 7.8f,
+            wind,
+            dt: clampedDt,
+            jitterPhase: phase + 0.37f,
+            injectFlames: true,
+            injectSmoke: false);
+
         float simTime = GetSimTime();
-        _voxelPyro?.SpawnFireColumn(worldPos + new Vector3(0f, 0.12f, 0f), 0.52f, 1.15f, simTime, emitSmoke);
         SpawnMicroEmber(worldPos + RandomInSphere(0.45f) + new Vector3(0f, 0.35f, 0f), simTime, 1.25f);
+        _volumeDirty = true;
+        _volumeMesh.Visible = true;
     }
 
     public void ApplyWaterCooling(Vector3 worldPos, float radius, float coolingStrength)
@@ -427,15 +558,32 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
 
         float clamped = Math.Clamp(intensity, 0.15f, 2.4f);
         _steamActivityDecay = MathF.Min(4.0f, _steamActivityDecay + clamped * 0.45f);
-        float steamRadius = Math.Clamp(0.85f + clamped * 0.55f, 0.85f, 2.4f);
-        _voxelPyro?.SpawnSteamBurst(worldPos + new Vector3(0f, 0.45f, 0f), steamRadius, GetSimTime());
+        float steamRadius = Math.Clamp(1.05f + clamped * 0.60f, 1.1f, 2.6f);
+        _pyro.InjectSteamBurst(
+            ToSys(worldPos) + new SysVec3(0f, 0.55f, 0f),
+            steamRadius,
+            clamped * 0.95f,
+            upwardVel: 8.4f + clamped * 1.6f
+        );
+        _volumeDirty = true;
     }
 
     public void InjectExplosionVolume(Vector3 worldPos, float radius, float temperature, float fuel, float radialVelocity)
     {
         float simTime = GetSimTime();
-        float clampedRadius = Math.Clamp(radius, 0.85f, 6.5f);
-        _voxelPyro?.SpawnBlastFireball(worldPos, clampedRadius, simTime, _currentDustTint);
+        float clampedRadius = Math.Clamp(radius, 0.85f, 4.8f);
+
+        SyncSolidObstaclesToPyro(SandboxServices.Instance?.Structural);
+        _pyro.InjectExplosionVolume(
+            ToSys(worldPos),
+            clampedRadius,
+            Math.Clamp(temperature, 1.4f, 4.8f),
+            Math.Clamp(fuel, 0.22f, 2.6f),
+            Math.Clamp(radialVelocity, 5.0f, 30.0f)
+        );
+        UploadPyroVolumeTexture();
+        _volumeDirty = false;
+        _volumeMesh.Visible = true;
 
         int sparkCount = Math.Clamp((int)(clampedRadius * 6.0f), 8, 36);
         for (int i = 0; i < sparkCount; i++)
@@ -446,8 +594,10 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
 
     public void SpawnExplosionBoom(Vector3 worldPos, float radius, float impulse)
     {
-        _voxelPyro?.SpawnBlastFireball(worldPos, Math.Clamp(radius, 1.2f, 8.0f), GetSimTime(), _currentDustTint);
-        _boomSystem?.SpawnBoom(worldPos, radius, impulse, null);
+        _boomSystem?.SpawnBoom(worldPos, radius, impulse, _pyro);
+        UploadPyroVolumeTexture();
+        _volumeDirty = false;
+        _volumeMesh.Visible = true;
     }
 
     public void SpawnDustPlume(Vector3 worldPos, float radius, float intensity, Color dustTint)
@@ -455,9 +605,18 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         if (intensity <= 0.02f) return;
 
         float clampedInt = Math.Clamp(intensity, 0.15f, 2.0f);
-        float clampedRad = Math.Clamp(radius, 0.8f, 4.5f);
+        float clampedRad = Math.Clamp(radius, 1.0f, 5.2f);
         _currentDustTint = _currentDustTint.Lerp(dustTint, Math.Clamp(0.22f * clampedInt, 0.10f, 0.48f));
-        _voxelPyro?.SpawnDustCloud(worldPos + new Vector3(0f, 0.30f, 0f), clampedRad, dustTint, GetSimTime(), count: Math.Clamp((int)(6 + clampedInt * 6), 6, 18));
+        _raymarchMaterial?.SetShaderParameter("u_dust_tint", new Vector3(_currentDustTint.R, _currentDustTint.G, _currentDustTint.B));
+
+        _pyro.InjectDustPlume(
+            ToSys(worldPos) + new SysVec3(0f, 0.35f, 0f),
+            clampedRad,
+            clampedInt,
+            outwardVel: 3.8f + clampedInt * 2.2f,
+            dustTintRgb: new SysVec3(dustTint.R, dustTint.G, dustTint.B)
+        );
+        _volumeDirty = true;
     }
 
     public void SpawnFractureDustParticles(
@@ -475,13 +634,17 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
 
     public void InjectPulverizeDust(Vector3 worldPos, float radius, string materialId, float intensity = 1.0f)
     {
-        if (intensity <= 0.02f) return;
+        if (intensity <= 0.02f || _pyro == null) return;
 
         Color tint = PulverizeTintFor(materialId);
         float clampedInt = Math.Clamp(intensity, 0.14f, 2.4f);
-        float clampedRad = Math.Clamp(radius, 0.55f, 4.2f);
+        float clampedRad = Math.Clamp(radius, 0.55f, 4.8f);
         _currentDustTint = _currentDustTint.Lerp(tint, Math.Clamp(0.18f * clampedInt, 0.08f, 0.40f));
-        _voxelPyro?.SpawnDustCloud(worldPos, clampedRad, tint, GetSimTime(), count: Math.Clamp((int)(5 + clampedInt * 6), 5, 16));
+        _raymarchMaterial?.SetShaderParameter("u_dust_tint", new Vector3(_currentDustTint.R, _currentDustTint.G, _currentDustTint.B));
+
+        _pyro.InjectPulverizeDust(ToSys(worldPos), clampedRad, clampedInt, new SysVec3(tint.R, tint.G, tint.B));
+        _volumeDirty = true;
+        _volumeMesh.Visible = true;
     }
 
     private static Color PulverizeTintFor(string? materialId)
@@ -520,6 +683,9 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
     {
         if (radius <= 0.05f) return;
 
+        _pyro.EraseSphere(ToSys(worldPos), radius * 1.15f);
+        UploadPyroVolumeTexture();
+        _volumeDirty = false;
         _voxelPyro?.ClearSphere(worldPos, radius * 1.15f);
         _immediateOutput.Clear();
         _core.ApplyWaterCooling(ToSys(worldPos), radius * 1.15f, 80.0f, _immediateOutput);
@@ -547,6 +713,7 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         _immediateOutput.Clear();
         _core.ExtinguishAll(_immediateOutput);
         _pyro.ClearAll();
+        UploadPyroVolumeTexture();
         _voxelPyro?.ClearAll();
         if (_volumeMesh != null)
             _volumeMesh.Visible = false;
@@ -606,24 +773,24 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
             voxelPyroCap = Math.Max(600, (int)(voxelPyroCap * 0.72f));
         _voxelPyro?.SetBudgetCap(voxelPyroCap);
 
-        // Volumetric raymarch step count & Jacobi iterations per quality tier
+        // Lightweight volumetric raymarch step count & Jacobi iterations per quality tier
         int raySteps = _effectiveQuality.Tier switch
         {
-            QualityTier.Low => 32,
-            QualityTier.Medium => 40,
-            QualityTier.High => 48,
-            QualityTier.Ultra => 72,
-            _ => 48
+            QualityTier.Low => 20,
+            QualityTier.Medium => 26,
+            QualityTier.High => 32,
+            QualityTier.Ultra => 40,
+            _ => 30
         };
         if (_governorThrottled)
-            raySteps = Math.Max(28, (int)(raySteps * 0.78f));
+            raySteps = Math.Max(18, (int)(raySteps * 0.78f));
 
         string adapterName = RenderingServer.GetVideoAdapterName() ?? string.Empty;
         if (adapterName.Contains("llvmpipe", StringComparison.OrdinalIgnoreCase) ||
             adapterName.Contains("lavapipe", StringComparison.OrdinalIgnoreCase) ||
             adapterName.Contains("swiftshader", StringComparison.OrdinalIgnoreCase))
         {
-            raySteps = Math.Min(raySteps, 44);
+            raySteps = Math.Min(raySteps, 28);
         }
 
         _raymarchMaterial?.SetShaderParameter("u_step_count", raySteps);
@@ -632,11 +799,11 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
         {
             _pyro.JacobiIterations = _effectiveQuality.Tier switch
             {
-                QualityTier.Low => 3,
-                QualityTier.Medium => 4,
-                QualityTier.High => 4,
-                QualityTier.Ultra => 6,
-                _ => 4
+                QualityTier.Low => 2,
+                QualityTier.Medium => 2,
+                QualityTier.High => 3,
+                QualityTier.Ultra => 4,
+                _ => 3
             };
         }
 
@@ -735,22 +902,117 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
     private void FeedActiveFiresIntoPyroVolume(float dt, float simTime)
     {
         var emitters = _core.LastActiveEmitters;
-        if (emitters.Count == 0 || _voxelPyro == null) return;
+        if (emitters.Count == 0)
+        {
+            _fireEmitAccum = 0f;
+            return;
+        }
 
+        // Inject at ~18 Hz cadence (matching 16Hz fluid solver) with accumulated dt so CPU stays minimal
         _fireEmitAccum += dt;
-        if (_fireEmitAccum < 0.07f) return; // ~14 Hz voxel fire/smoke emission
+        if (_fireEmitAccum < 0.055f) return;
+        float stepDt = MathF.Min(_fireEmitAccum, 0.14f);
         _fireEmitAccum = 0f;
 
-        int maxEmitters = Math.Min(emitters.Count, 24);
-        int stride = Math.Max(1, emitters.Count / maxEmitters);
+        float smokeMult = Math.Clamp(_atmosphere.SmokeDensity, 0.25f, 2.0f);
+        var wind = _core.CurrentWind;
+        int stride = Math.Max(1, emitters.Count / 28);
+
+        // Pass 1: Inject upper downwind-drifting dark charcoal smoke plumes
         for (int i = 0; i < emitters.Count; i += stride)
         {
             var e = emitters[i];
-            Vector3 pos = ToGd(e.WorldPos) + new Vector3(0f, 0.14f, 0f);
-            float rad = e.IsPuddle
-                ? Math.Clamp(e.Radius * 0.55f, 0.35f, 1.55f)
-                : Math.Clamp(e.Radius * 0.65f, 0.40f, 1.15f);
-            _voxelPyro.SpawnFireColumn(pos, rad, Math.Clamp(e.Intensity, 0.5f, 1.8f), simTime, emitSmoke: !e.IsDebris);
+            if (e.IsPuddle)
+            {
+                float rad = Math.Clamp(e.Radius * 0.48f, 0.40f, 1.65f);
+                float colH = Math.Clamp(1.15f + e.Radius * 0.92f + e.Intensity * 0.35f, 1.15f, 4.05f);
+                _pyro.InjectBurningColumn(
+                    e.WorldPos + new SysVec3(0f, 0.14f, 0f),
+                    baseRadius: rad,
+                    columnHeight: colH,
+                    tempPeak: 2.55f,
+                    fuelRate: 1.10f * e.Intensity,
+                    smokeRate: Math.Clamp((0.85f + 0.85f * Math.Clamp(e.Radius / 2.2f, 0f, 1f)) * smokeMult, 0.75f, 1.75f),
+                    upwardVel: 5.0f + 3.4f * Math.Clamp(e.Radius / 2.2f, 0f, 1f),
+                    wind,
+                    stepDt,
+                    jitterPhase: simTime + i * 1.37f,
+                    injectFlames: false,
+                    injectSmoke: true
+                );
+            }
+            else if (!e.IsDebris)
+            {
+                _pyro.InjectBurningColumn(
+                    e.WorldPos,
+                    baseRadius: 0.88f + 0.18f * Math.Clamp(e.Intensity, 0f, 1.2f),
+                    columnHeight: Math.Clamp(3.1f + e.Intensity * 0.90f, 3.0f, 4.2f),
+                    tempPeak: 2.55f,
+                    fuelRate: 1.0f * e.Intensity,
+                    smokeRate: Math.Clamp(1.55f * smokeMult, 1.30f, 1.80f),
+                    upwardVel: 6.8f + e.Intensity * 2.2f,
+                    wind,
+                    stepDt,
+                    jitterPhase: simTime + i * 0.79f,
+                    injectFlames: false,
+                    injectSmoke: true
+                );
+            }
+        }
+
+        // Pass 2: Inject vivid fiery orange-amber licking flames AFTER smoke
+        for (int i = 0; i < emitters.Count; i += stride)
+        {
+            var e = emitters[i];
+            if (e.IsPuddle)
+            {
+                float rad = Math.Clamp(e.Radius * 0.48f, 0.40f, 1.65f);
+                float colH = Math.Clamp(1.15f + e.Radius * 0.92f + e.Intensity * 0.35f, 1.15f, 4.05f);
+                _pyro.InjectBurningColumn(
+                    e.WorldPos + new SysVec3(0f, 0.14f, 0f),
+                    baseRadius: rad,
+                    columnHeight: colH,
+                    tempPeak: Math.Clamp(2.35f + e.Intensity * 0.32f, 2.35f, 2.75f),
+                    fuelRate: 1.10f * e.Intensity,
+                    smokeRate: 0f,
+                    upwardVel: 5.0f + 3.4f * Math.Clamp(e.Radius / 2.2f, 0f, 1f),
+                    wind,
+                    stepDt,
+                    jitterPhase: simTime + i * 1.37f,
+                    injectFlames: true,
+                    injectSmoke: false
+                );
+            }
+            else if (e.IsDebris)
+            {
+                _pyro.InjectFireSource(
+                    e.WorldPos + new SysVec3(0f, 0.25f, 0f),
+                    radius: Math.Clamp(e.Radius * 0.78f, 0.65f, 1.15f),
+                    tempRate: Math.Clamp(2.05f + e.Intensity * 0.45f, 2.0f, 2.60f),
+                    fuelRate: 0.65f * e.Intensity,
+                    smokeRate: 1.10f * e.Intensity * smokeMult,
+                    upwardVel: 5.4f,
+                    dt: stepDt,
+                    jitterPhase: simTime + i * 2.11f
+                );
+            }
+            else
+            {
+                _pyro.InjectBurningColumn(
+                    e.WorldPos,
+                    baseRadius: 0.88f + 0.18f * Math.Clamp(e.Intensity, 0f, 1.2f),
+                    columnHeight: Math.Clamp(3.1f + e.Intensity * 0.90f, 3.0f, 4.2f),
+                    tempPeak: Math.Clamp(2.35f + e.Intensity * 0.35f, 2.35f, 2.75f),
+                    fuelRate: 1.0f * e.Intensity,
+                    smokeRate: 0f,
+                    upwardVel: 6.8f + e.Intensity * 2.2f,
+                    wind,
+                    stepDt,
+                    jitterPhase: simTime + i * 0.79f,
+                    injectFlames: true,
+                    injectSmoke: false
+                );
+            }
         }
     }
 
@@ -758,6 +1020,26 @@ public partial class ElementalFireEngine : Node3D, IElementalFireEngine
     {
         if (_volumeTex == null || _sliceBytes.Length != _pyro.Nz)
             return;
+
+        // Tight-fit the raymarch bounding box & shader active AABB so empty screen pixels never run the raymarcher!
+        _pyro.GetActiveWorldBounds(out SysVec3 activeMinSys, out SysVec3 activeMaxSys);
+        Vector3 activeMin = ToGd(activeMinSys);
+        Vector3 activeMax = ToGd(activeMaxSys);
+        Vector3 activeSize = activeMax - activeMin;
+        if (_raymarchMaterial != null && activeSize.X > 0.05f && activeSize.Y > 0.05f && activeSize.Z > 0.05f)
+        {
+            _raymarchMaterial.SetShaderParameter("u_active_min", activeMin);
+            _raymarchMaterial.SetShaderParameter("u_active_max", activeMax);
+            if (_volumeMesh != null)
+            {
+                Vector3 fullSize = ToGd(_pyro.WorldSize);
+                _volumeMesh.Position = (activeMin + activeMax) * 0.5f;
+                _volumeMesh.Scale = new Vector3(
+                    MathF.Max(0.01f, activeSize.X / MathF.Max(0.1f, fullSize.X)),
+                    MathF.Max(0.01f, activeSize.Y / MathF.Max(0.1f, fullSize.Y)),
+                    MathF.Max(0.01f, activeSize.Z / MathF.Max(0.1f, fullSize.Z)));
+            }
+        }
 
         _pyro.PackToRgbaHalfSlices(_sliceBytes);
 

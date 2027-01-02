@@ -61,13 +61,9 @@ float noise3d(vec3 x) {
 }
 
 float fbm3(vec3 p) {
-    float v = 0.0;
-    float a = 0.54;
-    for (int i = 0; i < 3; i++) {
-        v += a * noise3d(p);
-        p = p * 2.07 + vec3(13.7, -9.4, 7.1);
-        a *= 0.48;
-    }
+    // Fast 2-octave cauliflower billow (lighter GPU cost while keeping bold pyroclastic silhouette)
+    float v = 0.62 * noise3d(p);
+    v += 0.38 * noise3d(p * 2.07 + vec3(13.7, -9.4, 7.1));
     return v;
 }
 

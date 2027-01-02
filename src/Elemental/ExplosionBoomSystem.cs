@@ -108,7 +108,8 @@ public sealed partial class ExplosionBoomSystem : Node3D
     public override void _Ready()
     {
         PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off;
-        // Pure-voxel explosions: skip smooth refractive sphere domes, plasma spheres, and extra OmniLight3Ds!
+        // Lightweight volumetric booms: brief plasma core flash + bouncing sparks + smoking cinders (no extra OmniLight3Ds or screen-copy domes!)
+        BuildPlasmaCorePool();
         BuildBallisticSparkPool();
     }
 
@@ -128,7 +129,7 @@ public sealed partial class ExplosionBoomSystem : Node3D
     }
 
     /// <summary>
-    /// Fires the complete 6-layer Hollywood BOOM detonation sequence at <paramref name="worldPos"/>.
+    /// Fires the lightweight volumetric BOOM detonation sequence at <paramref name="worldPos"/>.
     /// </summary>
     public void SpawnBoom(Vector3 worldPos, float radius, float impulse, PyroVolumeCore? pyro)
     {
@@ -138,8 +139,10 @@ public sealed partial class ExplosionBoomSystem : Node3D
         Vector3 groundAnchor = new(worldPos.X, MathF.Max(0.02f, worldPos.Y * 0.25f), worldPos.Z);
         Vector3 corePos = new(worldPos.X, MathF.Max(0.45f, worldPos.Y + 0.32f * sizeScale), worldPos.Z);
 
-        // Pure-voxel explosions: fireball, smoke & dust voxels are handled by VoxelPyroParticleSystem;
-        // ExplosionBoomSystem contributes crisp high-velocity bouncing glowing molten voxel sparks!
+        // Layer 1: Brief incandescent plasma core flash (0.28s)
+        SpawnPlasmaCore(corePos, Math.Clamp(clampedRadius * 0.65f, 0.85f, 4.8f));
+
+        // Layer 2: High-velocity bouncing glowing molten ballistic spark streaks
         int sparkCount = Math.Clamp((int)MathF.Round((48.0f + impulseNorm * 10.0f) * _sparkBudgetScale * sizeScale), 12, 72);
         for (int i = 0; i < sparkCount; i++)
         {
@@ -150,6 +153,20 @@ public sealed partial class ExplosionBoomSystem : Node3D
             float thick = (0.095f + NextRand01() * 0.065f) * (0.72f + 0.28f * sizeScale);
             AddSpark(spawnPos, dir * speed, life, thick, 1.15f + NextRand01() * 0.65f, isCinderHead: false);
         }
+
+        // Layer 3: Lightweight flaming arcing smoking cinder trails (3..9 cinders)
+        int cinderCount = Math.Clamp((int)MathF.Round((7.0f + impulseNorm * 1.5f) * MathF.Min(1.0f, _sparkBudgetScale) * sizeScale * sizeScale), 2, 9);
+        for (int i = 0; i < cinderCount; i++)
+        {
+            Vector3 dir = RandomHemisphereDirection(minUp: 0.34f, maxUp: 0.88f);
+            float speed = (13.0f + NextRand01() * 14.0f) * (0.58f + 0.42f * sizeScale);
+            Vector3 spawnPos = corePos + dir * (0.32f + 0.28f * sizeScale);
+            float life = (0.65f + NextRand01() * 0.80f) * (0.50f + 0.50f * sizeScale);
+            AddCinder(spawnPos, dir * speed, life);
+        }
+
+        // Layer 4: Radial ground-hugging volumetric shock-dust collar in PyroVolumeCore
+        pyro?.InjectShockDustCollar(new SysVec3(groundAnchor.X, 0.2f, groundAnchor.Z), clampedRadius, 1.55f * sizeScale * sizeScale);
     }
 
     public bool Step(float dt, PyroVolumeCore? pyro, Camera3D? camera)

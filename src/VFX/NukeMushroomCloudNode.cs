@@ -6,59 +6,128 @@ using Godot;
 namespace DestructionSandbox.VFX;
 
 /// <summary>
-/// Ultra-fast 100% pure-voxel nuclear mushroom cloud rendered in ONE single GPU-instanced
-/// MultiMeshInstance3D of translucent, HDR-blooming 3D voxel cubes snapped cleanly to a discrete
-/// 0.50m voxel pixel grid — zero high-poly spheres, zero 3D FBM fragment shaders, zero OmniLight3Ds!
-///
-/// Renders all iconic mushroom cloud layers with crisp volumetric voxel anatomy:
-///  1) Blinding white-gold thermal flash core cubes
-///  2) Boiling toroidal cauliflower Mushroom Cap (blazing orange-gold underside -> sunlit cream/ash crown)
-///  3) Towering hourglass Fire &amp; Dust Stem rising from ground zero into the cap
-///  4) Expanding radial ground Base-Surge dust skirt
-///  5) Twin translucent white Wilson Condensation Skirts encircling the upper stem
-///  6) Supersonic Mach-stem voxel shockwave ring + lightweight pure-voxel fallout/ember cubes
+/// Photorealistic 6-layer boiling volumetric nuclear mushroom cloud:
+///  1) Blinding Gaussian pure-white double thermal flash + 110-energy world flash light
+///  2) 22-lobe boiling toroidal cauliflower Mushroom Cap (3D FBM vertex+fragment pyroclastic shader)
+///  3) 14-lobe towering central Dust &amp; Fire Stem sucking ground ash upward into the cap
+///  4) 18-lobe expanding radial Base-Surge pulverized dust skirt racing across the plaza
+///  5) 2 iconic thin white Wilson Condensation Skirts encircling the upper stem
+///  6) Supersonic Mach-stem Shockwave shell + swirling rising embers &amp; fallout ash particles
 /// </summary>
 public partial class NukeMushroomCloudNode : Node3D
 {
-    private enum VoxelRole : byte
-    {
-        FlashCore,
-        CapCrown,
-        CapRim,
-        Stem,
-        BaseSurge,
-        WilsonRing,
-        ShockRing
-    }
+    private const string GaussianFlashShaderCode = @"
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_back;
 
-    private struct CloudVoxelSlot
+uniform vec3 flash_color : source_color = vec3(1.0, 0.96, 0.86);
+uniform float intensity = 26.0;
+uniform float falloff_power = 3.6;
+
+void fragment() {
+    float ndv = clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0);
+    float g = pow(ndv, falloff_power) * smoothstep(0.06, 0.44, ndv);
+    ALBEDO = flash_color * (intensity * g);
+    ALPHA = clamp(g, 0.0, 1.0);
+}
+";
+
+    private const string CondensationRingShaderCode = @"
+shader_type spatial;
+render_mode unshaded, blend_mix, depth_draw_never, cull_disabled;
+
+uniform float opacity = 0.45;
+uniform float time_sec = 0.0;
+uniform float inner_hole = 0.28;
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float n2(vec2 x) {
+    vec2 i = floor(x);
+    vec2 f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+        mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+        f.y);
+}
+
+void fragment() {
+    vec2 uv = UV * 2.0 - 1.0;
+    float r = length(uv);
+    float ang = atan(uv.y, uv.x);
+    float wisp = n2(vec2(ang * 3.0 + time_sec * 0.35, r * 6.0 - time_sec * 0.5)) * 0.65
+               + n2(vec2(ang * 7.0 - time_sec * 0.5, r * 12.0)) * 0.35;
+    float ring = smoothstep(inner_hole, inner_hole + 0.22, r) * (1.0 - smoothstep(0.58, 0.98, r));
+    float alpha = ring * (0.55 + 0.55 * wisp) * opacity;
+    ALBEDO = vec3(0.95, 0.97, 1.0);
+    ALPHA = clamp(alpha, 0.0, 0.85);
+}
+";
+
+    private const string ShockwaveShellShaderCode = @"
+shader_type spatial;
+render_mode unshaded, blend_mix, depth_draw_never, cull_disabled;
+
+uniform float opacity = 0.35;
+uniform vec3 wave_color : source_color = vec3(0.92, 0.96, 1.0);
+
+void fragment() {
+    float ndv = abs(dot(normalize(NORMAL), normalize(VIEW)));
+    // Crisp grazing-edge Mach-stem shell rim (bright at rim, almost clear at center)
+    float rim = pow(clamp(1.0 - ndv, 0.0, 1.0), 2.4);
+    ALBEDO = wave_color * (1.1 + rim * 1.4);
+    ALPHA = clamp((0.12 + rim * 0.88) * opacity, 0.0, 0.72);
+}
+";
+
+    private sealed class CloudLobe
     {
-        public VoxelRole Role;
+        public MeshInstance3D Mesh = null!;
+        public ShaderMaterial Mat = null!;
         public float AngleRad;
-        public float RingFrac;
+        public float RingFrac;    // Radial or height normalized placement
         public float HeightBias;
-        public float SizeScale;
-        public float Phase;
+        public float BaseScale;
+        public float Seed;
     }
 
-    private static Shader? _voxelFxShader;
-    private static BoxMesh? _sharedCubeMesh;
+    private static Shader? _sharedCloudShader;
+    private static Shader? _sharedFlashShader;
+    private static Shader? _sharedRingShader;
+    private static Shader? _sharedShockShader;
+    private static SphereMesh? _sharedHiResSphere;
+    private static SphereMesh? _sharedMedSphere;
+    private static PlaneMesh? _sharedDiskMesh;
 
     public float AgeSec { get; private set; }
     public float BornSimTime { get; private set; }
     public bool IsFinished => AgeSec >= NukeMath.CloudLifetimeSec;
 
-    private readonly List<CloudVoxelSlot> _slots = new(420);
-    private MultiMeshInstance3D _cloudMmi = null!;
-    private MultiMesh _cloudMm = null!;
-    private float[] _mmBuf = Array.Empty<float>();
+    private readonly List<CloudLobe> _capLobes = new(24);
+    private readonly List<CloudLobe> _stemLobes = new(16);
+    private readonly List<CloudLobe> _baseSurgeLobes = new(20);
+    private readonly List<(MeshInstance3D Mesh, ShaderMaterial Mat, float HeightFrac, float RadiusMult)> _wilsonRings = new(2);
 
-    private CpuParticles3D _voxelSparks = null!;
-    private CpuParticles3D _voxelFallout = null!;
+    private MeshInstance3D _flashCore = null!;
+    private ShaderMaterial _flashCoreMat = null!;
+    private MeshInstance3D _shockShell = null!;
+    private ShaderMaterial _shockShellMat = null!;
+    private OmniLight3D _flashLight = null!;
+    private OmniLight3D _capFireLight = null!;
+    private CpuParticles3D _blazingSparks = null!;
+    private CpuParticles3D _risingEmbers = null!;
+    private CpuParticles3D _groundBlastWindDust = null!;
+    private CpuParticles3D _flyingRoofSplinters = null!;
+    private CpuParticles3D _thermalAshPlumes = null!;
+    private CpuParticles3D _decayMotes = null!;
+    private CpuParticles3D _falloutSnow = null!;
     private MeshInstance3D _groundScorch = null!;
-
-    private const int FloatsPerInstance = 20;
-    private const float CloudGridStep = 0.50f;
+    private StandardMaterial3D _groundScorchMat = null!;
 
     public void Initialize(Vector3 groundZero, float bornSimTime)
     {
@@ -68,9 +137,13 @@ public partial class NukeMushroomCloudNode : Node3D
         Position = groundZero;
 
         EnsureSharedAssets();
-        BuildSlots();
-        BuildCloudMultiMesh();
-        BuildVoxelParticles();
+        BuildFlashAndLights();
+        BuildMushroomCap();
+        BuildMushroomStem();
+        BuildBaseSurge();
+        BuildWilsonCondensationSkirts();
+        BuildShockwaveShell();
+        BuildFalloutAndEmberParticles();
         BuildGroundScorch();
 
         UpdateCloudGeometry(0.016f);
@@ -78,228 +151,627 @@ public partial class NukeMushroomCloudNode : Node3D
 
     private static void EnsureSharedAssets()
     {
-        _voxelFxShader ??= GD.Load<Shader>("res://assets/shaders/voxel_fx_cube.gdshader");
-        _sharedCubeMesh ??= new BoxMesh { Size = Vector3.One };
+        _sharedCloudShader ??= GD.Load<Shader>("res://assets/shaders/nuke_mushroom_cloud.gdshader");
+        _sharedFlashShader ??= new Shader { Code = GaussianFlashShaderCode };
+        _sharedRingShader ??= new Shader { Code = CondensationRingShaderCode };
+        _sharedShockShader ??= new Shader { Code = ShockwaveShellShaderCode };
+        _sharedHiResSphere ??= new SphereMesh { Radius = 1.0f, Height = 2.0f, RadialSegments = 14, Rings = 10 };
+        _sharedMedSphere ??= new SphereMesh { Radius = 1.0f, Height = 2.0f, RadialSegments = 10, Rings = 7 };
+        _sharedDiskMesh ??= new PlaneMesh { Size = new Vector2(2.0f, 2.0f) };
     }
 
-    private void BuildSlots()
+    private ShaderMaterial CreateCloudMat(
+        float seed,
+        float displaceAmp,
+        float noiseScale,
+        float scrollSpeed,
+        Vector3 flowDir,
+        Color litCol,
+        Color shadowCol,
+        float undersideBias)
     {
-        _slots.Clear();
-        var rng = new Random(19450716);
+        var mat = new ShaderMaterial { Shader = _sharedCloudShader };
+        mat.SetShaderParameter("seed_offset", seed);
+        mat.SetShaderParameter("displace_amp", displaceAmp);
+        mat.SetShaderParameter("noise_scale", noiseScale);
+        mat.SetShaderParameter("scroll_speed", scrollSpeed);
+        mat.SetShaderParameter("flow_dir", flowDir);
+        mat.SetShaderParameter("smoke_lit_color", litCol);
+        mat.SetShaderParameter("smoke_shadow_color", shadowCol);
+        mat.SetShaderParameter("underside_glow_bias", undersideBias);
+        mat.SetShaderParameter("incandescence", 1.0f);
+        mat.SetShaderParameter("opacity", 0.96f);
+        return mat;
+    }
 
-        // 1. Thermal flash core (18 intense glowing voxel cubes)
+    private void BuildFlashAndLights()
+    {
+        _flashCoreMat = new ShaderMaterial { Shader = _sharedFlashShader };
+        _flashCoreMat.SetShaderParameter("flash_color", new Vector3(1.0f, 0.97f, 0.88f));
+        _flashCoreMat.SetShaderParameter("intensity", 28.0f);
+        _flashCoreMat.SetShaderParameter("falloff_power", 3.5f);
+
+        _flashCore = new MeshInstance3D
+        {
+            Name = "NuclearThermalFlash",
+            Mesh = _sharedHiResSphere,
+            MaterialOverride = _flashCoreMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            Position = new Vector3(0f, 1.8f, 0f),
+            Scale = Vector3.One * 5.0f
+        };
+        AddChild(_flashCore);
+
+        _flashLight = new OmniLight3D
+        {
+            Name = "NuclearFlashLight",
+            LightColor = new Color(1.0f, 0.95f, 0.82f),
+            OmniRange = 75.0f,
+            OmniAttenuation = 0.72f,
+            LightEnergy = 115.0f,
+            ShadowEnabled = false,
+            Position = new Vector3(0f, 4.0f, 0f)
+        };
+        AddChild(_flashLight);
+
+        _capFireLight = new OmniLight3D
+        {
+            Name = "MushroomCapFireLight",
+            LightColor = new Color(1.0f, 0.56f, 0.16f),
+            OmniRange = 46.0f,
+            OmniAttenuation = 0.95f,
+            LightEnergy = 18.0f,
+            ShadowEnabled = false,
+            Position = new Vector3(0f, 6.0f, 0f)
+        };
+        AddChild(_capFireLight);
+    }
+
+    private void BuildMushroomCap()
+    {
+        var rng = new Random(19450716);
+        Color capLit = new(0.95f, 0.90f, 0.83f);      // Sunlit warm cream-ivory cumulus
+        Color capShadow = new(0.17f, 0.14f, 0.13f);   // Deep volcanic ash fold
+
+        // 1. 5 Upper Crown Lobes (rounded billowing cauliflower dome top!)
+        for (int i = 0; i < 5; i++)
+        {
+            float ang = i * (Mathf.Tau / 5.0f) + 0.25f;
+            float seed = (float)(rng.NextDouble() * 40.0);
+            var mat = CreateCloudMat(
+                seed, displaceAmp: 0.34f, noiseScale: 2.0f, scrollSpeed: 0.65f,
+                flowDir: new Vector3(MathF.Cos(ang) * 0.45f, 0.90f, MathF.Sin(ang) * 0.45f),
+                capLit, capShadow, undersideBias: 0.30f);
+
+            var mesh = new MeshInstance3D
+            {
+                Name = $"CapCrown_{i}",
+                Mesh = _sharedHiResSphere,
+                MaterialOverride = mat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            };
+            AddChild(mesh);
+            _capLobes.Add(new CloudLobe
+            {
+                Mesh = mesh,
+                Mat = mat,
+                AngleRad = ang,
+                RingFrac = i == 0 ? 0.0f : 0.38f,
+                HeightBias = i == 0 ? 0.44f : 0.30f,
+                BaseScale = i == 0 ? 0.56f : 0.46f,
+                Seed = seed
+            });
+        }
+
+        // 2. 12 Outer Toroidal Rim Lobes (classic rolling mushroom anvil overhang!)
+        for (int i = 0; i < 12; i++)
+        {
+            float ang = i * (Mathf.Tau / 12.0f) + (float)(rng.NextDouble() * 0.16);
+            float seed = (float)(rng.NextDouble() * 50.0 + 10.0);
+            // Toroidal convection rolls outward and downward around the rim
+            Vector3 flow = new Vector3(MathF.Cos(ang) * 0.72f, -0.58f, MathF.Sin(ang) * 0.72f).Normalized();
+            var mat = CreateCloudMat(
+                seed, displaceAmp: 0.38f, noiseScale: 2.2f, scrollSpeed: 0.88f,
+                flowDir: flow,
+                capLit, capShadow, undersideBias: 0.65f);
+
+            var mesh = new MeshInstance3D
+            {
+                Name = $"CapRim_{i}",
+                Mesh = _sharedHiResSphere,
+                MaterialOverride = mat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            };
+            AddChild(mesh);
+            _capLobes.Add(new CloudLobe
+            {
+                Mesh = mesh,
+                Mat = mat,
+                AngleRad = ang,
+                RingFrac = 0.78f + (float)(rng.NextDouble() * 0.14),
+                HeightBias = -0.05f + (float)(rng.NextDouble() * 0.16 - 0.08),
+                BaseScale = 0.38f + (float)(rng.NextDouble() * 0.10),
+                Seed = seed
+            });
+        }
+
+        // 3. 5 Glowing Underside Collar Lobes (hot fiery underbelly feeding from the stem)
+        for (int i = 0; i < 5; i++)
+        {
+            float ang = i * (Mathf.Tau / 5.0f) + 0.62f;
+            float seed = (float)(rng.NextDouble() * 50.0 + 60.0);
+            Vector3 flow = new Vector3(MathF.Cos(ang) * 0.60f, 0.75f, MathF.Sin(ang) * 0.60f).Normalized();
+            var mat = CreateCloudMat(
+                seed, displaceAmp: 0.34f, noiseScale: 2.3f, scrollSpeed: 0.95f,
+                flowDir: flow,
+                new Color(0.72f, 0.64f, 0.58f), new Color(0.14f, 0.11f, 0.10f), undersideBias: 0.95f);
+
+            var mesh = new MeshInstance3D
+            {
+                Name = $"CapUnder_{i}",
+                Mesh = _sharedMedSphere,
+                MaterialOverride = mat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            };
+            AddChild(mesh);
+            _capLobes.Add(new CloudLobe
+            {
+                Mesh = mesh,
+                Mat = mat,
+                AngleRad = ang,
+                RingFrac = 0.44f,
+                HeightBias = -0.26f,
+                BaseScale = 0.36f,
+                Seed = seed
+            });
+        }
+    }
+
+    private void BuildMushroomStem()
+    {
+        var rng = new Random(19521101);
+        Color stemLit = new(0.68f, 0.61f, 0.55f);    // Dust-laden warm ash column
+        Color stemShadow = new(0.13f, 0.11f, 0.10f); // Dark charred dust interior
+
+        // 14 stacked swirling dust & fire stem lobes rising from crater floor into cap underside
+        for (int i = 0; i < 14; i++)
+        {
+            float hFrac = i / 13.0f;
+            float ang = i * 2.39996f; // Golden-angle spiral for organic non-repeating stack
+            float seed = (float)(rng.NextDouble() * 60.0 + 100.0);
+            var mat = CreateCloudMat(
+                seed, displaceAmp: 0.36f, noiseScale: 2.35f, scrollSpeed: 1.25f,
+                flowDir: Vector3.Up, // Sucks ground dust & embers straight UP into the cap!
+                stemLit, stemShadow, undersideBias: 0.25f);
+
+            var mesh = new MeshInstance3D
+            {
+                Name = $"StemLobe_{i}",
+                Mesh = _sharedMedSphere,
+                MaterialOverride = mat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            };
+            AddChild(mesh);
+            _stemLobes.Add(new CloudLobe
+            {
+                Mesh = mesh,
+                Mat = mat,
+                AngleRad = ang,
+                RingFrac = hFrac,
+                HeightBias = (float)(rng.NextDouble() * 0.22 - 0.11),
+                BaseScale = 0.85f + (float)(rng.NextDouble() * 0.35),
+                Seed = seed
+            });
+        }
+    }
+
+    private void BuildBaseSurge()
+    {
+        var rng = new Random(19540301);
+        Color dustLit = new(0.76f, 0.69f, 0.60f);    // Pulverized concrete/brick/earth dust
+        Color dustShadow = new(0.24f, 0.21f, 0.19f);
+
+        // 18 radial ground dust-surge clouds roaring outward across the concrete arena
         for (int i = 0; i < 18; i++)
         {
-            _slots.Add(new CloudVoxelSlot
-            {
-                Role = VoxelRole.FlashCore,
-                AngleRad = (float)(rng.NextDouble() * MathF.Tau),
-                RingFrac = (float)rng.NextDouble(),
-                HeightBias = (float)(rng.NextDouble() * 1.4 - 0.3),
-                SizeScale = 0.9f + (float)rng.NextDouble() * 0.8f,
-                Phase = (float)(rng.NextDouble() * MathF.Tau)
-            });
-        }
+            float ang = i * (Mathf.Tau / 18.0f) + (float)(rng.NextDouble() * 0.12);
+            float seed = (float)(rng.NextDouble() * 60.0 + 200.0);
+            Vector3 outDir = new Vector3(MathF.Cos(ang), 0.18f, MathF.Sin(ang)).Normalized();
+            var mat = CreateCloudMat(
+                seed, displaceAmp: 0.40f, noiseScale: 2.4f, scrollSpeed: 1.05f,
+                flowDir: outDir,
+                dustLit, dustShadow, undersideBias: 0.15f);
 
-        // 2. Mushroom Cap Crown (72 cubes forming the dense billowing dome)
-        for (int i = 0; i < 72; i++)
-        {
-            float ring = MathF.Sqrt((i + 0.5f) / 72f);
-            float ang = i * 2.399963f; // golden angle spiral
-            _slots.Add(new CloudVoxelSlot
+            var mesh = new MeshInstance3D
             {
-                Role = VoxelRole.CapCrown,
+                Name = $"BaseSurge_{i}",
+                Mesh = _sharedMedSphere,
+                MaterialOverride = mat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            };
+            AddChild(mesh);
+            _baseSurgeLobes.Add(new CloudLobe
+            {
+                Mesh = mesh,
+                Mat = mat,
                 AngleRad = ang,
-                RingFrac = ring * 0.85f,
-                HeightBias = (1.0f - ring * ring) * 0.52f + (float)(rng.NextDouble() * 0.16 - 0.08),
-                SizeScale = 0.88f + (float)rng.NextDouble() * 0.48f,
-                Phase = (float)(rng.NextDouble() * MathF.Tau)
-            });
-        }
-
-        // 3. Mushroom Cap Outer Toroidal Roll Rim (84 cubes for the iconic rolling overhang)
-        for (int i = 0; i < 84; i++)
-        {
-            float ang = (i / 84f) * MathF.Tau + (float)(rng.NextDouble() * 0.12);
-            float roll = (i % 3) / 2.0f;
-            _slots.Add(new CloudVoxelSlot
-            {
-                Role = VoxelRole.CapRim,
-                AngleRad = ang,
-                RingFrac = 0.72f + roll * 0.34f + (float)(rng.NextDouble() * 0.10 - 0.05),
-                HeightBias = -0.24f + roll * 0.38f + (float)(rng.NextDouble() * 0.14 - 0.07),
-                SizeScale = 0.82f + (float)rng.NextDouble() * 0.52f,
-                Phase = (float)(rng.NextDouble() * MathF.Tau)
-            });
-        }
-
-        // 4. Hourglass Fire & Dust Stem (84 cubes rising continuously from crater to cap)
-        for (int i = 0; i < 84; i++)
-        {
-            float h = (i + 0.5f) / 84f;
-            _slots.Add(new CloudVoxelSlot
-            {
-                Role = VoxelRole.Stem,
-                AngleRad = i * 2.399963f,
-                RingFrac = h,
-                HeightBias = (float)(rng.NextDouble() * 0.35 - 0.15),
-                SizeScale = 0.80f + (float)rng.NextDouble() * 0.46f,
-                Phase = (float)(rng.NextDouble() * MathF.Tau)
-            });
-        }
-
-        // 5. Ground Base-Surge Dust Skirt (68 cubes racing outward across the ground)
-        for (int i = 0; i < 68; i++)
-        {
-            _slots.Add(new CloudVoxelSlot
-            {
-                Role = VoxelRole.BaseSurge,
-                AngleRad = (i / 68f) * MathF.Tau + (float)(rng.NextDouble() * 0.10),
-                RingFrac = 0.52f + (float)rng.NextDouble() * 0.48f,
-                HeightBias = (float)rng.NextDouble() * 0.9f,
-                SizeScale = 0.85f + (float)rng.NextDouble() * 0.55f,
-                Phase = (float)(rng.NextDouble() * MathF.Tau)
-            });
-        }
-
-        // 6. Twin Wilson Condensation Skirts (40 crisp translucent white ring voxels)
-        for (int i = 0; i < 40; i++)
-        {
-            int band = i < 22 ? 0 : 1;
-            int countInBand = band == 0 ? 22 : 18;
-            int idx = band == 0 ? i : i - 22;
-            _slots.Add(new CloudVoxelSlot
-            {
-                Role = VoxelRole.WilsonRing,
-                AngleRad = (idx / (float)countInBand) * MathF.Tau,
-                RingFrac = band == 0 ? 0.54f : 0.72f, // height fraction along capAlt
-                HeightBias = band == 0 ? 0.78f : 0.62f, // radius multiplier
-                SizeScale = band == 0 ? 1.0f : 0.82f,
-                Phase = (float)(rng.NextDouble() * MathF.Tau)
-            });
-        }
-
-        // 7. Expanding Supersonic Shockwave Rim (32 bright translucent voxel cubes)
-        for (int i = 0; i < 32; i++)
-        {
-            _slots.Add(new CloudVoxelSlot
-            {
-                Role = VoxelRole.ShockRing,
-                AngleRad = (i / 32f) * MathF.Tau,
-                RingFrac = 1.0f,
-                HeightBias = (i & 1) == 0 ? 0.65f : 1.45f,
-                SizeScale = 1.0f,
-                Phase = i * 0.2f
+                RingFrac = 0.82f + (float)(rng.NextDouble() * 0.32),
+                HeightBias = 0.45f + (float)(rng.NextDouble() * 0.45),
+                BaseScale = 0.78f + (float)(rng.NextDouble() * 0.42),
+                Seed = seed
             });
         }
     }
 
-    private void BuildCloudMultiMesh()
+    private void BuildWilsonCondensationSkirts()
     {
-        var mat = new ShaderMaterial { Shader = _voxelFxShader };
-        mat.SetShaderParameter("u_bloom_boost", 1.25f);
+        // Two iconic razor-thin white atmospheric Wilson condensation collars encircling the upper stem!
+        (float HeightFrac, float RadiusMult, float TiltDeg)[] specs =
+        [
+            (0.62f, 0.76f, 2.2f),
+            (0.76f, 0.94f, -1.8f)
+        ];
 
-        _cloudMm = new MultiMesh
+        for (int i = 0; i < specs.Length; i++)
         {
-            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
-            UseColors = true,
-            UseCustomData = true,
-            InstanceCount = _slots.Count,
-            VisibleInstanceCount = _slots.Count,
-            Mesh = _sharedCubeMesh
-        };
-        _mmBuf = new float[_slots.Count * FloatsPerInstance];
+            var mat = new ShaderMaterial { Shader = _sharedRingShader };
+            mat.SetShaderParameter("opacity", 0.0f);
+            mat.SetShaderParameter("inner_hole", 0.26f);
 
-        _cloudMmi = new MultiMeshInstance3D
+            var disk = new MeshInstance3D
+            {
+                Name = $"WilsonSkirt_{i}",
+                Mesh = _sharedDiskMesh,
+                MaterialOverride = mat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                RotationDegrees = new Vector3(specs[i].TiltDeg, i * 47f, -specs[i].TiltDeg * 0.6f)
+            };
+            AddChild(disk);
+            _wilsonRings.Add((disk, mat, specs[i].HeightFrac, specs[i].RadiusMult));
+        }
+    }
+
+    private void BuildShockwaveShell()
+    {
+        _shockShellMat = new ShaderMaterial { Shader = _sharedShockShader };
+        _shockShellMat.SetShaderParameter("opacity", 0.42f);
+
+        _shockShell = new MeshInstance3D
         {
-            Name = "VoxelMushroomCloudMultiMesh",
-            Multimesh = _cloudMm,
-            MaterialOverride = mat,
+            Name = "NuclearMachShockwaveShell",
+            Mesh = _sharedHiResSphere,
+            MaterialOverride = _shockShellMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            CustomAabb = new Aabb(new Vector3(-36f, -2f, -36f), new Vector3(72f, 44f, 72f))
+            Position = new Vector3(0f, 0.25f, 0f),
+            Scale = new Vector3(2.5f, 1.4f, 2.5f)
         };
-        AddChild(_cloudMmi);
+        AddChild(_shockShell);
     }
 
-    private void BuildVoxelParticles()
+    private void BuildFalloutAndEmberParticles()
     {
+        // TYPE 1: Blazing Incandescent Fireball Sparks (220 particles) — violent radial burst of white-gold sparks
         var sparkMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             VertexColorUseAsAlbedo = true,
             EmissionEnabled = true,
-            Emission = new Color(1.0f, 0.72f, 0.22f),
-            EmissionEnergyMultiplier = 3.2f
+            Emission = new Color(1.0f, 0.84f, 0.42f),
+            EmissionEnergyMultiplier = 6.2f
         };
-        _voxelSparks = new CpuParticles3D
+        var sparkGrad = new Gradient();
+        sparkGrad.SetOffset(0, 0.0f);
+        sparkGrad.SetColor(0, new Color(1.0f, 0.98f, 0.84f, 1.0f));
+        sparkGrad.SetOffset(1, 0.55f);
+        sparkGrad.SetColor(1, new Color(1.0f, 0.54f, 0.12f, 0.92f));
+        sparkGrad.AddPoint(1.0f, new Color(0.45f, 0.12f, 0.02f, 0.0f));
+
+        _blazingSparks = new CpuParticles3D
         {
-            Name = "NuclearVoxelSparks",
-            Amount = 96,
-            Lifetime = 2.6f,
+            Name = "NuclearBlazingSparks",
+            Amount = 220,
+            Lifetime = 1.65f,
             OneShot = false,
-            Explosiveness = 0.55f,
+            Explosiveness = 0.72f,
             Emitting = true,
             LocalCoords = true,
-            Mesh = new BoxMesh { Size = new Vector3(0.24f, 0.24f, 0.24f), Material = sparkMat },
-            EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
-            EmissionBoxExtents = new Vector3(3.2f, 1.4f, 3.2f),
-            Direction = new Vector3(0f, 0.75f, 0f),
-            Spread = 125f,
-            Gravity = new Vector3(0f, -5.5f, 0f),
-            InitialVelocityMin = 6.0f,
-            InitialVelocityMax = 15.0f,
+            Mesh = new BoxMesh { Size = new Vector3(0.08f, 0.08f, 0.34f), Material = sparkMat },
+            EmissionShape = CpuParticles3D.EmissionShapeEnum.Sphere,
+            EmissionSphereRadius = 2.6f,
+            Direction = Vector3.Up,
+            Spread = 88f,
+            Gravity = new Vector3(0f, -9.8f, 0f),
+            InitialVelocityMin = 8.5f,
+            InitialVelocityMax = 19.5f,
+            RadialAccelMin = 24f,
+            RadialAccelMax = 46f,
+            ScaleAmountMin = 0.55f,
+            ScaleAmountMax = 1.45f,
+            ColorRamp = sparkGrad,
             Position = new Vector3(0f, 1.6f, 0f)
         };
-        AddChild(_voxelSparks);
+        AddChild(_blazingSparks);
 
-        var fallMat = new StandardMaterial3D
+        // TYPE 2: Swirling Rising Stem Embers (240 particles) — glowing cinders sucked up the stem into the cap
+        var emberMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            VertexColorUseAsAlbedo = true,
+            EmissionEnabled = true,
+            Emission = new Color(1.0f, 0.60f, 0.14f),
+            EmissionEnergyMultiplier = 4.6f
+        };
+        var emberGrad = new Gradient();
+        emberGrad.SetOffset(0, 0.0f);
+        emberGrad.SetColor(0, new Color(1.0f, 0.94f, 0.62f, 1.0f));
+        emberGrad.SetOffset(1, 0.60f);
+        emberGrad.SetColor(1, new Color(1.0f, 0.36f, 0.06f, 0.85f));
+        emberGrad.AddPoint(1.0f, new Color(0.22f, 0.16f, 0.14f, 0.0f));
+
+        _risingEmbers = new CpuParticles3D
+        {
+            Name = "NuclearRisingEmbers",
+            Amount = 240,
+            Lifetime = 3.4f,
+            OneShot = false,
+            Explosiveness = 0.18f,
+            Emitting = true,
+            LocalCoords = true,
+            Mesh = new BoxMesh { Size = new Vector3(0.14f, 0.14f, 0.14f), Material = emberMat },
+            EmissionShape = CpuParticles3D.EmissionShapeEnum.Sphere,
+            EmissionSphereRadius = 3.8f,
+            Direction = Vector3.Up,
+            Spread = 34f,
+            Gravity = new Vector3(0f, 2.2f, 0f),
+            InitialVelocityMin = 4.8f,
+            InitialVelocityMax = 11.2f,
+            ScaleAmountMin = 0.6f,
+            ScaleAmountMax = 1.65f,
+            ColorRamp = emberGrad,
+            Position = new Vector3(0f, 1.2f, 0f)
+        };
+        AddChild(_risingEmbers);
+
+        // TYPE 3: Supersonic Ground Blast-Wind Dust Streaks (280 particles) — low tan/concrete dust racing radially outward
+        var windDustMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             VertexColorUseAsAlbedo = true,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha
         };
-        _voxelFallout = new CpuParticles3D
+        var windDustGrad = new Gradient();
+        windDustGrad.SetOffset(0, 0.0f);
+        windDustGrad.SetColor(0, new Color(0.76f, 0.69f, 0.59f, 0.58f));
+        windDustGrad.SetOffset(1, 0.58f);
+        windDustGrad.SetColor(1, new Color(0.62f, 0.56f, 0.49f, 0.34f));
+        windDustGrad.AddPoint(1.0f, new Color(0.48f, 0.44f, 0.40f, 0.0f));
+
+        _groundBlastWindDust = new CpuParticles3D
         {
-            Name = "NuclearVoxelFallout",
-            Amount = 80,
-            Lifetime = 5.5f,
+            Name = "NuclearBlastWindDust",
+            Amount = 280,
+            Lifetime = 2.4f,
+            OneShot = false,
+            Explosiveness = 0.42f,
+            Emitting = true,
+            LocalCoords = true,
+            Mesh = new BoxMesh { Size = new Vector3(0.54f, 0.16f, 0.54f), Material = windDustMat },
+            EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
+            EmissionBoxExtents = new Vector3(4.8f, 0.30f, 4.8f),
+            Direction = new Vector3(1f, 0.10f, 0f),
+            Spread = 180f,
+            Flatness = 0.90f,
+            Gravity = new Vector3(0f, 0.55f, 0f),
+            InitialVelocityMin = 6.0f,
+            InitialVelocityMax = 13.5f,
+            RadialAccelMin = 18f,
+            RadialAccelMax = 36f,
+            DampingMin = 3.2f,
+            DampingMax = 6.0f,
+            ScaleAmountMin = 0.65f,
+            ScaleAmountMax = 2.1f,
+            ColorRamp = windDustGrad,
+            Position = new Vector3(0f, 0.55f, 0f)
+        };
+        AddChild(_groundBlastWindDust);
+
+        // TYPE 4: Flying Roof Shingles & Charred Wood Splinters (220 particles) — flat dark shingle/rafter wafers blown sideways
+        var splinterMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            VertexColorUseAsAlbedo = true,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+        };
+        var splinterGrad = new Gradient();
+        splinterGrad.SetOffset(0, 0.0f);
+        splinterGrad.SetColor(0, new Color(0.38f, 0.27f, 0.21f, 0.96f));
+        splinterGrad.SetOffset(1, 0.72f);
+        splinterGrad.SetColor(1, new Color(0.22f, 0.18f, 0.16f, 0.85f));
+        splinterGrad.AddPoint(1.0f, new Color(0.16f, 0.14f, 0.13f, 0.0f));
+
+        _flyingRoofSplinters = new CpuParticles3D
+        {
+            Name = "NuclearFlyingRoofSplinters",
+            Amount = 220,
+            Lifetime = 2.8f,
+            OneShot = false,
+            Explosiveness = 0.52f,
+            Emitting = true,
+            LocalCoords = true,
+            Mesh = new BoxMesh { Size = new Vector3(0.32f, 0.05f, 0.19f), Material = splinterMat },
+            EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
+            EmissionBoxExtents = new Vector3(6.5f, 1.4f, 6.5f),
+            Direction = new Vector3(0f, 0.45f, 0f),
+            Spread = 120f,
+            Gravity = new Vector3(0f, -8.4f, 0f),
+            InitialVelocityMin = 6.5f,
+            InitialVelocityMax = 15.5f,
+            RadialAccelMin = 20f,
+            RadialAccelMax = 38f,
+            AngularVelocityMin = -360f,
+            AngularVelocityMax = 360f,
+            ScaleAmountMin = 0.65f,
+            ScaleAmountMax = 1.65f,
+            ColorRamp = splinterGrad,
+            Position = new Vector3(0f, 2.8f, 0f)
+        };
+        AddChild(_flyingRoofSplinters);
+
+        // TYPE 5: Rising Thermal Ash Plumes (220 particles) — soft billowing grey/beige ash wisps curling up from scorched ruins
+        var plumeMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            VertexColorUseAsAlbedo = true,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+        };
+        var plumeGrad = new Gradient();
+        plumeGrad.SetOffset(0, 0.0f);
+        plumeGrad.SetColor(0, new Color(0.62f, 0.57f, 0.52f, 0.36f));
+        plumeGrad.SetOffset(1, 0.65f);
+        plumeGrad.SetColor(1, new Color(0.42f, 0.39f, 0.37f, 0.22f));
+        plumeGrad.AddPoint(1.0f, new Color(0.34f, 0.32f, 0.31f, 0.0f));
+
+        _thermalAshPlumes = new CpuParticles3D
+        {
+            Name = "NuclearThermalAshPlumes",
+            Amount = 220,
+            Lifetime = 4.6f,
+            OneShot = false,
+            Explosiveness = 0.14f,
+            Emitting = true,
+            LocalCoords = true,
+            Mesh = new SphereMesh { Radius = 0.26f, Height = 0.52f, RadialSegments = 8, Rings = 5, Material = plumeMat },
+            EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
+            EmissionBoxExtents = new Vector3(13.5f, 1.2f, 13.5f),
+            Direction = new Vector3(0.18f, 1.0f, 0.12f),
+            Spread = 32f,
+            Gravity = new Vector3(0.25f, 0.45f, 0.15f),
+            InitialVelocityMin = 1.1f,
+            InitialVelocityMax = 2.9f,
+            ScaleAmountMin = 0.7f,
+            ScaleAmountMax = 2.2f,
+            ColorRamp = plumeGrad,
+            Position = new Vector3(0f, 1.1f, 0f)
+        };
+        AddChild(_thermalAshPlumes);
+
+        // TYPE 6: Glowing Thermal Decay Micro-Motes (260 particles) — warm orange-to-soot specks lifting off disintegrating ruins
+        var decayMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            VertexColorUseAsAlbedo = true,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            EmissionEnabled = true,
+            Emission = new Color(1.0f, 0.48f, 0.14f),
+            EmissionEnergyMultiplier = 2.4f
+        };
+        var decayGrad = new Gradient();
+        decayGrad.SetOffset(0, 0.0f);
+        decayGrad.SetColor(0, new Color(1.0f, 0.72f, 0.34f, 0.92f));
+        decayGrad.SetOffset(1, 0.48f);
+        decayGrad.SetColor(1, new Color(0.55f, 0.32f, 0.18f, 0.65f));
+        decayGrad.AddPoint(1.0f, new Color(0.22f, 0.20f, 0.19f, 0.0f));
+
+        _decayMotes = new CpuParticles3D
+        {
+            Name = "NuclearDecayMotes",
+            Amount = 260,
+            Lifetime = 3.8f,
+            OneShot = false,
+            Explosiveness = 0.20f,
+            Emitting = true,
+            LocalCoords = true,
+            Mesh = new BoxMesh { Size = new Vector3(0.11f, 0.11f, 0.11f), Material = decayMat },
+            EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
+            EmissionBoxExtents = new Vector3(14.8f, 2.4f, 14.8f),
+            Direction = new Vector3(0.15f, 0.95f, 0.10f),
+            Spread = 55f,
+            Gravity = new Vector3(0.30f, 0.35f, 0.18f),
+            InitialVelocityMin = 0.9f,
+            InitialVelocityMax = 2.8f,
+            ScaleAmountMin = 0.55f,
+            ScaleAmountMax = 1.55f,
+            ColorRamp = decayGrad,
+            Position = new Vector3(0f, 1.8f, 0f)
+        };
+        AddChild(_decayMotes);
+
+        // TYPE 7: Slow-Falling Nuclear Fallout Snow & Ash Flakes (280 particles) — eerie grey ash gently drifting down across the wide plaza
+        var snowMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            VertexColorUseAsAlbedo = true,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha
+        };
+        var snowGrad = new Gradient();
+        snowGrad.SetOffset(0, 0.0f);
+        snowGrad.SetColor(0, new Color(0.84f, 0.82f, 0.79f, 0.72f));
+        snowGrad.SetOffset(1, 0.70f);
+        snowGrad.SetColor(1, new Color(0.48f, 0.46f, 0.45f, 0.48f));
+        snowGrad.AddPoint(1.0f, new Color(0.32f, 0.31f, 0.30f, 0.0f));
+
+        _falloutSnow = new CpuParticles3D
+        {
+            Name = "NuclearFalloutSnow",
+            Amount = 280,
+            Lifetime = 6.2f,
             OneShot = false,
             Explosiveness = 0.08f,
             Emitting = false,
             LocalCoords = true,
-            Mesh = new BoxMesh { Size = new Vector3(0.18f, 0.18f, 0.18f), Material = fallMat },
+            Mesh = new BoxMesh { Size = new Vector3(0.13f, 0.035f, 0.13f), Material = snowMat },
             EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
-            EmissionBoxExtents = new Vector3(18.0f, 2.5f, 18.0f),
-            Direction = new Vector3(0.25f, -0.9f, 0.15f),
-            Spread = 35f,
-            Gravity = new Vector3(0.25f, -0.75f, 0.15f),
-            InitialVelocityMin = 0.5f,
+            EmissionBoxExtents = new Vector3(22.0f, 3.2f, 22.0f),
+            Direction = new Vector3(0.35f, -0.85f, 0.20f),
+            Spread = 45f,
+            Gravity = new Vector3(0.38f, -0.75f, 0.22f),
+            InitialVelocityMin = 0.4f,
             InitialVelocityMax = 1.6f,
-            Color = new Color(0.84f, 0.80f, 0.74f, 0.52f),
-            Position = new Vector3(0f, 12.5f, 0f)
+            AngularVelocityMin = -90f,
+            AngularVelocityMax = 90f,
+            ScaleAmountMin = 0.6f,
+            ScaleAmountMax = 1.6f,
+            ColorRamp = snowGrad,
+            Position = new Vector3(0f, 13.5f, 0f)
         };
-        AddChild(_voxelFallout);
+        AddChild(_falloutSnow);
     }
 
     private void BuildGroundScorch()
     {
-        var scorchMat = new StandardMaterial3D
+        // Wide nuclear thermal blast scorch crater mark on the plaza floor
+        _groundScorchMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            AlbedoColor = new Color(0.06f, 0.05f, 0.05f, 0.62f),
+            AlbedoColor = new Color(0.06f, 0.05f, 0.05f, 0.74f),
             DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled
         };
 
-        // Pure flat voxel scorch slab on the ground (no circular plane disk)
+        var gradTex = new GradientTexture2D
+        {
+            Width = 128,
+            Height = 128,
+            Fill = GradientTexture2D.FillEnum.Radial,
+            FillFrom = new Vector2(0.5f, 0.5f),
+            FillTo = new Vector2(1.0f, 0.5f),
+            Gradient = new Gradient()
+        };
+        gradTex.Gradient.SetOffset(0, 0.0f);
+        gradTex.Gradient.SetColor(0, new Color(0.04f, 0.03f, 0.03f, 0.92f));
+        gradTex.Gradient.SetOffset(1, 0.55f);
+        gradTex.Gradient.SetColor(1, new Color(0.11f, 0.09f, 0.08f, 0.52f));
+        gradTex.Gradient.AddPoint(1.0f, new Color(0.14f, 0.12f, 0.11f, 0.0f));
+        _groundScorchMat.AlbedoTexture = gradTex;
+
         _groundScorch = new MeshInstance3D
         {
-            Name = "GroundZeroVoxelScorch",
-            Mesh = new BoxMesh { Size = new Vector3(1.0f, 0.04f, 1.0f) },
-            MaterialOverride = scorchMat,
+            Name = "GroundZeroScorch",
+            Mesh = _sharedDiskMesh,
+            MaterialOverride = _groundScorchMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            Position = new Vector3(0f, 0.03f, 0f),
-            Scale = new Vector3(14.0f, 1.0f, 14.0f)
+            Position = new Vector3(0f, 0.04f, 0f),
+            Scale = new Vector3(11.5f, 1.0f, 11.5f)
         };
         AddChild(_groundScorch);
     }
@@ -319,163 +791,128 @@ public partial class NukeMushroomCloudNode : Node3D
         float surgeR = NukeMath.EvaluateBaseSurgeRadius(age);
         float incand = NukeMath.EvaluateIncandescence(age);
 
+        // Overall slow atmospheric dissipation ONLY near the very end (t = 12.5..17.5s)
         float masterFade = age < 12.5f ? 1.0f : Math.Clamp(1.0f - (age - 12.5f) / (NukeMath.CloudLifetimeSec - 12.5f), 0f, 1f);
-        float capHeightThick = capR * 0.56f;
-        float stemTopY = MathF.Max(1.8f, capAlt - capHeightThick * 0.30f);
 
-        float flashU = Math.Clamp(age / 0.55f, 0f, 1f);
-        float shockU = Math.Clamp(age / NukeMath.ShockwaveSweepDurationSec, 0f, 1f);
-        float shockR = shockU < 1.0f ? NukeMath.EvaluateShockwaveRadius(age) : 0f;
-        float wilsonOp = Math.Clamp((age - 0.55f) / 0.65f, 0f, 1f) * Math.Clamp(1.0f - (age - 7.5f) / 5.0f, 0f, 1f) * 0.62f;
-        float surgeFade = Math.Clamp((age - 0.10f) / 0.35f, 0f, 1f) * Math.Clamp(1.0f - (age - 5.0f) / 7.5f, 0f, 1f);
-
-        int written = 0;
-
-        for (int i = 0; i < _slots.Count; i++)
+        // 1. Blinding thermal double-flash (0.0 .. 0.55s)
+        float flashU = Math.Clamp(age / 0.52f, 0f, 1f);
+        if (flashU < 1.0f)
         {
-            CloudVoxelSlot s = _slots[i];
-            Vector3 pos;
-            float size;
-            Color col;
-            float bloom;
-
-            switch (s.Role)
-            {
-                case VoxelRole.FlashCore:
-                {
-                    if (flashU >= 1.0f) continue;
-                    float inv = 1.0f - flashU;
-                    float rad = Mathf.Lerp(1.6f, 6.2f, 1.0f - inv * inv) * s.RingFrac;
-                    pos = new Vector3(
-                        MathF.Cos(s.AngleRad) * rad,
-                        Mathf.Lerp(1.6f, 4.6f, flashU) + s.HeightBias * 2.0f,
-                        MathF.Sin(s.AngleRad) * rad);
-                    size = Mathf.Lerp(1.4f, 3.0f, flashU) * s.SizeScale;
-                    col = new Color(1.0f, 0.96f, 0.84f, 0.86f * inv * inv);
-                    bloom = 4.2f * inv;
-                    break;
-                }
-
-                case VoxelRole.CapCrown:
-                case VoxelRole.CapRim:
-                {
-                    float swirl = s.AngleRad + age * (s.Role == VoxelRole.CapRim ? 0.11f : 0.06f);
-                    float boil = MathF.Sin(age * 2.1f + s.Phase) * 0.28f;
-                    float r = capR * s.RingFrac;
-                    pos = new Vector3(
-                        MathF.Cos(swirl) * r,
-                        capAlt + capHeightThick * s.HeightBias + boil,
-                        MathF.Sin(swirl) * r);
-                    size = MathF.Max(0.9f, capR * (s.Role == VoxelRole.CapCrown ? 0.30f : 0.27f) * s.SizeScale);
-
-                    // Hot underside & early fireball glow fading into classic cream/ash cumulus mushroom cloud!
-                    float heat = Math.Clamp(incand * (s.HeightBias < 0.08f ? 1.25f : 0.72f), 0f, 1f);
-                    Color coolSmoke = s.HeightBias > 0.18f
-                        ? new Color(0.90f, 0.85f, 0.78f, 0.78f)
-                        : new Color(0.32f, 0.28f, 0.26f, 0.80f);
-                    Color hotFire = new Color(1.0f, 0.46f + 0.34f * heat, 0.14f, 0.86f);
-                    col = coolSmoke.Lerp(hotFire, heat);
-                    col.A *= masterFade;
-                    bloom = heat * 2.6f;
-                    break;
-                }
-
-                case VoxelRole.Stem:
-                {
-                    if (age < 0.08f) continue;
-                    // Continuous rising conveyor feel along stem height!
-                    float h = (s.RingFrac + age * 0.11f) % 1.0f;
-                    float y = Mathf.Lerp(0.6f, stemTopY, h);
-                    float waist = 1.0f + 0.56f * MathF.Pow(1.0f - h, 2.2f) + 0.36f * MathF.Pow(h, 2.8f);
-                    float colR = stemR * waist * 0.62f;
-                    float ang = s.AngleRad + age * 0.32f;
-                    pos = new Vector3(MathF.Cos(ang) * colR, y + s.HeightBias, MathF.Sin(ang) * colR);
-                    size = MathF.Max(0.75f, stemR * 0.78f * s.SizeScale);
-
-                    float heat = Math.Clamp(incand * (0.35f + 0.65f * h), 0f, 1f);
-                    Color stemAsh = new Color(0.36f, 0.31f, 0.28f, 0.78f);
-                    Color stemFire = new Color(1.0f, 0.42f, 0.12f, 0.84f);
-                    col = stemAsh.Lerp(stemFire, heat);
-                    col.A *= Math.Clamp((age - 0.08f) / 0.32f, 0f, 1f) * masterFade;
-                    bloom = heat * 2.2f;
-                    break;
-                }
-
-                case VoxelRole.BaseSurge:
-                {
-                    if (surgeFade <= 0.01f) continue;
-                    float r = surgeR * s.RingFrac * 0.74f;
-                    pos = new Vector3(
-                        MathF.Cos(s.AngleRad) * r,
-                        0.6f + s.HeightBias * (0.9f + surgeR * 0.06f),
-                        MathF.Sin(s.AngleRad) * r);
-                    size = (1.1f + surgeR * 0.10f) * s.SizeScale;
-                    float heat = incand * 0.24f;
-                    col = new Color(0.58f, 0.51f, 0.44f, 0.68f * surgeFade).Lerp(new Color(1.0f, 0.52f, 0.18f, 0.72f * surgeFade), heat);
-                    bloom = heat * 1.4f;
-                    break;
-                }
-
-                case VoxelRole.WilsonRing:
-                {
-                    if (wilsonOp <= 0.01f) continue;
-                    float ringY = capAlt * s.RingFrac;
-                    float ringR = MathF.Max(stemR * 2.0f, capR * s.HeightBias * 1.12f);
-                    float ang = s.AngleRad + age * 0.06f;
-                    pos = new Vector3(MathF.Cos(ang) * ringR, ringY, MathF.Sin(ang) * ringR);
-                    size = MathF.Max(0.75f, ringR * 0.19f * s.SizeScale);
-                    col = new Color(0.94f, 0.96f, 1.0f, wilsonOp);
-                    bloom = 0.65f;
-                    break;
-                }
-
-                case VoxelRole.ShockRing:
-                {
-                    if (shockU >= 1.0f) continue;
-                    float fade = MathF.Pow(1.0f - shockU, 1.3f);
-                    pos = new Vector3(
-                        MathF.Cos(s.AngleRad) * shockR,
-                        s.HeightBias + shockU * 2.2f,
-                        MathF.Sin(s.AngleRad) * shockR);
-                    size = 0.85f + shockR * 0.07f;
-                    col = new Color(0.92f, 0.97f, 1.0f, 0.48f * fade);
-                    bloom = 1.6f * fade;
-                    break;
-                }
-
-                default:
-                    continue;
-            }
-
-            if (col.A <= 0.01f) continue;
-
-            // Snap every mushroom cloud cube cleanly to the discrete 0.50m voxel pixel grid!
-            float gx = MathF.Round(pos.X / CloudGridStep) * CloudGridStep;
-            float gy = MathF.Max(CloudGridStep * 0.5f, MathF.Round(pos.Y / CloudGridStep) * CloudGridStep);
-            float gz = MathF.Round(pos.Z / CloudGridStep) * CloudGridStep;
-            float snappedSize = MathF.Max(CloudGridStep, MathF.Round(size / CloudGridStep) * CloudGridStep);
-
-            int b = written * FloatsPerInstance;
-            _mmBuf[b + 0] = snappedSize; _mmBuf[b + 1] = 0f;          _mmBuf[b + 2] = 0f;          _mmBuf[b + 3] = gx;
-            _mmBuf[b + 4] = 0f;          _mmBuf[b + 5] = snappedSize; _mmBuf[b + 6] = 0f;          _mmBuf[b + 7] = gy;
-            _mmBuf[b + 8] = 0f;          _mmBuf[b + 9] = 0f;          _mmBuf[b + 10] = snappedSize; _mmBuf[b + 11] = gz;
-            _mmBuf[b + 12] = col.R;
-            _mmBuf[b + 13] = col.G;
-            _mmBuf[b + 14] = col.B;
-            _mmBuf[b + 15] = col.A;
-            _mmBuf[b + 16] = bloom;
-            _mmBuf[b + 17] = 0f;
-            _mmBuf[b + 18] = 0f;
-            _mmBuf[b + 19] = 0f;
-            written++;
+            float flashInv = 1.0f - flashU;
+            _flashCore.Visible = true;
+            _flashCore.Position = new Vector3(0f, Mathf.Lerp(1.6f, 4.8f, flashU), 0f);
+            _flashCore.Scale = Vector3.One * Mathf.Lerp(4.8f, 13.5f, 1.0f - flashInv * flashInv);
+            _flashCoreMat.SetShaderParameter("intensity", 28.0f * MathF.Pow(flashInv, 1.45f));
+        }
+        else
+        {
+            _flashCore.Visible = false;
         }
 
-        _cloudMm.VisibleInstanceCount = written;
-        _cloudMmi.Visible = written > 0;
-        if (written > 0)
-            _cloudMm.Buffer = _mmBuf;
+        // Flash OmniLight peaks at 115 energy, then drops quickly into sustained warm nuclear fire glow
+        float flashLightEnergy = 115.0f * MathF.Pow(Math.Clamp(1.0f - age / 0.55f, 0f, 1f), 1.8f);
+        _flashLight.LightEnergy = flashLightEnergy;
+        _capFireLight.Position = new Vector3(0f, MathF.Max(2.2f, capAlt * 0.72f), 0f);
+        _capFireLight.LightEnergy = 22.0f * incand * masterFade;
 
-        _voxelSparks.Emitting = age < 2.2f;
-        _voxelFallout.Emitting = age >= 1.5f && age < 13.5f;
+        // 2. Toroidal Boiling Mushroom Cap (22 billowing cauliflower lobes!)
+        float capHeightThick = capR * 0.54f;
+        float capOpacity = Math.Clamp(age / 0.14f, 0.35f, 1.0f) * 0.96f * masterFade;
+        for (int i = 0; i < _capLobes.Count; i++)
+        {
+            CloudLobe l = _capLobes[i];
+            float r = capR * l.RingFrac;
+            // Subtle slow toroidal swirl rotation around vertical axis
+            float swirlAng = l.AngleRad + age * 0.08f;
+            float px = MathF.Cos(swirlAng) * r;
+            float pz = MathF.Sin(swirlAng) * r;
+            float py = capAlt + capHeightThick * l.HeightBias;
+
+            float lobeRad = capR * l.BaseScale;
+            l.Mesh.Position = new Vector3(px, py, pz);
+            l.Mesh.Scale = new Vector3(lobeRad * 1.08f, lobeRad * 0.84f, lobeRad * 1.08f);
+            l.Mat.SetShaderParameter("time_sec", age);
+            l.Mat.SetShaderParameter("incandescence", incand);
+            l.Mat.SetShaderParameter("opacity", capOpacity);
+        }
+
+        // 3. Towering Boiling Stem (14 dust & fire column lobes stretching from crater floor up into cap!)
+        float stemTopY = MathF.Max(1.8f, capAlt - capHeightThick * 0.32f);
+        float stemIncand = incand * 0.82f;
+        float stemOpacity = Math.Clamp((age - 0.10f) / 0.35f, 0f, 1f) * 0.94f * masterFade;
+        for (int i = 0; i < _stemLobes.Count; i++)
+        {
+            CloudLobe l = _stemLobes[i];
+            float h = l.RingFrac;
+            float y = Mathf.Lerp(0.75f, stemTopY, h);
+            // Iconic hourglass profile: wide flared dusty base, tight roaring waist, flaring back into cap underside!
+            float waistProfile = 1.0f + 0.58f * MathF.Pow(1.0f - h, 2.4f) + 0.38f * MathF.Pow(h, 3.0f);
+            float colR = stemR * waistProfile;
+            float jitterR = colR * 0.24f;
+            float ang = l.AngleRad + age * 0.35f;
+
+            l.Mesh.Position = new Vector3(MathF.Cos(ang) * jitterR, y + l.HeightBias, MathF.Sin(ang) * jitterR);
+            l.Mesh.Scale = new Vector3(colR * l.BaseScale, colR * l.BaseScale * 1.12f, colR * l.BaseScale);
+            l.Mat.SetShaderParameter("time_sec", age);
+            l.Mat.SetShaderParameter("incandescence", stemIncand * (0.35f + 0.65f * h));
+            l.Mat.SetShaderParameter("opacity", stemOpacity);
+        }
+
+        // 4. Expanding Ground Base-Surge Dust Skirt (18 low-lying billowing pulverized dust clouds!)
+        float surgeFade = Math.Clamp((age - 0.12f) / 0.35f, 0f, 1f) * Math.Clamp(1.0f - (age - 5.0f) / 7.5f, 0f, 1f);
+        float surgeIncand = incand * 0.22f;
+        for (int i = 0; i < _baseSurgeLobes.Count; i++)
+        {
+            CloudLobe l = _baseSurgeLobes[i];
+            float r = surgeR * l.RingFrac * 0.72f;
+            float lobeW = (1.6f + surgeR * 0.20f) * l.BaseScale;
+            float lobeH = (0.95f + surgeR * 0.08f) * l.BaseScale;
+            l.Mesh.Position = new Vector3(MathF.Cos(l.AngleRad) * r, lobeH * 0.48f + l.HeightBias * 0.35f, MathF.Sin(l.AngleRad) * r);
+            l.Mesh.Scale = new Vector3(lobeW * 1.18f, lobeH * 0.76f, lobeW * 1.18f);
+            l.Mat.SetShaderParameter("time_sec", age);
+            l.Mat.SetShaderParameter("incandescence", surgeIncand);
+            l.Mat.SetShaderParameter("opacity", surgeFade * 0.86f);
+        }
+
+        // 5. Iconic Thin White Wilson Condensation Skirts encircling the upper stem!
+        float wilsonIn = Math.Clamp((age - 0.55f) / 0.65f, 0f, 1f);
+        float wilsonOut = Math.Clamp(1.0f - (age - 7.5f) / 5.0f, 0f, 1f);
+        float wilsonOp = wilsonIn * wilsonOut * 0.72f;
+        for (int i = 0; i < _wilsonRings.Count; i++)
+        {
+            var (mesh, mat, hFrac, rMult) = _wilsonRings[i];
+            mesh.Visible = wilsonOp > 0.01f;
+            if (!mesh.Visible) continue;
+
+            float ringY = capAlt * hFrac;
+            float ringR = MathF.Max(stemR * 2.1f, capR * rMult * 1.15f);
+            mesh.Position = new Vector3(0f, ringY, 0f);
+            mesh.Scale = new Vector3(ringR, 1.0f, ringR);
+            mat.SetShaderParameter("opacity", wilsonOp);
+            mat.SetShaderParameter("time_sec", age);
+        }
+
+        // 6. Expanding Supersonic Mach-Stem Shockwave Shell (0.06s .. 1.45s)
+        float shockU = Math.Clamp(age / NukeMath.ShockwaveSweepDurationSec, 0f, 1f);
+        if (shockU < 1.0f)
+        {
+            float sr = NukeMath.EvaluateShockwaveRadius(age);
+            _shockShell.Visible = true;
+            _shockShell.Scale = new Vector3(sr, sr * 0.52f, sr);
+            _shockShellMat.SetShaderParameter("opacity", MathF.Pow(1.0f - shockU, 1.35f) * 0.42f);
+        }
+        else
+        {
+            _shockShell.Visible = false;
+        }
+
+        // Stage all 7 nuclear particle types smoothly across the detonation lifecycle!
+        _blazingSparks.Emitting = age < 1.9f;
+        _risingEmbers.Emitting = age < 8.5f;
+        _groundBlastWindDust.Emitting = age >= 0.08f && age < 3.6f;
+        _flyingRoofSplinters.Emitting = age >= 0.14f && age < 4.0f;
+        _thermalAshPlumes.Emitting = age >= 0.45f && age < 11.0f;
+        _decayMotes.Emitting = age >= 0.30f && age < 7.8f;
+        _falloutSnow.Emitting = age >= 1.45f && age < 14.0f;
     }
 }
