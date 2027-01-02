@@ -25,6 +25,7 @@ namespace DestructionSandbox.Voxel;
 public static class VoxelMeshBridge
 {
     public const string VoxelPbrShaderPath = "res://assets/shaders/voxel_pbr.gdshader";
+    public const string VoxelPbrSlicedShaderPath = "res://assets/shaders/voxel_pbr_sliced.gdshader";
     public const string VoxelGlassShaderPath = "res://assets/shaders/voxel_glass.gdshader";
 
     private static readonly Mesh.ArrayFormat OpaqueCustom0FormatFlag =
@@ -32,6 +33,29 @@ public static class VoxelMeshBridge
 
     private static Material? _cachedOpaqueMaterial;
     private static Material? _cachedGlassMaterial;
+    private static Shader? _cachedFastPbrShader;
+    private static Shader? _cachedSlicedPbrShader;
+    private static bool _cadSliceActive;
+
+    /// <summary>
+    /// Hot-swaps the shared opaque voxel shader between the discard-free Early-Z fast shader
+    /// and the CAD Y-slice shader only when PageUp/PageDown slicing is actively engaged.
+    /// </summary>
+    public static void SetCadSliceActive(bool active)
+    {
+        if (_cadSliceActive == active)
+            return;
+        _cadSliceActive = active;
+
+        if (_cachedOpaqueMaterial is ShaderMaterial sm && GodotObject.IsInstanceValid(sm))
+        {
+            Shader? target = active
+                ? (_cachedSlicedPbrShader ??= TryLoadShader(VoxelPbrSlicedShaderPath))
+                : (_cachedFastPbrShader ??= TryLoadShader(VoxelPbrShaderPath));
+            if (target != null)
+                sm.Shader = target;
+        }
+    }
 
     /// <summary>
     /// Returns the shared cached opaque voxel PBR material (<c>voxel_pbr.gdshader</c>),
@@ -43,7 +67,10 @@ public static class VoxelMeshBridge
         if (_cachedOpaqueMaterial != null && GodotObject.IsInstanceValid(_cachedOpaqueMaterial))
             return _cachedOpaqueMaterial;
 
-        Shader? shader = TryLoadShader(VoxelPbrShaderPath);
+        _cachedFastPbrShader ??= TryLoadShader(VoxelPbrShaderPath);
+        Shader? shader = _cadSliceActive
+            ? (_cachedSlicedPbrShader ??= TryLoadShader(VoxelPbrSlicedShaderPath)) ?? _cachedFastPbrShader
+            : _cachedFastPbrShader;
         if (shader != null)
         {
             _cachedOpaqueMaterial = new ShaderMaterial { Shader = shader };

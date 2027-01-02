@@ -39,6 +39,8 @@ public partial class TimeRewindEngine : Node3D, ITimeRewindEngine
         public bool IsParkedInVoid;
         public bool HiddenForUnbornState;
         public bool WasHiddenAtRewindStart;
+        public bool HasCachedSample;
+        public BodySample LastSample;
     }
 
     public TimeRewindCore Core { get; } = new();
@@ -200,6 +202,7 @@ public partial class TimeRewindEngine : Node3D, ITimeRewindEngine
 
         rec.IsParkedInVoid = true;
         rec.HiddenForUnbornState = false;
+        rec.HasCachedSample = false;
     }
 
     public void ClearHistory()
@@ -486,6 +489,7 @@ public partial class TimeRewindEngine : Node3D, ITimeRewindEngine
 
             if (_commitLookupScratch.TryGetValue(bodyId, out BodySample sample))
             {
+                rec.HasCachedSample = false;
                 bool wasVisible = rec.Body.Visible;
                 rec.Body.GlobalTransform = new Transform3D(
                     new Basis(ToGodotQuat(sample.Rot)),
@@ -577,40 +581,6 @@ public partial class TimeRewindEngine : Node3D, ITimeRewindEngine
     {
         _rewindClock += dt;
 
-        // Auto-park any tracked body that falls below Y = -40m even if its spawner did not call ParkVoidBody directly.
-        _voidCheckScratch.Clear();
-        _deadIdsScratch.Clear();
-        foreach (var kvp in _trackedBodies)
-        {
-            TrackedBodyRecord rec = kvp.Value;
-            if (!GodotObject.IsInstanceValid(rec.Body))
-            {
-                _deadIdsScratch.Add(kvp.Key);
-                continue;
-            }
-
-            if (!rec.IsParkedInVoid && rec.Body.GlobalPosition.Y < VoidParkThresholdY)
-            {
-                _voidCheckScratch.Add(kvp.Key);
-            }
-        }
-
-        for (int i = 0; i < _deadIdsScratch.Count; i++)
-        {
-            int deadId = _deadIdsScratch[i];
-            _trackedBodies.Remove(deadId);
-            Core.UnparkVoidBody(deadId);
-        }
-
-        for (int i = 0; i < _voidCheckScratch.Count; i++)
-        {
-            int parkId = _voidCheckScratch[i];
-            if (_trackedBodies.TryGetValue(parkId, out TrackedBodyRecord? rec) && GodotObject.IsInstanceValid(rec.Body))
-            {
-                ParkVoidBody(parkId, rec.Body);
-            }
-        }
-
         _sampleAccum += dt;
         if (!_hasRecordedInitialFrame || _sampleAccum >= Core.SampleIntervalSec)
         {
@@ -618,6 +588,40 @@ public partial class TimeRewindEngine : Node3D, ITimeRewindEngine
             _sampleAccum = _sampleAccum >= Core.SampleIntervalSec
                 ? MathF.Min(_sampleAccum - Core.SampleIntervalSec, Core.SampleIntervalSec)
                 : 0f;
+
+            // Auto-park any awake tracked body that falls below Y = -40m at 20 Hz cadence (zero 60 Hz interop!)
+            _voidCheckScratch.Clear();
+            _deadIdsScratch.Clear();
+            foreach (var kvp in _trackedBodies)
+            {
+                TrackedBodyRecord rec = kvp.Value;
+                if (!GodotObject.IsInstanceValid(rec.Body))
+                {
+                    _deadIdsScratch.Add(kvp.Key);
+                    continue;
+                }
+
+                if (!rec.IsParkedInVoid && !rec.Body.Sleeping && rec.Body.GlobalPosition.Y < VoidParkThresholdY)
+                {
+                    _voidCheckScratch.Add(kvp.Key);
+                }
+            }
+
+            for (int i = 0; i < _deadIdsScratch.Count; i++)
+            {
+                int deadId = _deadIdsScratch[i];
+                _trackedBodies.Remove(deadId);
+                Core.UnparkVoidBody(deadId);
+            }
+
+            for (int i = 0; i < _voidCheckScratch.Count; i++)
+            {
+                int parkId = _voidCheckScratch[i];
+                if (_trackedBodies.TryGetValue(parkId, out TrackedBodyRecord? rec) && GodotObject.IsInstanceValid(rec.Body))
+                {
+                    ParkVoidBody(parkId, rec.Body);
+                }
+            }
 
             CaptureFrameToCore();
             DisposeExpiredVoidBodies();
@@ -643,21 +647,34 @@ public partial class TimeRewindEngine : Node3D, ITimeRewindEngine
             // until the cursor actually crosses back to when they were still solid & visible.
             if (!body.Visible && !rec.IsParkedInVoid)
             {
+                rec.HasCachedSample = false;
                 continue;
             }
-            NumVec3 pos = ToNumVec3(body.GlobalPosition);
-            NumQuat rot = ToNumQuat(body.GlobalTransform.Basis.Orthonormalized().GetRotationQuaternion());
-            NumVec3 linVel = rec.IsParkedInVoid ? NumVec3.Zero : ToNumVec3(body.LinearVelocity);
-            NumVec3 angVel = rec.IsParkedInVoid ? NumVec3.Zero : ToNumVec3(body.AngularVelocity);
 
-            _recordScratch.Add(new BodySample(
+            // Fast zero-math reuse for sleeping settled rubble chunks (exact lossless rewind preserved!)
+            if (body.Sleeping && rec.HasCachedSample && !rec.IsParkedInVoid)
+            {
+                _recordScratch.Add(rec.LastSample);
+                continue;
+            }
+
+            Transform3D xf = body.GlobalTransform;
+            NumVec3 pos = ToNumVec3(xf.Origin);
+            NumQuat rot = ToNumQuat(xf.Basis.Orthonormalized().GetRotationQuaternion());
+            NumVec3 linVel = (rec.IsParkedInVoid || body.Sleeping) ? NumVec3.Zero : ToNumVec3(body.LinearVelocity);
+            NumVec3 angVel = (rec.IsParkedInVoid || body.Sleeping) ? NumVec3.Zero : ToNumVec3(body.AngularVelocity);
+
+            var sample = new BodySample(
                 rec.BodyId,
                 pos,
                 rot,
                 linVel,
                 angVel,
                 rec.IsParkedInVoid
-            ));
+            );
+            rec.LastSample = sample;
+            rec.HasCachedSample = !rec.IsParkedInVoid;
+            _recordScratch.Add(sample);
         }
 
         for (int i = 0; i < _deadIdsScratch.Count; i++)

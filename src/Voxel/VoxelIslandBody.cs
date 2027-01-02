@@ -103,6 +103,11 @@ public partial class VoxelIslandBody : RigidBody3D
     public float VehicleHalfLengthMeters { get; private set; } = 1.8f;
     public float VehicleHalfWidthMeters { get; private set; } = 0.95f;
     public Vector3 VehicleTailpipeLocalOffset { get; private set; }
+    public Vector3 LastKnownWorldPos { get; private set; }
+    public float VehicleAiSenseAccum { get; set; }
+    public bool VehicleAiBlockedCenter { get; set; }
+    public bool VehicleAiBlockedLeft { get; set; }
+    public bool VehicleAiBlockedRight { get; set; }
 
     private Node3D? _vehicleLightsRoot;
     private StandardMaterial3D? _brakeLightMat;
@@ -365,6 +370,7 @@ public partial class VoxelIslandBody : RigidBody3D
     private float _nuclearDustEmitAccum;
     private Vector3 _nuclearBlastOrigin;
     private float _settleSleepAccum;
+    private bool _appliedSettlingDamp;
     private bool _hasPendingHardImpact;
     private PendingImpact _pendingHardImpact;
 
@@ -415,12 +421,16 @@ public partial class VoxelIslandBody : RigidBody3D
 
         Name = $"VoxelIsland_{bodyId}";
         Mass = Mathf.Max(0.8f, cluster.TotalMassKg);
-        ContinuousCd = !IsTinyLooseRubble && Voxels.Length <= 24;
-        ContactMonitor = Voxels.Length >= 20 || IsDrivableVehicle;
+        // Disable expensive Jolt CCD on rubble chunks (vehicles enable CCD in ConfigureAsDrivableVehicle)
+        ContinuousCd = IsDrivableVehicle;
+        // Only monitor Jolt contacts on medium/large chunks capable of secondary fracture or vehicles
+        ContactMonitor = (Voxels.Length >= 36 && SplitGeneration < MaxAllowedSplitGeneration) || IsDrivableVehicle;
         MaxContactsReported = 2;
         CanSleep = true;
         LinearDamp = 0.04f;
         AngularDamp = 0.08f;
+        _appliedSettlingDamp = false;
+        _settleSleepAccum = 0f;
 
         bool isGlass = DominantMaterial == VoxelMaterial.Glass;
         bool isWood = DominantMaterial is
@@ -435,14 +445,17 @@ public partial class VoxelIslandBody : RigidBody3D
             Bounce = isGlass ? 0.28f : (isWood ? 0.12f : 0.05f)
         };
 
-        ActiveCollisionLayer = Voxels.Length <= 12
+        bool isSmallRubble = !IsDrivableVehicle && Voxels.Length <= 28;
+        ActiveCollisionLayer = isSmallRubble
             ? StructuralLayers.VoronoiShard
             : StructuralLayers.CompoundIsland;
+        // Isolate small rubble pieces from O(N^2) pebble-on-pebble jitter storms while keeping full
+        // solid collisions against ground, static buildings, big fallen slabs, props, and weapons!
         ActiveCollisionMask =
             StructuralLayers.Baseplate |
             StructuralLayers.StaticStructure |
             StructuralLayers.CompoundIsland |
-            StructuralLayers.VoronoiShard |
+            (isSmallRubble ? 0u : StructuralLayers.VoronoiShard) |
             StructuralLayers.InteractiveProp |
             StructuralLayers.ToolProjectile;
 
@@ -452,15 +465,23 @@ public partial class VoxelIslandBody : RigidBody3D
         // STRICT JOLT RULE: NEVER scale RigidBody3D or CollisionShape3D
         Scale = Vector3.One;
 
-        // Build greedy-meshed visual + merged <= 24 BoxShape3D colliders centered on exact COM
+        // Dynamic collider LOD budget: cuts a 250-piece rubble pile from ~4,000 compound boxes down to ~350
+        // while keeping crisp multi-box hulls on large slabs, beams, and drivable vehicles!
+        int colliderBudget = Voxels.Length <= 28
+            ? 1
+            : (Voxels.Length <= 110 ? 2 : (Voxels.Length <= 320 ? 4 : 8));
+
+        // Build greedy-meshed visual + LOD-budgeted BoxShape3D colliders centered on exact COM
         VoxelMeshData meshData = VoxelGreedyMesher.BuildLocalGridMesh(
             Voxels,
             BoundsSize,
             LocalComOffset,
-            buildColliders: true);
+            buildColliders: true,
+            maxColliderBoxesOverride: colliderBudget);
         ArrayMesh? gdMesh = VoxelMeshBridge.BuildGodotMesh(meshData);
 
-        var shadowMode = Voxels.Length >= 20 || IsDrivableVehicle
+        // Only large slabs & vehicles cast multi-cascade directional shadows (eliminates 2x shadow draw calls on small rubble)
+        var shadowMode = Voxels.Length >= 90 || IsDrivableVehicle
             ? GeometryInstance3D.ShadowCastingSetting.On
             : GeometryInstance3D.ShadowCastingSetting.Off;
 
@@ -520,6 +541,7 @@ public partial class VoxelIslandBody : RigidBody3D
         VoxelMeshBridge.RebuildBoxColliders(this, colliderBoxes, ColliderPool);
 
         Vector3 worldPos = ToGd(cluster.WorldOrigin);
+        LastKnownWorldPos = worldPos;
         Basis rotBasis = initialBasis?.Orthonormalized() ?? Basis.Identity;
         if (IsInsideTree())
         {
@@ -546,7 +568,7 @@ public partial class VoxelIslandBody : RigidBody3D
 
     public override void _IntegrateForces(PhysicsDirectBodyState3D state)
     {
-        if (IsRetired || HiddenForRewind || IsVoidParked || Freeze || DissolvingToDust)
+        if (!ContactMonitor || Sleeping || IsRetired || HiddenForRewind || IsVoidParked || Freeze || DissolvingToDust)
             return;
 
         if (SandboxServices.Instance?.TimeRewind is { IsRewinding: true })
@@ -617,10 +639,6 @@ public partial class VoxelIslandBody : RigidBody3D
     /// </summary>
     public bool TickLive(float dt, float simTime, float plateHalfExtent)
     {
-        if (_audioCooldown > 0f) _audioCooldown = MathF.Max(0f, _audioCooldown - dt);
-        if (_hardImpactCooldown > 0f) _hardImpactCooldown = MathF.Max(0f, _hardImpactCooldown - dt);
-        if (_edgeDigitizeCooldown > 0f) _edgeDigitizeCooldown = MathF.Max(0f, _edgeDigitizeCooldown - dt);
-
         if (HiddenForRewind)
             return false;
 
@@ -634,7 +652,16 @@ public partial class VoxelIslandBody : RigidBody3D
         if (IsVoidParked)
             return false;
 
+        // Zero-interop fast path for settled sleeping rubble chunks (> 6 voxels, non-vehicle, not decaying)
+        if (Sleeping && !IsDrivableVehicle && !IsTinyLooseRubble && !_isNuclearDecay && !_hasPendingHardImpact)
+            return false;
+
+        if (_audioCooldown > 0f) _audioCooldown = MathF.Max(0f, _audioCooldown - dt);
+        if (_hardImpactCooldown > 0f) _hardImpactCooldown = MathF.Max(0f, _hardImpactCooldown - dt);
+        if (_edgeDigitizeCooldown > 0f) _edgeDigitizeCooldown = MathF.Max(0f, _edgeDigitizeCooldown - dt);
+
         Vector3 pos = GlobalPosition;
+        LastKnownWorldPos = pos;
 
         // Hologram frontier digitize burst when tumbling off the concrete arena slab
         if (pos.Y < 0.35f &&
@@ -663,18 +690,29 @@ public partial class VoxelIslandBody : RigidBody3D
 
         AgeSec += dt;
 
-        // Fast settle-sleep: let large piles of 800+ resting debris drop to 0ms Jolt CPU quickly
-        if (!IsDrivableVehicle && !Sleeping && !Freeze && AgeSec >= 0.55f)
+        // Gentle settling damp after initial 1.2s tumble so stacked rubble piles stop micro-jittering cleanly
+        if (!_appliedSettlingDamp && !IsDrivableVehicle && !Freeze && AgeSec >= 1.2f)
         {
-            if (LinearVelocity.LengthSquared() < 0.05f && AngularVelocity.LengthSquared() < 0.08f)
+            _appliedSettlingDamp = true;
+            LinearDamp = 0.25f;
+            AngularDamp = 0.42f;
+        }
+
+        // Fast settle-sleep: let large piles of resting debris drop to 0ms Jolt CPU quickly
+        if (!IsDrivableVehicle && !Sleeping && !Freeze && AgeSec >= 0.45f)
+        {
+            if (LinearVelocity.LengthSquared() < 0.22f && AngularVelocity.LengthSquared() < 0.30f)
             {
                 _settleSleepAccum += dt;
-                if (_settleSleepAccum >= 0.35f)
+                if (_settleSleepAccum >= 0.25f)
                 {
                     LinearVelocity = Vector3.Zero;
                     AngularVelocity = Vector3.Zero;
                     Sleeping = true;
                     _settleSleepAccum = 0f;
+                    // Disable Jolt contact monitoring on settled non-slab rubble to save native callbacks if bumped gently
+                    if (ContactMonitor && Voxels.Length < LargeSlabMinVoxels)
+                        ContactMonitor = false;
                 }
             }
             else
@@ -985,6 +1023,7 @@ public partial class VoxelIslandBody : RigidBody3D
         Scale = Vector3.One;
         Freeze = false;
         Visible = true;
+        LastKnownWorldPos = GlobalPosition;
         _prevLinearVelocity = LinearVelocity;
         _prevAngularVelocity = AngularVelocity;
     }

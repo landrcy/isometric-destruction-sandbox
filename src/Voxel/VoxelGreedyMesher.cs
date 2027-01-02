@@ -278,7 +278,8 @@ public static class VoxelGreedyMesher
         ReadOnlySpan<(VoxelCoord LocalCoord, VoxelCell Cell)> voxels,
         VoxelCoord boundsSize,
         Vector3 localComOffset,
-        bool buildColliders = true)
+        bool buildColliders = true,
+        int? maxColliderBoxesOverride = null)
     {
         if (voxels.IsEmpty)
             return EmptyMesh;
@@ -354,7 +355,9 @@ public static class VoxelGreedyMesher
             originOffset,
             scratch);
 
-        int maxBoxes = solidCount >= 180 ? MaxIslandColliderBoxes : MaxColliderBoxes;
+        int maxBoxes = maxColliderBoxesOverride.HasValue
+            ? Math.Max(1, maxColliderBoxesOverride.Value)
+            : (solidCount >= 180 ? MaxIslandColliderBoxes : MaxColliderBoxes);
         VoxelColliderBox[] colliders = occupied != null
             ? BuildGreedyBoxCollidersInternal(occupied, sx, sy, sz, 0, sx - 1, 0, sy - 1, 0, sz - 1, originOffset, maxBoxes, preserveAirGaps: true)
             : Array.Empty<VoxelColliderBox>();

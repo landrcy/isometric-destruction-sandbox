@@ -663,10 +663,12 @@ public partial class IsoCameraRig : Node3D, ICameraController
 
     private void ApplySliceShaderUniform()
     {
-        float sliceY = _activeSliceLayer >= SliceShowAll
-            ? (float)SliceShowAll
-            : (_activeSliceLayer + 1) * GridLayerHeightMeters - SliceCutOffsetMeters;
+        bool sliced = _activeSliceLayer < SliceShowAll;
+        float sliceY = sliced
+            ? (_activeSliceLayer + 1) * GridLayerHeightMeters - SliceCutOffsetMeters
+            : (float)SliceShowAll;
 
+        DestructionSandbox.Voxel.VoxelMeshBridge.SetCadSliceActive(sliced);
         RenderingServer.GlobalShaderParameterSet("u_slice_y", sliceY);
     }
 

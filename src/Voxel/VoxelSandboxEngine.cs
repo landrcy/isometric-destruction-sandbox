@@ -27,12 +27,12 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     private const int DirtyChunksPerPhysicsTick = 24;
     private const int DirtyChunksPerRewindTick = 48;
     private const int ImmediateImpactChunkBudget = 18;
-    private const float PressureSolveIntervalSec = 0.20f;
+    private const float PressureSolveIntervalSec = 0.85f;
     private const float FireStepIntervalSec = 0.12f;
     private const float PruneIntervalSec = 1.0f;
     private const float RewindHistoryRetentionSec = 16.5f;
-    private const float HeavyIslandLoadMinMassKg = 400.0f;
-    private const float HeavyIslandLoadMinY = 0.60f;
+    private const float HeavyIslandLoadMinMassKg = 650.0f;
+    private const float HeavyIslandLoadMinY = 1.60f;
     private const float ChunkSizeMeters = VoxelConstants.ChunkSize * VoxelConstants.VoxelSize; // 2.0m
 
     private sealed class ChunkNodeRecord
@@ -1681,9 +1681,19 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             float lookAhead = veh.VehicleHalfLengthMeters + (veh.VehicleKind == VoxelVehicleKind.FuelTanker ? 3.8f : 2.9f);
             float sideOffset = veh.VehicleHalfWidthMeters + 0.55f;
 
-            bool blockedCenter = IsVehicleLaneBlocked(pos, fwd, lookAhead, boundaryLimit, veh);
-            bool blockedLeft = IsVehicleLaneBlocked(pos - right * sideOffset, (fwd - right * 0.32f).Normalized(), lookAhead * 0.92f, boundaryLimit, veh);
-            bool blockedRight = IsVehicleLaneBlocked(pos + right * sideOffset, (fwd + right * 0.32f).Normalized(), lookAhead * 0.92f, boundaryLimit, veh);
+            // Throttle 3-ray feeler probes to 15 Hz (0.066s) so cruising vehicles don't scan rubble every 60Hz tick
+            veh.VehicleAiSenseAccum += simDt;
+            if (veh.VehicleAiSenseAccum >= 0.066f)
+            {
+                veh.VehicleAiSenseAccum = 0f;
+                veh.VehicleAiBlockedCenter = IsVehicleLaneBlocked(pos, fwd, lookAhead, boundaryLimit, veh);
+                veh.VehicleAiBlockedLeft = IsVehicleLaneBlocked(pos - right * sideOffset, (fwd - right * 0.32f).Normalized(), lookAhead * 0.92f, boundaryLimit, veh);
+                veh.VehicleAiBlockedRight = IsVehicleLaneBlocked(pos + right * sideOffset, (fwd + right * 0.32f).Normalized(), lookAhead * 0.92f, boundaryLimit, veh);
+            }
+
+            bool blockedCenter = veh.VehicleAiBlockedCenter;
+            bool blockedLeft = veh.VehicleAiBlockedLeft;
+            bool blockedRight = veh.VehicleAiBlockedRight;
 
             float throttle = 0.58f;
             float steer = 0f;
@@ -1797,10 +1807,11 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             VoxelIslandBody other = _islands[i];
             if (other == self || !other.IsActiveInWorld)
                 continue;
-            if (!other.IsDrivableVehicle && other.Voxels.Length < 40)
+            if (!other.IsDrivableVehicle && other.Voxels.Length < 48)
                 continue;
 
-            Vector3 delta = other.GlobalPosition - origin;
+            Vector3 otherPos = other.IsDrivableVehicle ? other.GlobalPosition : other.LastKnownWorldPos;
+            Vector3 delta = otherPos - origin;
             delta.Y = 0f;
             float fwdProj = delta.Dot(dir);
             if (fwdProj <= 0.3f || fwdProj > lookAhead + other.BoundingRadiusMeters * 0.7f)
@@ -3988,19 +3999,27 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         for (int i = 0; i < _islands.Count; i++)
         {
             VoxelIslandBody island = _islands[i];
-            if (GodotObject.IsInstanceValid(island) &&
-                island.IsActiveInWorld &&
-                island.Mass >= HeavyIslandLoadMinMassKg &&
-                island.GlobalPosition.Y >= HeavyIslandLoadMinY &&
-                island.LinearVelocity.LengthSquared() < 4.0f)
+            if (!GodotObject.IsInstanceValid(island) ||
+                !island.IsActiveInWorld ||
+                island.Mass < HeavyIslandLoadMinMassKg)
             {
-                Vector3 pos = island.GlobalPosition;
-                int qx = (int)MathF.Round(pos.X * 2.0f);
-                int qy = (int)MathF.Round(pos.Y * 2.0f);
-                int qz = (int)MathF.Round(pos.Z * 2.0f);
-                ulong item = ((ulong)(uint)island.IslandBodyId * 2654435761UL) ^ ((ulong)(uint)qx * 73856093UL) ^ ((ulong)(uint)qy * 19349663UL) ^ ((ulong)(uint)qz * 83492791UL);
-                hash ^= item + 0x9E3779B97F4A7C15UL + (hash << 6) + (hash >> 2);
+                continue;
             }
+
+            Vector3 pos = island.Sleeping ? island.LastKnownWorldPos : island.GlobalPosition;
+            // Ground-cruising vehicles and low floor rubble NEVER load upper building roofs
+            if (island.IsDrivableVehicle && pos.Y < 1.8f)
+                continue;
+            if (pos.Y < HeavyIslandLoadMinY)
+                continue;
+            if (!island.Sleeping && island.LinearVelocity.LengthSquared() >= 1.0f)
+                continue;
+
+            int qx = (int)MathF.Round(pos.X);
+            int qy = (int)MathF.Round(pos.Y);
+            int qz = (int)MathF.Round(pos.Z);
+            ulong item = ((ulong)(uint)island.IslandBodyId * 2654435761UL) ^ ((ulong)(uint)qx * 73856093UL) ^ ((ulong)(uint)qy * 19349663UL) ^ ((ulong)(uint)qz * 83492791UL);
+            hash ^= item + 0x9E3779B97F4A7C15UL + (hash << 6) + (hash >> 2);
         }
         return hash;
     }
@@ -4011,7 +4030,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         for (int i = 0; i < _latestExternalLoads.Count; i++)
             _combinedLoadsScratch.Add(_latestExternalLoads[i]);
 
-        // Also include heavy resting fallen slabs (> 400 kg above Y = 0.6m) exerting real dead weight
+        // Also include heavy resting fallen slabs (>= 650 kg resting on roofs/floors above Y = 1.6m)
         for (int i = 0; i < _islands.Count; i++)
         {
             VoxelIslandBody island = _islands[i];
@@ -4022,8 +4041,12 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                 continue;
             }
 
-            Vector3 pos = island.GlobalPosition;
-            if (pos.Y < HeavyIslandLoadMinY || island.LinearVelocity.LengthSquared() >= 4.0f)
+            Vector3 pos = island.Sleeping ? island.LastKnownWorldPos : island.GlobalPosition;
+            if (island.IsDrivableVehicle && pos.Y < 1.8f)
+                continue;
+            if (pos.Y < HeavyIslandLoadMinY)
+                continue;
+            if (!island.Sleeping && island.LinearVelocity.LengthSquared() >= 1.0f)
                 continue;
 
             float radius = Mathf.Clamp(island.BoundingRadiusMeters * 0.85f, 0.45f, 2.5f);

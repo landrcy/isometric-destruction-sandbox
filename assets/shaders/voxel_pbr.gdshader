@@ -97,10 +97,8 @@ void vertex() {
 }
 
 void fragment() {
-	// Horizontal architectural Y-layer CAD slicing
-	if (v_world_pos.y > u_slice_y) {
-		discard;
-	}
+	// Default shader omits `discard` to preserve full GPU Hardware Early-Z / Hi-Z rejection on rubble piles & buildings.
+	// When CAD Y-slicing is enabled (PageUp/PageDown), VoxelMeshBridge hot-swaps voxel_pbr_sliced.gdshader.
 
 	// Decode per-voxel vertex channels
 	vec3 albedo = srgb_to_linear(clamp(COLOR.rgb, vec3(0.0), vec3(1.0)));
