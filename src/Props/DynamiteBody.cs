@@ -166,23 +166,8 @@ public partial class DynamiteBody : RigidBody3D
             new(0.000f, 0.054f)
         ];
 
-        var stickMesh = new CylinderMesh
-        {
-            TopRadius = 0.054f,
-            BottomRadius = 0.054f,
-            Height = 0.41f,
-            RadialSegments = 10,
-            Rings = 1
-        };
-
-        var capMesh = new CylinderMesh
-        {
-            TopRadius = 0.048f,
-            BottomRadius = 0.048f,
-            Height = 0.018f,
-            RadialSegments = 10,
-            Rings = 1
-        };
+        var stickMesh = new BoxMesh { Size = new Vector3(0.098f, 0.41f, 0.098f) };
+        var capMesh = new BoxMesh { Size = new Vector3(0.088f, 0.022f, 0.088f) };
 
         for (int i = 0; i < stickOffsets.Length; i++)
         {
@@ -224,20 +209,13 @@ public partial class DynamiteBody : RigidBody3D
             _visualPivot.AddChild(band);
         }
 
-        // Braided curved cord fuse (6 segments that visibly burn down from tip -> cap over 2.0s!)
+        // Braided curved cord fuse (6 voxel segments that visibly burn down from tip -> cap over 2.0s!)
         _fuseSegments = new MeshInstance3D[FuseSegmentCount];
         _fuseSegmentBasePos = new Vector3[FuseSegmentCount];
         _fuseSegmentBaseRot = new Vector3[FuseSegmentCount];
 
         float segLen = FuseTotalLength / FuseSegmentCount;
-        var segMesh = new CylinderMesh
-        {
-            TopRadius = 0.013f,
-            BottomRadius = 0.014f,
-            Height = segLen * 1.15f,
-            RadialSegments = 6,
-            Rings = 1
-        };
+        var segMesh = new BoxMesh { Size = new Vector3(0.026f, segLen * 1.15f, 0.026f) };
 
         for (int s = 0; s < FuseSegmentCount; s++)
         {
@@ -264,7 +242,7 @@ public partial class DynamiteBody : RigidBody3D
             _fuseSegments[s] = segNode;
         }
 
-        // Live burning fuse tip: glowing spark bead + warm flickering OmniLight3D + world-space sparks & wisps!
+        // Live burning fuse tip: glowing voxel spark cube + HDR bloom!
         _sparkTipNode = new Node3D
         {
             Name = "FuseSparkTip",
@@ -284,20 +262,13 @@ public partial class DynamiteBody : RigidBody3D
         _sparkBeadMesh = new MeshInstance3D
         {
             Name = "SparkCore",
-            Mesh = new SphereMesh { Radius = 0.042f, Height = 0.084f, RadialSegments = 8, Rings = 5 },
+            Mesh = new BoxMesh { Size = new Vector3(0.075f, 0.075f, 0.075f) },
             MaterialOverride = _sparkBeadMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
         };
         _sparkTipNode.AddChild(_sparkBeadMesh);
 
-        _fuseLight = new OmniLight3D
-        {
-            Name = "FuseLight",
-            LightColor = new Color(1.0f, 0.66f, 0.20f),
-            LightEnergy = 2.6f,
-            OmniRange = 4.6f,
-            ShadowEnabled = false
-        };
+        _fuseLight = new OmniLight3D { Visible = false, LightEnergy = 0f };
         _sparkTipNode.AddChild(_fuseLight);
 
         // Sizzling golden-amber spark shower trailing behind in world space!
@@ -374,14 +345,7 @@ public partial class DynamiteBody : RigidBody3D
             ScaleAmountMin = 0.65f,
             ScaleAmountMax = 1.35f,
             ColorRamp = smokeGrad,
-            Mesh = new SphereMesh
-            {
-                Radius = 0.048f,
-                Height = 0.096f,
-                RadialSegments = 6,
-                Rings = 4,
-                Material = smokePartMat
-            }
+            Mesh = new BoxMesh { Size = new Vector3(0.09f, 0.09f, 0.09f), Material = smokePartMat }
         };
         _sparkTipNode.AddChild(_smokeParticles);
     }
@@ -726,7 +690,7 @@ public partial class DynamiteBody : RigidBody3D
             Visible = true;
             CollisionLayer = PhysicsLayers.InteractiveProp;
             CollisionMask = PhysicsLayers.PropCollideMask;
-            _fuseLight.Visible = true;
+            _fuseLight.Visible = false;
             _sparkParticles.Emitting = true;
             _smokeParticles.Emitting = true;
         }

@@ -102,18 +102,15 @@ public sealed partial class BurningLiquidSystem : Node3D
             };
         }
 
-        var sphere = new SphereMesh
+        var voxelCube = new BoxMesh
         {
-            Radius = 0.5f,
-            Height = 1.0f,
-            RadialSegments = 10,
-            Rings = 6,
+            Size = new Vector3(0.24f, 0.24f, 0.24f),
             Material = mat
         };
 
         _mm = new MultiMesh
         {
-            Mesh = sphere,
+            Mesh = voxelCube,
             TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
             UseColors = true,
             UseCustomData = true,

@@ -92,6 +92,27 @@ public partial class VoxelIslandBody : RigidBody3D
     public bool IsPlayerDriving { get; set; }
     public List<Node3D>? AttachedFuelCoreProps { get; set; }
 
+    // Living vehicle AI + suspension/light/exhaust visual state
+    public bool VehicleAiEnabled { get; set; } = true;
+    public Vector3 VehicleHomePos { get; private set; }
+    public Vector3 VehicleHomeForward { get; private set; } = Vector3.Right;
+    public float VehicleAiStunSec { get; set; }
+    public float VehicleAiPauseSec { get; set; }
+    public float VehicleAiTurnSec { get; set; }
+    public float VehicleAiTurnDir { get; set; } = 1.0f;
+    public float VehicleHalfLengthMeters { get; private set; } = 1.8f;
+    public float VehicleHalfWidthMeters { get; private set; } = 0.95f;
+    public Vector3 VehicleTailpipeLocalOffset { get; private set; }
+
+    private Node3D? _vehicleLightsRoot;
+    private StandardMaterial3D? _brakeLightMat;
+    private StandardMaterial3D? _beaconLightMat;
+    private float _vehicleAnimClock;
+    private float _vehicleExhaustAccum;
+    private float _vehiclePrevFlatSpeed;
+    private float _vehicleVisualPitch;
+    private float _vehicleVisualRoll;
+
     public int MaxAllowedSplitGeneration => Voxels.Length >= LargeSlabMinVoxels ? 2 : 1;
     public float EffectiveHardImpactSpeedMps =>
         IsDrivableVehicle
@@ -112,7 +133,17 @@ public partial class VoxelIslandBody : RigidBody3D
         VehicleKind = kind;
         Vector3 f = new(localForward.X, 0f, localForward.Z);
         VehicleLocalForward = f.LengthSquared() > 1e-6f ? f.Normalized() : Vector3.Right;
+        VehicleHomePos = GlobalPosition;
+        VehicleHomeForward = GetWorldForwardFlat();
+        VehicleAiEnabled = true;
+        VehicleAiStunSec = 0f;
+        VehicleAiPauseSec = 0f;
+        VehicleAiTurnSec = 0f;
+        VehicleAiTurnDir = (IslandBodyId & 1) == 0 ? 1.0f : -1.0f;
+        _vehicleAnimClock = (IslandBodyId * 1.37f) % 6.28f;
+
         ContinuousCd = true;
+        ContactMonitor = true;
         LinearDamp = 0.08f;
         AngularDamp = 3.6f;
         PhysicsMaterialOverride = new PhysicsMaterial
@@ -120,6 +151,8 @@ public partial class VoxelIslandBody : RigidBody3D
             Friction = 0.06f,
             Bounce = 0.02f
         };
+
+        AttachLivingVehicleAccessories();
     }
 
     public Vector3 GetWorldForwardFlat()
@@ -127,6 +160,195 @@ public partial class VoxelIslandBody : RigidBody3D
         Vector3 wf = GlobalTransform.Basis * VehicleLocalForward;
         wf.Y = 0f;
         return wf.LengthSquared() > 1e-6f ? wf.Normalized() : Vector3.Right;
+    }
+
+    private void AttachLivingVehicleAccessories()
+    {
+        if (MeshNode == null || !GodotObject.IsInstanceValid(MeshNode))
+            return;
+
+        if (_vehicleLightsRoot != null && GodotObject.IsInstanceValid(_vehicleLightsRoot))
+            _vehicleLightsRoot.QueueFree();
+
+        Vector3 fwd = VehicleLocalForward;
+        Vector3 right = fwd.Cross(Vector3.Up);
+        if (right.LengthSquared() < 1e-5f) right = Vector3.Forward;
+        right = right.Normalized();
+
+        float minF = float.MaxValue, maxF = float.MinValue;
+        float minR = float.MaxValue, maxR = float.MinValue;
+        float minY = float.MaxValue, maxY = float.MinValue;
+        Vector3 comGd = new(LocalComOffset.X, LocalComOffset.Y, LocalComOffset.Z);
+
+        for (int i = 0; i < Voxels.Length; i++)
+        {
+            VoxelCoord lc = Voxels[i].LocalCoord;
+            Vector3 p = new Vector3(
+                (lc.X + 0.5f) * VoxelConstants.VoxelSize,
+                (lc.Y + 0.5f) * VoxelConstants.VoxelSize,
+                (lc.Z + 0.5f) * VoxelConstants.VoxelSize) - comGd;
+
+            float pf = p.Dot(fwd);
+            float pr = p.Dot(right);
+            if (pf < minF) minF = pf; if (pf > maxF) maxF = pf;
+            if (pr < minR) minR = pr; if (pr > maxR) maxR = pr;
+            if (p.Y < minY) minY = p.Y; if (p.Y > maxY) maxY = p.Y;
+        }
+
+        if (minF >= maxF)
+        {
+            minF = -1.8f; maxF = 1.8f;
+            minR = -0.9f; maxR = 0.9f;
+            minY = -0.55f; maxY = 0.85f;
+        }
+
+        VehicleHalfLengthMeters = MathF.Max(1.0f, (maxF - minF) * 0.5f);
+        VehicleHalfWidthMeters = MathF.Max(0.65f, (maxR - minR) * 0.5f);
+        float centerR = (minR + maxR) * 0.5f;
+        float lightLat = MathF.Max(0.32f, VehicleHalfWidthMeters * 0.64f);
+        float bumperY = minY + MathF.Max(0.34f, (maxY - minY) * 0.30f);
+
+        VehicleTailpipeLocalOffset = fwd * (minF - 0.14f) + right * (centerR - lightLat * 0.72f) + Vector3.Up * (minY + 0.24f);
+
+        _vehicleLightsRoot = new Node3D { Name = "LivingVehicleVoxelLights" };
+        MeshNode.AddChild(_vehicleLightsRoot);
+
+        // Align accessories with VehicleLocalForward
+        Basis alignBasis = new Basis(right, Vector3.Up, -fwd);
+        var headlightMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            AlbedoColor = new Color(1.0f, 0.97f, 0.84f),
+            EmissionEnabled = true,
+            Emission = new Color(1.0f, 0.94f, 0.72f),
+            EmissionEnergyMultiplier = 4.2f
+        };
+        _brakeLightMat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            AlbedoColor = new Color(1.0f, 0.16f, 0.10f),
+            EmissionEnabled = true,
+            Emission = new Color(1.0f, 0.10f, 0.06f),
+            EmissionEnergyMultiplier = 1.5f
+        };
+
+        var lampMesh = new BoxMesh { Size = new Vector3(0.24f, 0.15f, 0.10f) };
+
+        foreach (float side in new[] { -1f, 1f })
+        {
+            Vector3 frontPos = fwd * (maxF + 0.04f) + right * (centerR + side * lightLat) + Vector3.Up * bumperY;
+            _vehicleLightsRoot.AddChild(new MeshInstance3D
+            {
+                Name = side < 0 ? "HeadlightL" : "HeadlightR",
+                Mesh = lampMesh,
+                MaterialOverride = headlightMat,
+                Transform = new Transform3D(alignBasis, frontPos),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            });
+
+            Vector3 rearPos = fwd * (minF - 0.04f) + right * (centerR + side * lightLat) + Vector3.Up * bumperY;
+            _vehicleLightsRoot.AddChild(new MeshInstance3D
+            {
+                Name = side < 0 ? "TaillightL" : "TaillightR",
+                Mesh = lampMesh,
+                MaterialOverride = _brakeLightMat,
+                Transform = new Transform3D(alignBasis, rearPos),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            });
+        }
+
+        // Heavy Fuel Tanker gets an iconic blinking amber industrial roof beacon centered cleanly on the cab roof!
+        if (VehicleKind == VoxelVehicleKind.FuelTanker)
+        {
+            _beaconLightMat = new StandardMaterial3D
+            {
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = new Color(1.0f, 0.62f, 0.10f),
+                EmissionEnabled = true,
+                Emission = new Color(1.0f, 0.56f, 0.08f),
+                EmissionEnergyMultiplier = 3.2f
+            };
+            Vector3 beaconPos = fwd * (maxF - 2.15f) + right * centerR + Vector3.Up * (maxY + 0.08f);
+            _vehicleLightsRoot.AddChild(new MeshInstance3D
+            {
+                Name = "RoofHazardBeacon",
+                Mesh = new BoxMesh { Size = new Vector3(0.24f, 0.18f, 0.24f) },
+                MaterialOverride = _beaconLightMat,
+                Transform = new Transform3D(alignBasis, beaconPos),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+            });
+        }
+    }
+
+    /// <summary>
+    /// Animates living engine idle vibration, acceleration squat / brake dive, turn body roll,
+    /// reactive crimson brake lights, tanker hazard beacon, and translucent pure-voxel exhaust puffs
+    /// strictly on the child visual MeshNode (never scaling RigidBody3D or colliders).
+    /// </summary>
+    public void UpdateLivingVehicleVisuals(
+        float dt,
+        float steerInput,
+        bool isBraking,
+        bool isBoosting,
+        IElementalFireEngine? fireEngine)
+    {
+        if (!IsDrivableVehicle || MeshNode == null || !GodotObject.IsInstanceValid(MeshNode))
+            return;
+
+        _vehicleAnimClock += dt;
+
+        Vector3 flatFwd = GetWorldForwardFlat();
+        Vector3 flatVel = new(LinearVelocity.X, 0f, LinearVelocity.Z);
+        float fwdSpeed = flatVel.Dot(flatFwd);
+        float absSpeed = MathF.Abs(fwdSpeed);
+        float accel = dt > 1e-4f ? (fwdSpeed - _vehiclePrevFlatSpeed) / dt : 0f;
+        _vehiclePrevFlatSpeed = fwdSpeed;
+
+        // 1. Subtle engine idle rumble + road bounce on MeshNode.Position.Y
+        float rumbleHz = isBoosting ? 32f : (absSpeed > 1.2f ? 22f : 14.5f);
+        float rumbleAmp = isBoosting ? 0.022f : (absSpeed > 1.2f ? 0.014f : 0.009f);
+        float bobY = MathF.Sin(_vehicleAnimClock * rumbleHz) * rumbleAmp;
+        MeshNode.Position = new Vector3(0f, bobY, 0f);
+
+        // 2. Suspension pitch (nose up on accel/boost, nose down on brake) + body roll into turns
+        float targetPitch = Math.Clamp(accel * 0.009f + (isBoosting ? 0.055f : 0f) - (isBraking && absSpeed > 0.6f ? 0.052f : 0f), -0.085f, 0.085f);
+        float targetRoll = Math.Clamp(-steerInput * MathF.Min(absSpeed * 0.014f, 0.095f), -0.10f, 0.10f);
+        float smooth = 1.0f - MathF.Exp(-dt * 11.0f);
+        _vehicleVisualPitch = Mathf.Lerp(_vehicleVisualPitch, targetPitch, smooth);
+        _vehicleVisualRoll = Mathf.Lerp(_vehicleVisualRoll, targetRoll, smooth);
+
+        Vector3 localRight = VehicleLocalForward.Cross(Vector3.Up).Normalized();
+        Basis pitchBasis = new Basis(localRight, _vehicleVisualPitch);
+        Basis rollBasis = new Basis(VehicleLocalForward, _vehicleVisualRoll);
+        MeshNode.Basis = pitchBasis * rollBasis;
+
+        // 3. Reactive brake lights + blinking Fuel Tanker roof hazard beacon
+        if (_brakeLightMat != null)
+        {
+            bool brakeGlow = isBraking || (absSpeed < 0.35f && !isBoosting);
+            _brakeLightMat.EmissionEnergyMultiplier = brakeGlow ? 4.8f : 1.35f;
+        }
+        if (_beaconLightMat != null)
+        {
+            float pulse = 0.5f + 0.5f * MathF.Sin(_vehicleAnimClock * 7.5f);
+            _beaconLightMat.EmissionEnergyMultiplier = 0.6f + pulse * 4.4f;
+        }
+
+        // 4. Translucent pure-voxel exhaust puffs out the tailpipe!
+        float exhaustRate = isBoosting ? 18.0f : (absSpeed > 1.2f ? 7.5f : 2.8f);
+        _vehicleExhaustAccum += dt * exhaustRate;
+        if (_vehicleExhaustAccum >= 1.0f)
+        {
+            _vehicleExhaustAccum = MathF.Min(_vehicleExhaustAccum - 1.0f, 1.0f);
+            var pyro = (fireEngine as Elemental.ElementalFireEngine)?.VoxelPyro;
+            if (pyro != null)
+            {
+                Vector3 tailWorld = GlobalTransform * VehicleTailpipeLocalOffset;
+                Vector3 rearWorld = -(GlobalTransform.Basis * VehicleLocalForward).Normalized();
+                float simTime = SandboxServices.Instance?.SimTime ?? 0f;
+                pyro.SpawnExhaustPuff(tailWorld, rearWorld, simTime, isBoosting);
+            }
+        }
     }
 
     private Action<VoxelIslandBody, Vector3, float, Vector3>? _onHardImpact;
@@ -142,6 +364,7 @@ public partial class VoxelIslandBody : RigidBody3D
     private float _nuclearDecayDurationSec = VoxelConstants.TinyRubbleDissolveDurationSec;
     private float _nuclearDustEmitAccum;
     private Vector3 _nuclearBlastOrigin;
+    private float _settleSleepAccum;
     private bool _hasPendingHardImpact;
     private PendingImpact _pendingHardImpact;
 
@@ -193,8 +416,8 @@ public partial class VoxelIslandBody : RigidBody3D
         Name = $"VoxelIsland_{bodyId}";
         Mass = Mathf.Max(0.8f, cluster.TotalMassKg);
         ContinuousCd = !IsTinyLooseRubble && Voxels.Length <= 24;
-        ContactMonitor = true;
-        MaxContactsReported = 3;
+        ContactMonitor = Voxels.Length >= 20 || IsDrivableVehicle;
+        MaxContactsReported = 2;
         CanSleep = true;
         LinearDamp = 0.04f;
         AngularDamp = 0.08f;
@@ -237,7 +460,7 @@ public partial class VoxelIslandBody : RigidBody3D
             buildColliders: true);
         ArrayMesh? gdMesh = VoxelMeshBridge.BuildGodotMesh(meshData);
 
-        var shadowMode = Voxels.Length >= 6
+        var shadowMode = Voxels.Length >= 20 || IsDrivableVehicle
             ? GeometryInstance3D.ShadowCastingSetting.On
             : GeometryInstance3D.ShadowCastingSetting.Off;
 
@@ -439,6 +662,26 @@ public partial class VoxelIslandBody : RigidBody3D
         }
 
         AgeSec += dt;
+
+        // Fast settle-sleep: let large piles of 800+ resting debris drop to 0ms Jolt CPU quickly
+        if (!IsDrivableVehicle && !Sleeping && !Freeze && AgeSec >= 0.55f)
+        {
+            if (LinearVelocity.LengthSquared() < 0.05f && AngularVelocity.LengthSquared() < 0.08f)
+            {
+                _settleSleepAccum += dt;
+                if (_settleSleepAccum >= 0.35f)
+                {
+                    LinearVelocity = Vector3.Zero;
+                    AngularVelocity = Vector3.Zero;
+                    Sleeping = true;
+                    _settleSleepAccum = 0f;
+                }
+            }
+            else
+            {
+                _settleSleepAccum = 0f;
+            }
+        }
 
         // Dispatch queued high-impact secondary fracture safely outside _IntegrateForces
         if (_hasPendingHardImpact)

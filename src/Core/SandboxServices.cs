@@ -29,10 +29,10 @@ public partial class SandboxServices : Node
     public DirectionalLight3D? StudioSun { get; set; }
 
     public SandboxMode ActiveMode { get; private set; } = SandboxMode.Tool;
-    public ToolKind ActiveTool { get; private set; } = ToolKind.ExplosiveBarrel;
+    public ToolKind ActiveTool { get; private set; } = ToolKind.Dynamite;
     public string SelectedPieceId { get; set; } = "wall";
     public string SelectedMaterialId { get; set; } = "concrete";
-    public string SelectedPropId { get; set; } = "explosive_barrel";
+    public string SelectedPropId { get; set; } = "fuel_tank";
     public string SelectedBlueprintName { get; set; } = "office_tower";
     public int BuildRotY { get; set; } = 0;
     public PlaceableItemKind SelectedPlaceItem { get; private set; } = PlaceableItemKind.Cube;

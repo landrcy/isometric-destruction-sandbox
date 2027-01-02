@@ -139,26 +139,26 @@ public partial class ShockwaveGrenadeBody : RigidBody3D
             EmissionEnergyMultiplier = 4.2f
         };
 
-        // Main cylindrical canister hull
+        // Main voxel canister hull
         _visualPivot.AddChild(new MeshInstance3D
         {
             Name = "CanisterHull",
-            Mesh = new CylinderMesh { TopRadius = 0.142f, BottomRadius = 0.142f, Height = 0.34f, RadialSegments = 14 },
+            Mesh = new BoxMesh { Size = new Vector3(0.26f, 0.34f, 0.26f) },
             MaterialOverride = bodyMat
         });
 
-        // Top & bottom beveled endcaps
+        // Top & bottom stepped voxel endcaps
         _visualPivot.AddChild(new MeshInstance3D
         {
             Name = "TopCap",
-            Mesh = new CylinderMesh { TopRadius = 0.105f, BottomRadius = 0.142f, Height = 0.065f, RadialSegments = 14 },
+            Mesh = new BoxMesh { Size = new Vector3(0.22f, 0.065f, 0.22f) },
             MaterialOverride = darkBandMat,
             Position = new Vector3(0f, 0.20f, 0f)
         });
         _visualPivot.AddChild(new MeshInstance3D
         {
             Name = "BottomCap",
-            Mesh = new CylinderMesh { TopRadius = 0.142f, BottomRadius = 0.105f, Height = 0.055f, RadialSegments = 14 },
+            Mesh = new BoxMesh { Size = new Vector3(0.22f, 0.055f, 0.22f) },
             MaterialOverride = darkBandMat,
             Position = new Vector3(0f, -0.195f, 0f)
         });
@@ -167,15 +167,15 @@ public partial class ShockwaveGrenadeBody : RigidBody3D
         _visualPivot.AddChild(new MeshInstance3D
         {
             Name = "GripCollar",
-            Mesh = new CylinderMesh { TopRadius = 0.148f, BottomRadius = 0.148f, Height = 0.12f, RadialSegments = 14 },
+            Mesh = new BoxMesh { Size = new Vector3(0.28f, 0.12f, 0.28f) },
             MaterialOverride = darkBandMat
         });
 
-        // Upper & lower glowing cyan status rings
+        // Upper & lower glowing cyan voxel status bands
         _visualPivot.AddChild(new MeshInstance3D
         {
             Name = "UpperRing",
-            Mesh = new CylinderMesh { TopRadius = 0.150f, BottomRadius = 0.150f, Height = 0.028f, RadialSegments = 16 },
+            Mesh = new BoxMesh { Size = new Vector3(0.285f, 0.032f, 0.285f) },
             MaterialOverride = accentRingMat,
             Position = new Vector3(0f, 0.105f, 0f),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
@@ -183,14 +183,14 @@ public partial class ShockwaveGrenadeBody : RigidBody3D
         _visualPivot.AddChild(new MeshInstance3D
         {
             Name = "LowerRing",
-            Mesh = new CylinderMesh { TopRadius = 0.150f, BottomRadius = 0.150f, Height = 0.028f, RadialSegments = 16 },
+            Mesh = new BoxMesh { Size = new Vector3(0.285f, 0.032f, 0.285f) },
             MaterialOverride = accentRingMat,
             Position = new Vector3(0f, -0.105f, 0f),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
         });
 
-        // 6 radial white-cyan flash vent ports around the canister belly
-        var portMesh = new SphereMesh { Radius = 0.036f, Height = 0.072f, RadialSegments = 8, Rings = 5 };
+        // 6 radial white-cyan flash vent cubes around the canister belly
+        var portMesh = new BoxMesh { Size = new Vector3(0.068f, 0.068f, 0.068f) };
         for (int i = 0; i < 6; i++)
         {
             float ang = i * (Mathf.Tau / 6.0f);
@@ -204,18 +204,18 @@ public partial class ShockwaveGrenadeBody : RigidBody3D
             });
         }
 
-        // Top striker neck, spoon lever & high-visibility countdown strobe orb
+        // Top striker neck, spoon lever & high-visibility countdown strobe voxel cube
         _visualPivot.AddChild(new MeshInstance3D
         {
             Name = "FuseHead",
-            Mesh = new CylinderMesh { TopRadius = 0.052f, BottomRadius = 0.064f, Height = 0.065f, RadialSegments = 10 },
+            Mesh = new BoxMesh { Size = new Vector3(0.11f, 0.065f, 0.11f) },
             MaterialOverride = bodyMat,
             Position = new Vector3(0f, 0.255f, 0f)
         });
         _visualPivot.AddChild(new MeshInstance3D
         {
             Name = "CountdownBeacon",
-            Mesh = new SphereMesh { Radius = 0.068f, Height = 0.136f, RadialSegments = 10, Rings = 6 },
+            Mesh = new BoxMesh { Size = new Vector3(0.12f, 0.12f, 0.12f) },
             MaterialOverride = _ventGlowMat,
             Position = new Vector3(0f, 0.305f, 0f),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
@@ -229,14 +229,7 @@ public partial class ShockwaveGrenadeBody : RigidBody3D
             RotationDegrees = new Vector3(0f, 0f, -12f)
         });
 
-        _pulseLight = new OmniLight3D
-        {
-            LightColor = new Color(0.76f, 0.96f, 1.0f),
-            OmniRange = 6.5f,
-            OmniAttenuation = 1.5f,
-            LightEnergy = 2.4f,
-            ShadowEnabled = false
-        };
+        _pulseLight = new OmniLight3D { Visible = false, LightEnergy = 0f };
         _visualPivot.AddChild(_pulseLight);
     }
 
@@ -370,7 +363,7 @@ public partial class ShockwaveGrenadeBody : RigidBody3D
         Freeze = false;
         CollisionLayer = PhysicsLayers.InteractiveProp;
         CollisionMask = PhysicsLayers.PropCollideMask;
-        _pulseLight.Visible = true;
+        _pulseLight.Visible = false;
     }
 
     private void RegisterWithRewind()

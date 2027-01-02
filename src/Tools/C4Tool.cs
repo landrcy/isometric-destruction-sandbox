@@ -677,21 +677,13 @@ public partial class PlantedC4Charge : Node3D
         AddChild(new MeshInstance3D
         {
             Name = "BeaconLed",
-            Mesh = new SphereMesh { Radius = 0.044f, Height = 0.088f, RadialSegments = 10, Rings = 6 },
+            Mesh = new BoxMesh { Size = new Vector3(0.08f, 0.08f, 0.08f) },
             Position = new Vector3(0.03f, 0.184f, 0f),
             MaterialOverride = _ledMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
         });
 
-        _ledLight = new OmniLight3D
-        {
-            Name = "BeaconLight",
-            Position = new Vector3(0.03f, 0.24f, 0f),
-            LightColor = new Color(1.0f, 0.16f, 0.12f),
-            LightEnergy = 1.6f,
-            OmniRange = 2.4f,
-            ShadowEnabled = false
-        };
+        _ledLight = new OmniLight3D { Visible = false, LightEnergy = 0f, Position = new Vector3(0.03f, 0.24f, 0f) };
         AddChild(_ledLight);
     }
 
@@ -1047,7 +1039,7 @@ public partial class PlantedC4Charge : Node3D
             _freeVelocity = Vector3.Zero;
             _spawnGraceSec = 0.16f;
             Visible = true;
-            _ledLight.Visible = true;
+            _ledLight.Visible = false;
             if (GodotObject.IsInstanceValid(_impactSensor))
                 _impactSensor.SetDeferred(Area3D.PropertyName.Monitoring, true);
 

@@ -97,17 +97,12 @@ public partial class FuelTankBody : InteractivePropBody
         };
         EmissiveMaterials.Add(stripeMat);
 
-        // Capsule visual body (with rounded pressurized dome ends)
+        // Pure voxel pressurized fuel vessel
+        float dia = Spec.Radius * 1.82f;
         var vessel = new MeshInstance3D
         {
             Name = "PressureVessel",
-            Mesh = new CapsuleMesh
-            {
-                Radius = Spec.Radius * 0.96f,
-                Height = Spec.Height * 0.96f,
-                RadialSegments = 16,
-                Rings = 6
-            },
+            Mesh = new BoxMesh { Size = new Vector3(dia, Spec.Height * 0.94f, dia) },
             MaterialOverride = tankMat
         };
         VisualPivot.AddChild(vessel);
@@ -117,13 +112,7 @@ public partial class FuelTankBody : InteractivePropBody
         {
             var band = new MeshInstance3D
             {
-                Mesh = new CylinderMesh
-                {
-                    TopRadius = Spec.Radius * 1.01f,
-                    BottomRadius = Spec.Radius * 1.01f,
-                    Height = 0.08f,
-                    RadialSegments = 16
-                },
+                Mesh = new BoxMesh { Size = new Vector3(dia * 1.05f, 0.08f, dia * 1.05f) },
                 Position = new Vector3(0f, yOff, 0f),
                 MaterialOverride = collarMat
             };
@@ -132,13 +121,7 @@ public partial class FuelTankBody : InteractivePropBody
 
         var centerStripe = new MeshInstance3D
         {
-            Mesh = new CylinderMesh
-            {
-                TopRadius = Spec.Radius * 0.985f,
-                BottomRadius = Spec.Radius * 0.985f,
-                Height = 0.22f,
-                RadialSegments = 16
-            },
+            Mesh = new BoxMesh { Size = new Vector3(dia * 1.02f, 0.22f, dia * 1.02f) },
             MaterialOverride = stripeMat
         };
         VisualPivot.AddChild(centerStripe);
@@ -146,13 +129,7 @@ public partial class FuelTankBody : InteractivePropBody
         // Top pressurized valve assembly & protective collar
         var valveCollar = new MeshInstance3D
         {
-            Mesh = new CylinderMesh
-            {
-                TopRadius = Spec.Radius * 0.38f,
-                BottomRadius = Spec.Radius * 0.44f,
-                Height = 0.14f,
-                RadialSegments = 12
-            },
+            Mesh = new BoxMesh { Size = new Vector3(Spec.Radius * 0.80f, 0.14f, Spec.Radius * 0.80f) },
             Position = new Vector3(0f, Spec.Height * 0.46f, 0f),
             MaterialOverride = collarMat
         };
@@ -160,13 +137,7 @@ public partial class FuelTankBody : InteractivePropBody
 
         var valveStem = new MeshInstance3D
         {
-            Mesh = new CylinderMesh
-            {
-                TopRadius = 0.08f,
-                BottomRadius = 0.10f,
-                Height = 0.16f,
-                RadialSegments = 10
-            },
+            Mesh = new BoxMesh { Size = new Vector3(0.18f, 0.16f, 0.18f) },
             Position = new Vector3(0f, Spec.Height * 0.52f, 0f),
             MaterialOverride = brassMat
         };
@@ -197,14 +168,8 @@ public partial class FuelTankBody : InteractivePropBody
 
         _flameOuterMesh = new MeshInstance3D
         {
-            Mesh = new CylinderMesh
-            {
-                TopRadius = 0.04f,
-                BottomRadius = 0.26f,
-                Height = 1.65f,
-                RadialSegments = 10
-            },
-            Position = new Vector3(0f, 0.82f, 0f),
+            Mesh = new BoxMesh { Size = new Vector3(0.36f, 1.55f, 0.36f) },
+            Position = new Vector3(0f, 0.80f, 0f),
             MaterialOverride = outerMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
         };
@@ -223,13 +188,7 @@ public partial class FuelTankBody : InteractivePropBody
 
         _flameCoreMesh = new MeshInstance3D
         {
-            Mesh = new CylinderMesh
-            {
-                TopRadius = 0.02f,
-                BottomRadius = 0.13f,
-                Height = 1.05f,
-                RadialSegments = 8
-            },
+            Mesh = new BoxMesh { Size = new Vector3(0.20f, 1.00f, 0.20f) },
             Position = new Vector3(0f, 0.52f, 0f),
             MaterialOverride = coreMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
@@ -254,7 +213,7 @@ public partial class FuelTankBody : InteractivePropBody
         {
             Name = "JetFlameTrail",
             Emitting = false,
-            Amount = 54,
+            Amount = 32,
             Lifetime = 0.36f,
             Randomness = 0.35f,
             Direction = Vector3.Up,
@@ -265,24 +224,11 @@ public partial class FuelTankBody : InteractivePropBody
             ScaleAmountMin = 0.12f,
             ScaleAmountMax = 0.28f,
             ColorRamp = grad,
-            Mesh = new SphereMesh
-            {
-                Radius = 0.24f,
-                Height = 0.48f,
-                RadialSegments = 6,
-                Rings = 4,
-                Material = jetSparkMat
-            }
+            Mesh = new BoxMesh { Size = new Vector3(0.36f, 0.36f, 0.36f), Material = jetSparkMat }
         };
         _exhaustRoot.AddChild(_jetParticles);
 
-        _jetLight = new OmniLight3D
-        {
-            LightColor = new Color(1.0f, 0.62f, 0.22f),
-            LightEnergy = 5.5f,
-            OmniRange = 9.0f,
-            ShadowEnabled = false
-        };
+        _jetLight = new OmniLight3D { Visible = false, LightEnergy = 0f };
         _exhaustRoot.AddChild(_jetLight);
     }
 

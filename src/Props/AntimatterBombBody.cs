@@ -81,14 +81,7 @@ public partial class AntimatterBombBody : Node3D
             Name = "NoseCone",
             Position = new Vector3(0f, -0.44f, 0f),
             RotationDegrees = new Vector3(180f, 0f, 0f),
-            Mesh = new CylinderMesh
-            {
-                TopRadius = 0.04f,
-                BottomRadius = 0.26f,
-                Height = 0.40f,
-                RadialSegments = 14,
-                Material = obsidianMat
-            }
+            Mesh = new BoxMesh { Size = new Vector3(0.32f, 0.40f, 0.32f), Material = obsidianMat }
         };
         AddChild(nose);
 
@@ -97,14 +90,7 @@ public partial class AntimatterBombBody : Node3D
         {
             Name = "LowerCollar",
             Position = new Vector3(0f, -0.20f, 0f),
-            Mesh = new CylinderMesh
-            {
-                TopRadius = 0.27f,
-                BottomRadius = 0.26f,
-                Height = 0.12f,
-                RadialSegments = 14,
-                Material = gunmetalMat
-            }
+            Mesh = new BoxMesh { Size = new Vector3(0.48f, 0.12f, 0.48f), Material = gunmetalMat }
         };
         AddChild(lowerCollar);
 
@@ -112,14 +98,7 @@ public partial class AntimatterBombBody : Node3D
         {
             Name = "UpperCollar",
             Position = new Vector3(0f, 0.24f, 0f),
-            Mesh = new CylinderMesh
-            {
-                TopRadius = 0.25f,
-                BottomRadius = 0.27f,
-                Height = 0.18f,
-                RadialSegments = 14,
-                Material = gunmetalMat
-            }
+            Mesh = new BoxMesh { Size = new Vector3(0.48f, 0.18f, 0.48f), Material = gunmetalMat }
         };
         AddChild(upperCollar);
 
@@ -128,14 +107,7 @@ public partial class AntimatterBombBody : Node3D
         {
             Name = "TailCap",
             Position = new Vector3(0f, 0.46f, 0f),
-            Mesh = new CylinderMesh
-            {
-                TopRadius = 0.16f,
-                BottomRadius = 0.24f,
-                Height = 0.28f,
-                RadialSegments = 14,
-                Material = obsidianMat
-            }
+            Mesh = new BoxMesh { Size = new Vector3(0.38f, 0.28f, 0.38f), Material = obsidianMat }
         };
         AddChild(tailCap);
 
@@ -185,36 +157,22 @@ public partial class AntimatterBombBody : Node3D
             finPivot.AddChild(strut);
         }
 
-        // Exposed suspended pitch-black singularity orb inside the magnetic waist
+        // Exposed suspended pitch-black singularity voxel cube inside the magnetic waist
         _coreOrb = new MeshInstance3D
         {
             Name = "ContainedSingularity",
             Position = new Vector3(0f, 0.02f, 0f),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            Mesh = new SphereMesh
-            {
-                Radius = 0.145f,
-                Height = 0.29f,
-                RadialSegments = 14,
-                Rings = 10,
-                Material = pitchVoidMat
-            }
+            Mesh = new BoxMesh { Size = new Vector3(0.26f, 0.26f, 0.26f), Material = pitchVoidMat }
         };
         AddChild(_coreOrb);
 
-        // Two glowing spinning ultraviolet containment gyro rings
+        // Two glowing spinning ultraviolet voxel containment gyro frames
         _ringA = new Node3D { Name = "GyroRingA", Position = new Vector3(0f, 0.02f, 0f) };
         _ringA.AddChild(new MeshInstance3D
         {
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            Mesh = new TorusMesh
-            {
-                InnerRadius = 0.20f,
-                OuterRadius = 0.235f,
-                Rings = 20,
-                RingSegments = 6,
-                Material = violetGlowMat
-            }
+            Mesh = new BoxMesh { Size = new Vector3(0.44f, 0.04f, 0.44f), Material = violetGlowMat }
         });
         AddChild(_ringA);
 
@@ -227,29 +185,14 @@ public partial class AntimatterBombBody : Node3D
         _ringB.AddChild(new MeshInstance3D
         {
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            Mesh = new TorusMesh
-            {
-                InnerRadius = 0.19f,
-                OuterRadius = 0.22f,
-                Rings = 20,
-                RingSegments = 6,
-                Material = violetGlowMat
-            }
+            Mesh = new BoxMesh { Size = new Vector3(0.42f, 0.04f, 0.42f), Material = violetGlowMat }
         });
         AddChild(_ringB);
 
-        _glowLight = new OmniLight3D
-        {
-            Name = "DropVioletGlow",
-            Position = new Vector3(0f, 0.02f, 0f),
-            LightColor = new Color(0.72f, 0.25f, 1.0f),
-            LightEnergy = 4.2f,
-            OmniRange = 5.5f,
-            ShadowEnabled = false
-        };
+        _glowLight = new OmniLight3D { Visible = false, LightEnergy = 0f };
         AddChild(_glowLight);
 
-        // Crisp pitch-black trailing motes with a subtle dark-violet hint behind the falling warhead
+        // Crisp pitch-black trailing voxel motes with a subtle dark-violet hint behind the falling warhead
         var trailGrad = new Gradient();
         trailGrad.AddPoint(0.0f, new Color(0.02f, 0.005f, 0.04f, 1.0f));
         trailGrad.AddPoint(0.45f, new Color(0.24f, 0.05f, 0.50f, 0.80f));
@@ -268,11 +211,11 @@ public partial class AntimatterBombBody : Node3D
             Position = new Vector3(0f, 0.45f, 0f),
             LocalCoords = false,
             Emitting = true,
-            Amount = 24,
+            Amount = 20,
             Lifetime = 0.34f,
             Randomness = 0.35f,
-            EmissionShape = CpuParticles3D.EmissionShapeEnum.Sphere,
-            EmissionSphereRadius = 0.14f,
+            EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
+            EmissionBoxExtents = new Vector3(0.14f, 0.14f, 0.14f),
             Direction = Vector3.Up,
             Spread = 22f,
             Gravity = new Vector3(0f, 2.0f, 0f),
@@ -281,14 +224,7 @@ public partial class AntimatterBombBody : Node3D
             ScaleAmountMin = 0.70f,
             ScaleAmountMax = 1.35f,
             ColorRamp = trailGrad,
-            Mesh = new SphereMesh
-            {
-                Radius = 0.075f,
-                Height = 0.15f,
-                RadialSegments = 6,
-                Rings = 4,
-                Material = trailMat
-            }
+            Mesh = new BoxMesh { Size = new Vector3(0.14f, 0.14f, 0.14f), Material = trailMat }
         };
         AddChild(_trailParticles);
     }

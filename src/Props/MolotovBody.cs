@@ -141,11 +141,11 @@ public partial class MolotovBody : RigidBody3D
             Metallic = 0.0f
         };
 
-        // Bottle lower body (cylinder)
+        // Bottle lower body (pure voxel glass block)
         _visualPivot.AddChild(new MeshInstance3D
         {
             Name = "BottleBody",
-            Mesh = new CylinderMesh { TopRadius = 0.068f, BottomRadius = 0.070f, Height = 0.21f, RadialSegments = 12, Rings = 1 },
+            Mesh = new BoxMesh { Size = new Vector3(0.13f, 0.21f, 0.13f) },
             Position = new Vector3(0f, -0.06f, 0f),
             MaterialOverride = glassMat
         });
@@ -154,25 +154,25 @@ public partial class MolotovBody : RigidBody3D
         _visualPivot.AddChild(new MeshInstance3D
         {
             Name = "BottleFuel",
-            Mesh = new CylinderMesh { TopRadius = 0.056f, BottomRadius = 0.058f, Height = 0.145f, RadialSegments = 10, Rings = 1 },
+            Mesh = new BoxMesh { Size = new Vector3(0.105f, 0.145f, 0.105f) },
             Position = new Vector3(0f, -0.085f, 0f),
             MaterialOverride = fuelMat
         });
 
-        // Tapered glass shoulder
+        // Stepped glass shoulder
         _visualPivot.AddChild(new MeshInstance3D
         {
             Name = "BottleShoulder",
-            Mesh = new CylinderMesh { TopRadius = 0.028f, BottomRadius = 0.068f, Height = 0.075f, RadialSegments = 12, Rings = 1 },
+            Mesh = new BoxMesh { Size = new Vector3(0.096f, 0.075f, 0.096f) },
             Position = new Vector3(0f, 0.082f, 0f),
             MaterialOverride = glassMat
         });
 
-        // Narrow glass neck + rolled rim
+        // Narrow glass neck + voxel rim
         _visualPivot.AddChild(new MeshInstance3D
         {
             Name = "BottleNeck",
-            Mesh = new CylinderMesh { TopRadius = 0.028f, BottomRadius = 0.028f, Height = 0.09f, RadialSegments = 10, Rings = 1 },
+            Mesh = new BoxMesh { Size = new Vector3(0.056f, 0.09f, 0.056f) },
             Position = new Vector3(0f, 0.155f, 0f),
             MaterialOverride = glassMat
         });
@@ -180,7 +180,7 @@ public partial class MolotovBody : RigidBody3D
         _visualPivot.AddChild(new MeshInstance3D
         {
             Name = "BottleRim",
-            Mesh = new CylinderMesh { TopRadius = 0.034f, BottomRadius = 0.034f, Height = 0.02f, RadialSegments = 10, Rings = 1 },
+            Mesh = new BoxMesh { Size = new Vector3(0.068f, 0.024f, 0.068f) },
             Position = new Vector3(0f, 0.198f, 0f),
             MaterialOverride = glassMat
         });
@@ -189,13 +189,13 @@ public partial class MolotovBody : RigidBody3D
         _visualPivot.AddChild(new MeshInstance3D
         {
             Name = "RagWick",
-            Mesh = new CylinderMesh { TopRadius = 0.018f, BottomRadius = 0.024f, Height = 0.11f, RadialSegments = 8, Rings = 1 },
+            Mesh = new BoxMesh { Size = new Vector3(0.042f, 0.11f, 0.042f) },
             Position = new Vector3(0.016f, 0.242f, 0.008f),
             RotationDegrees = new Vector3(8f, 0f, -18f),
             MaterialOverride = ragMat
         });
 
-        // Blazing flickering flame tip on the rag wick
+        // Blazing flickering voxel flame tip on the rag wick
         _flameMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -208,22 +208,14 @@ public partial class MolotovBody : RigidBody3D
         _flameOrbMesh = new MeshInstance3D
         {
             Name = "WickFlame",
-            Mesh = new SphereMesh { Radius = 0.058f, Height = 0.135f, RadialSegments = 10, Rings = 6 },
+            Mesh = new BoxMesh { Size = new Vector3(0.10f, 0.125f, 0.10f) },
             Position = new Vector3(0.034f, 0.295f, 0.014f),
             MaterialOverride = _flameMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
         };
         _visualPivot.AddChild(_flameOrbMesh);
 
-        _wickLight = new OmniLight3D
-        {
-            Name = "WickLight",
-            Position = new Vector3(0.034f, 0.31f, 0.014f),
-            LightColor = new Color(1.0f, 0.58f, 0.14f),
-            LightEnergy = 2.8f,
-            OmniRange = 4.6f,
-            ShadowEnabled = false
-        };
+        _wickLight = new OmniLight3D { Visible = false, LightEnergy = 0f };
         _visualPivot.AddChild(_wickLight);
 
         // Bright golden-orange flame embers streaming behind the thrown Molotov
@@ -247,7 +239,7 @@ public partial class MolotovBody : RigidBody3D
             Position = new Vector3(0.034f, 0.295f, 0.014f),
             Emitting = true,
             LocalCoords = false,
-            Amount = 28,
+            Amount = 20,
             Lifetime = 0.36f,
             Randomness = 0.55f,
             Direction = Vector3.Up,
@@ -262,7 +254,7 @@ public partial class MolotovBody : RigidBody3D
         };
         _visualPivot.AddChild(_sparkParticles);
 
-        // Thin dark-warm smoke ribbon trailing behind the burning rag
+        // Thin dark-warm voxel smoke cubes trailing behind the burning rag
         var smokeMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -280,7 +272,7 @@ public partial class MolotovBody : RigidBody3D
             Position = new Vector3(0.034f, 0.32f, 0.014f),
             Emitting = true,
             LocalCoords = false,
-            Amount = 16,
+            Amount = 12,
             Lifetime = 0.55f,
             Randomness = 0.45f,
             Direction = Vector3.Up,
@@ -291,7 +283,7 @@ public partial class MolotovBody : RigidBody3D
             ScaleAmountMin = 0.09f,
             ScaleAmountMax = 0.18f,
             ColorRamp = smokeGrad,
-            Mesh = new SphereMesh { Radius = 0.08f, Height = 0.16f, RadialSegments = 6, Rings = 4, Material = smokeMat }
+            Mesh = new BoxMesh { Size = new Vector3(0.14f, 0.14f, 0.14f), Material = smokeMat }
         };
         _visualPivot.AddChild(_smokeParticles);
     }
@@ -588,7 +580,7 @@ public partial class MolotovBody : RigidBody3D
             Visible = true;
             CollisionLayer = PhysicsLayers.InteractiveProp;
             CollisionMask = PhysicsLayers.PropCollideMask;
-            _wickLight.Visible = true;
+            _wickLight.Visible = false;
             _sparkParticles.Emitting = true;
             _smokeParticles.Emitting = true;
         }

@@ -245,7 +245,7 @@ public partial class OrbitalIonTool : Node3D, IDemolitionTool
                 s.ShockRingA.Visible = false;
                 s.ShockRingB.Visible = false;
 
-                s.Light.Visible = true;
+                s.Light.Visible = false;
                 s.Light.GlobalPosition = s.GroundPos + Vector3.Up * 2.2f;
                 s.Light.LightEnergy = 1.8f + 6.5f * charge;
 
@@ -322,7 +322,7 @@ public partial class OrbitalIonTool : Node3D, IDemolitionTool
                 if (show)
                     DrawBeamHelixArcs(s.GroundPos, radius, normR);
 
-                s.Light.Visible = true;
+                s.Light.Visible = false;
                 s.Light.GlobalPosition = s.GroundPos + Vector3.Up * 4.5f;
                 s.Light.LightEnergy = 14.0f * normR * flicker;
 
@@ -430,16 +430,10 @@ public partial class OrbitalIonTool : Node3D, IDemolitionTool
 
     private ActiveIonStrike SpawnStrike(Vector3 groundPos, Vector3? sweepTarget)
     {
-        // Open-ended cylinders (CapTop = false, CapBottom = false) so there are ZERO hard flat circular endcaps!
-        var beamMesh = new CylinderMesh
+        // Pure-voxel square column orbital ion beam
+        var beamMesh = new BoxMesh
         {
-            TopRadius = 1.0f,
-            BottomRadius = 1.0f,
-            Height = SuperWeaponMath.IonBeamSkyHeightMeters,
-            RadialSegments = 32,
-            Rings = 8,
-            CapTop = false,
-            CapBottom = false
+            Size = new Vector3(1.80f, SuperWeaponMath.IonBeamSkyHeightMeters, 1.80f)
         };
 
         var coronaNode = new MeshInstance3D
@@ -481,8 +475,8 @@ public partial class OrbitalIonTool : Node3D, IDemolitionTool
         };
         AddChild(coreNode);
 
-        // Soft Fresnel-feathered blazing ground impact plasma flare dome
-        var flareMesh = new SphereMesh { Radius = 1.0f, Height = 2.0f, RadialSegments = 20, Rings = 12 };
+        // Glowing voxel ground impact plasma flare cube
+        var flareMesh = new BoxMesh { Size = new Vector3(1.80f, 1.80f, 1.80f) };
         var flareNode = new MeshInstance3D
         {
             Mesh = flareMesh,
@@ -496,37 +490,23 @@ public partial class OrbitalIonTool : Node3D, IDemolitionTool
         };
         AddChild(flareNode);
 
-        var ringMesh = new TorusMesh
-        {
-            InnerRadius = 0.90f,
-            OuterRadius = 1.0f,
-            Rings = 28,
-            RingSegments = 10
-        };
+        var ringMesh = new BoxMesh { Size = new Vector3(1.90f, 0.14f, 1.90f) };
         var ringMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
             BlendMode = BaseMaterial3D.BlendModeEnum.Add,
-            AlbedoColor = new Color(0.45f, 0.94f, 1.0f, 0.55f),
+            AlbedoColor = new Color(0.45f, 0.94f, 1.0f, 0.42f),
             EmissionEnabled = true,
             Emission = new Color(0.45f, 0.95f, 1.0f),
-            EmissionEnergyMultiplier = 3.2f
+            EmissionEnergyMultiplier = 2.8f
         };
         var ringA = new MeshInstance3D { Mesh = ringMesh, MaterialOverride = ringMat, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off, Visible = false };
         var ringB = new MeshInstance3D { Mesh = ringMesh, MaterialOverride = ringMat, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off, Visible = false };
         AddChild(ringA);
         AddChild(ringB);
 
-        var light = new OmniLight3D
-        {
-            LightColor = new Color(0.35f, 0.90f, 1.0f),
-            OmniRange = 24.0f,
-            OmniAttenuation = 1.30f,
-            LightEnergy = 4.5f,
-            ShadowEnabled = false,
-            Visible = false
-        };
+        var light = new OmniLight3D { Visible = false, LightEnergy = 0f };
         AddChild(light);
 
         var strike = new ActiveIonStrike

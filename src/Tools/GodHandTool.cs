@@ -82,27 +82,14 @@ public partial class GodHandTool : Node3D, IDemolitionTool
         _tetherBeamMesh = new MeshInstance3D
         {
             Name = "TensionTetherBeam",
-            Mesh = new CylinderMesh
-            {
-                TopRadius = 0.078f,
-                BottomRadius = 0.130f,
-                Height = 1.0f,
-                RadialSegments = 12
-            },
+            Mesh = new BoxMesh { Size = new Vector3(0.18f, 1.0f, 0.18f) },
             MaterialOverride = _tetherBeamMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             Visible = false
         };
         AddChild(_tetherBeamMesh);
 
-        _tetherLight = new OmniLight3D
-        {
-            LightColor = CyanCol,
-            LightEnergy = 2.4f,
-            OmniRange = 6.5f,
-            ShadowEnabled = false,
-            Visible = false
-        };
+        _tetherLight = new OmniLight3D { Visible = false, LightEnergy = 0f };
         AddChild(_tetherLight);
     }
 
@@ -623,7 +610,7 @@ public partial class GodHandTool : Node3D, IDemolitionTool
             _tetherBeamMesh.Visible = false;
         }
 
-        _tetherLight.Visible = true;
+        _tetherLight.Visible = false;
         _tetherLight.GlobalPosition = a;
         _tetherLight.LightColor = col;
         _tetherLight.LightEnergy = Mathf.Lerp(1.6f, 5.2f, tensionNorm);
@@ -683,7 +670,7 @@ public partial class GodHandTool : Node3D, IDemolitionTool
             _tetherBeamMesh.Visible = false;
         }
 
-        _tetherLight.Visible = true;
+        _tetherLight.Visible = false;
         _tetherLight.GlobalPosition = bodyPos;
         _tetherLight.LightColor = CyanCol;
         _tetherLight.LightEnergy = 2.2f;

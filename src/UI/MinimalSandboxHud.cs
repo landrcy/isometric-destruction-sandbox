@@ -959,7 +959,7 @@ public partial class MinimalSandboxHud : CanvasLayer
         _buildMetaStrip.AddChild(placeExtras);
         modeRow.AddChild(_buildMetaStrip);
 
-        _detonateHeaderBtn = UiThemeFactory.CreatePillButton("Detonate (G)", false, "Detonate all placed explosive barrels (G)", 11, 10, 4);
+        _detonateHeaderBtn = UiThemeFactory.CreatePillButton("Detonate (G)", false, "Detonate all placed C4 charges (G)", 11, 10, 4);
         UiThemeFactory.ApplyAccentButtonStyle(
             _detonateHeaderBtn,
             UiThemeFactory.AccentVermilion,
@@ -1002,7 +1002,6 @@ public partial class MinimalSandboxHud : CanvasLayer
             (PlaceableItemKind.Sedan,           "Sedan",   "100% voxel Red Sport Sedan (drivable with Interact!)", new Color(0.88f, 0.22f, 0.24f)),
             (PlaceableItemKind.Pickup,          "Pickup",  "100% voxel Blue Pickup Truck (drivable with Interact!)", new Color(0.22f, 0.50f, 0.88f)),
             (PlaceableItemKind.FuelTanker,      "Tanker",  "100% voxel Fuel Tanker Semi-Truck", new Color(0.80f, 0.84f, 0.88f)),
-            (PlaceableItemKind.ExplosiveBarrel, "Barrel",  "Voxel Explosive Barrel (weld onto cars or walls!)", UiThemeFactory.AccentVermilion),
             (PlaceableItemKind.SteelAnvil,      "Anvil",   "3.5-Ton Voxel Steel Anvil", new Color(0.46f, 0.50f, 0.56f)),
             (PlaceableItemKind.FuelTank,        "Fuel",    "Pressurized Voxel Fuel Tank", UiThemeFactory.AccentAmber)
         ];
@@ -1143,16 +1142,9 @@ public partial class MinimalSandboxHud : CanvasLayer
         (ToolKind Tool, string Label, string Tip, Color Swatch, int RowIdx)[] tools =
         [
             (
-                ToolKind.ExplosiveBarrel,
-                "[1] Barrel",
-                "Left-click to place physical explosive barrels · Right-click or G to detonate chain reactions",
-                UiThemeFactory.AccentVermilion,
-                0
-            ),
-            (
                 ToolKind.SpawnFire,
                 "[2] Fire",
-                "Click or hold-drag to ignite voxels, spawn burning fuel puddles, and cook off barrels",
+                "Click or hold-drag to ignite voxels and spawn burning voxel fuel puddles",
                 UiThemeFactory.AccentAmber,
                 0
             ),
@@ -1350,9 +1342,9 @@ public partial class MinimalSandboxHud : CanvasLayer
             _toolButtons[t] = btn;
             targetRow.AddChild(btn);
 
-            if (t == ToolKind.ExplosiveBarrel)
+            if (t == ToolKind.RemoteC4)
             {
-                _detonateInlineBtn = UiThemeFactory.CreatePillButton("Detonate (G)", false, "Detonate placed explosives (G)", 10, 8, 4);
+                _detonateInlineBtn = UiThemeFactory.CreatePillButton("Detonate (G)", false, "Detonate placed C4 charges (G)", 10, 8, 4);
                 UiThemeFactory.ApplyAccentButtonStyle(
                     _detonateInlineBtn,
                     UiThemeFactory.AccentVermilion,
@@ -1945,6 +1937,8 @@ public partial class MinimalSandboxHud : CanvasLayer
         {
             var prop = kv.Value;
             string pid = prop.Id;
+            if (string.Equals(pid, "explosive_barrel", StringComparison.OrdinalIgnoreCase))
+                continue;
             var dotColor = UiThemeFactory.ParseHexOrDefault(prop.AlbedoHex, UiThemeFactory.AccentAmber);
             string tip = $"{prop.DisplayName} ({prop.Mass:0} kg)";
             if (prop.BlastRadius > 0.1f) tip += $" · Blast {prop.BlastRadius:0.#}m";

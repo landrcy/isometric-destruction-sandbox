@@ -234,19 +234,16 @@ void fragment() {
 
     private void BuildCoreSphere()
     {
-        // Clean, compact true-3D pitch-black singularity sphere (~0.58 * R, zero flat 2D billboard or outer ring)
+        // Pure-voxel 3D pitch-black singularity cube (~0.58 * R)
         _coreMat = new ShaderMaterial { Shader = _sharedCoreSphereShader };
         _coreSphere = new MeshInstance3D
         {
-            Name = "SingularityCoreSphere3D",
+            Name = "SingularityCoreVoxel3D",
             PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            Mesh = new SphereMesh
+            Mesh = new BoxMesh
             {
-                Radius = 1.0f,
-                Height = 2.0f,
-                RadialSegments = 40,
-                Rings = 24,
+                Size = new Vector3(1.82f, 1.82f, 1.82f),
                 Material = _coreMat
             }
         };
@@ -255,31 +252,10 @@ void fragment() {
 
     private void BuildCustomLightingAndLightning()
     {
-        // A. Custom Darkness-Well Negative Light: physically drains warm sunlight off surrounding carved walls & floor!
-        _darknessWellLight = new OmniLight3D
-        {
-            Name = "AntimatterDarknessWellLight",
-            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
-            LightNegative = true,
-            LightColor = new Color(1.0f, 0.96f, 0.88f),
-            LightEnergy = 5.2f,
-            OmniRange = _radiusMeters * 3.8f,
-            OmniAttenuation = 1.35f,
-            ShadowEnabled = false
-        };
+        // Keep field references valid while disabling per-vortex OmniLight3Ds to eliminate Forward+ light-cluster lag
+        _darknessWellLight = new OmniLight3D { Visible = false, LightEnergy = 0f };
         AddChild(_darknessWellLight);
-
-        // B. Lightning-Synchronized Rim Flash Light: reaches cleanly past the full-radius black sphere to highlight cut 3D edges
-        _lightningFlashLight = new OmniLight3D
-        {
-            Name = "AntimatterLightningFlashLight",
-            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
-            LightColor = new Color(0.64f, 0.34f, 1.0f),
-            LightEnergy = 9.0f,
-            OmniRange = _radiusMeters * 3.0f,
-            OmniAttenuation = 1.75f,
-            ShadowEnabled = false
-        };
+        _lightningFlashLight = new OmniLight3D { Visible = false, LightEnergy = 0f };
         AddChild(_lightningFlashLight);
 
         // C. Dual-Layer Soft-Corona Custom 3D Branched Lightning (additive violet corona + blazing white-violet core)
@@ -368,12 +344,9 @@ void fragment() {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             AlbedoColor = new Color(0.005f, 0.001f, 0.012f, 1.0f)
         };
-        var blackMesh = new SphereMesh
+        var blackMesh = new BoxMesh
         {
-            Radius = 0.5f,
-            Height = 1.0f,
-            RadialSegments = 8,
-            Rings = 6,
+            Size = new Vector3(0.95f, 0.95f, 0.95f),
             Material = blackMat
         };
 

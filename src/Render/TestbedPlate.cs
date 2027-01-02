@@ -718,13 +718,7 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         var compassPad = new MeshInstance3D
         {
             Name = "CompassPlinthPad",
-            Mesh = new CylinderMesh
-            {
-                TopRadius = 0.56f,
-                BottomRadius = 0.62f,
-                Height = 0.06f,
-                RadialSegments = 28
-            },
+            Mesh = new BoxMesh { Size = new Vector3(1.12f, 0.06f, 1.12f) },
             Position = new Vector3(0f, 0.03f, 0f),
             MaterialOverride = darkMetalMat
         };
@@ -733,13 +727,7 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         var baseFlange = new MeshInstance3D
         {
             Name = "MountingFlange",
-            Mesh = new CylinderMesh
-            {
-                TopRadius = 0.26f,
-                BottomRadius = 0.34f,
-                Height = 0.14f,
-                RadialSegments = 20
-            },
+            Mesh = new BoxMesh { Size = new Vector3(0.56f, 0.14f, 0.56f) },
             Position = new Vector3(0f, 0.10f, 0f),
             MaterialOverride = steelMat
         };
@@ -762,13 +750,7 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         var mast = new MeshInstance3D
         {
             Name = "SpireMast",
-            Mesh = new CylinderMesh
-            {
-                TopRadius = 0.024f,
-                BottomRadius = 0.068f,
-                Height = 3.55f,
-                RadialSegments = 16
-            },
+            Mesh = new BoxMesh { Size = new Vector3(0.09f, 3.55f, 0.09f) },
             Position = new Vector3(0f, 1.825f, 0f),
             MaterialOverride = steelMat
         };
@@ -777,7 +759,7 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         var finial = new MeshInstance3D
         {
             Name = "ApexFinial",
-            Mesh = new SphereMesh { Radius = 0.055f, Height = 0.11f, RadialSegments = 14, Rings = 8 },
+            Mesh = new BoxMesh { Size = new Vector3(0.11f, 0.11f, 0.11f) },
             Position = new Vector3(0f, 3.62f, 0f),
             MaterialOverride = darkMetalMat
         };
@@ -793,7 +775,7 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         var hub = new MeshInstance3D
         {
             Name = "PivotHub",
-            Mesh = new CylinderMesh { TopRadius = 0.055f, BottomRadius = 0.055f, Height = 0.14f, RadialSegments = 16 },
+            Mesh = new BoxMesh { Size = new Vector3(0.11f, 0.14f, 0.11f) },
             MaterialOverride = darkMetalMat
         };
         _vanePivot.AddChild(hub);
@@ -801,7 +783,7 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         var shaft = new MeshInstance3D
         {
             Name = "VaneShaft",
-            Mesh = new CylinderMesh { TopRadius = 0.018f, BottomRadius = 0.018f, Height = 1.68f, RadialSegments = 12 },
+            Mesh = new BoxMesh { Size = new Vector3(0.04f, 1.68f, 0.04f) },
             Rotation = new Vector3(Mathf.Pi * 0.5f, 0f, 0f),
             Position = new Vector3(0f, 0f, 0.06f),
             MaterialOverride = steelMat
@@ -811,13 +793,7 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         var arrowHead = new MeshInstance3D
         {
             Name = "ArrowCone",
-            Mesh = new CylinderMesh
-            {
-                TopRadius = 0.004f,
-                BottomRadius = 0.115f,
-                Height = 0.42f,
-                RadialSegments = 4
-            },
+            Mesh = new BoxMesh { Size = new Vector3(0.16f, 0.36f, 0.16f) },
             Rotation = new Vector3(Mathf.Pi * 0.5f, 0f, Mathf.Pi * 0.25f),
             Position = new Vector3(0f, 0f, 0.94f),
             MaterialOverride = accentMat
@@ -836,7 +812,7 @@ public partial class TestbedPlate : Node3D, ITestbedPlate
         var counterWeight = new MeshInstance3D
         {
             Name = "CounterWeight",
-            Mesh = new SphereMesh { Radius = 0.052f, Height = 0.104f, RadialSegments = 12, Rings = 8 },
+            Mesh = new BoxMesh { Size = new Vector3(0.10f, 0.10f, 0.10f) },
             Position = new Vector3(0f, 0f, -0.82f),
             MaterialOverride = darkMetalMat
         };

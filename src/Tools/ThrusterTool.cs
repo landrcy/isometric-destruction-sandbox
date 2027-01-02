@@ -405,7 +405,7 @@ public partial class ThrusterTool : Node3D, IDemolitionTool
 
         t.FlameCoreMesh.Visible = isFiring;
         t.FlameOuterMesh.Visible = isFiring;
-        t.ExhaustLight.Visible = isFiring;
+        t.ExhaustLight.Visible = false;
 
         if (isFiring)
         {

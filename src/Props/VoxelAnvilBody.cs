@@ -298,13 +298,7 @@ public partial class VoxelAnvilBody : InteractivePropBody
         var pritchelHole = new MeshInstance3D
         {
             Name = "PritchelHole",
-            Mesh = new CylinderMesh
-            {
-                TopRadius = 0.036f * s,
-                BottomRadius = 0.036f * s,
-                Height = 0.018f * s,
-                RadialSegments = 12
-            },
+            Mesh = new BoxMesh { Size = new Vector3(0.068f * s, 0.018f * s, 0.068f * s) },
             Position = new Vector3(-0.33f * s, 0.474f * s, 0.11f * s),
             MaterialOverride = holeMat
         };

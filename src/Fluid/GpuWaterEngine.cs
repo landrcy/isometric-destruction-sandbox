@@ -27,7 +27,8 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
     private const int WorkgroupSize = 64;
     private const int TotalCells = FluidSpatialCore.TotalCells; // 64 * 32 * 64 = 131,072
     private const float RewindEvapDurationSec = 0.5f;
-    private const int MultiMeshFloatsPerInstance = 16; // 12 (3x4 Transform3D) + 4 (CustomData)
+    private const int MultiMeshFloatsPerInstance = 20; // 12 (3x4 Transform3D) + 4 (Color) + 4 (CustomData)
+    private const string VoxelFxCubeShaderPath = "res://assets/shaders/voxel_fx_cube.gdshader";
 
     private const string HashShaderPath = "res://assets/shaders/water_hash.glsl";
     private const string PbfShaderPath = "res://assets/shaders/water_pbf_solve.glsl";
@@ -88,8 +89,9 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
     private bool _occupancyInitialized;
     private uint _spawnRng = 0x517CC1B7u;
 
-    // Shared MultiMesh updated once per tick & rendered in both Depth + Thickness SubViewports
+    // Direct 1-draw-call Pure Voxel Translucent Blooming Water MultiMesh (replaces 6-SubViewport SSFR!)
     private MultiMesh? _sharedMultiMesh;
+    private MultiMeshInstance3D? _voxelWaterMmi;
     private float[] _mmBuffer = System.Array.Empty<float>();
     private int _mmCapacity;
 
@@ -459,113 +461,54 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
     {
         _ssfrReady = false;
 
-        var quadMesh = new QuadMesh { Size = new Vector2(1.0f, 1.0f) };
+        Material waterMat;
+        Shader? fxShader = LoadShaderSafe(VoxelFxCubeShaderPath);
+        if (fxShader != null)
+        {
+            waterMat = new ShaderMaterial
+            {
+                Shader = fxShader,
+                RenderPriority = 3
+            };
+        }
+        else
+        {
+            waterMat = new StandardMaterial3D
+            {
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                VertexColorUseAsAlbedo = true,
+                RenderPriority = 3
+            };
+        }
+
+        // Pure Voxel Water Cube (0.24m crisp voxel block, snapped to 0.125m voxel pixel grid in WriteMultiMeshInstance!)
+        var cubeMesh = new BoxMesh
+        {
+            Size = new Vector3(0.24f, 0.24f, 0.24f),
+            Material = waterMat
+        };
+
         _sharedMultiMesh = new MultiMesh
         {
             TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
-            UseColors = false,
+            UseColors = true,
             UseCustomData = true,
-            Mesh = quadMesh,
+            Mesh = cubeMesh,
             InstanceCount = 0,
             VisibleInstanceCount = 0
         };
 
-        // Headless / dummy driver has no Vulkan framebuffer — skip offscreen SubViewports cleanly
-        if (RenderingServer.GetRenderingDevice() == null ||
-            string.Equals(DisplayServer.GetName(), "headless", StringComparison.OrdinalIgnoreCase))
+        _voxelWaterMmi = new MultiMeshInstance3D
         {
-            return;
-        }
-
-        var depthShader = LoadShaderSafe(DepthShaderPath);
-        var thickShader = LoadShaderSafe(ThickShaderPath);
-        var blurShader = LoadShaderSafe(BlurShaderPath);
-        var compShader = LoadShaderSafe(CompositeShaderPath);
-
-        if (depthShader == null || thickShader == null || blurShader == null || compShader == null)
-        {
-            GD.PushWarning("[GpuWaterEngine] Missing one or more SSFR shaders; SSFR rendering disabled.");
-            return;
-        }
-
-        _matDepth = new ShaderMaterial { Shader = depthShader };
-        _matThick = new ShaderMaterial { Shader = thickShader };
-        _matBlurH1 = new ShaderMaterial { Shader = blurShader };
-        _matBlurV1 = new ShaderMaterial { Shader = blurShader };
-        _matBlurH2 = new ShaderMaterial { Shader = blurShader };
-        _matBlurV2 = new ShaderMaterial { Shader = blurShader };
-        _matComposite = new ShaderMaterial
-        {
-            Shader = compShader,
-            // Composite cleanly ABOVE ground scorches (-2), fuel puddles (-1), and infinite hologram grid (0),
-            // and cleanly BELOW 3D volumetric fire/smoke/steam (6) and micro-embers (7)!
-            RenderPriority = 3
-        };
-
-        Vector2I initSize = new(1280, 720);
-        Vector2I halfSize = new(640, 360);
-
-        // Pass 1A: 3D Sphere Depth SubViewport (HDR RGBA16F, hardware Z-buffer, own World3D)
-        _vpDepth = Create3DSsfrViewport("SsfrDepthViewport", initSize, out _camDepth);
-        _mmDepthInstance = new MultiMeshInstance3D
-        {
-            Name = "SsfrDepthMultiMesh",
+            Name = "VoxelWaterMultiMesh",
             Multimesh = _sharedMultiMesh,
-            MaterialOverride = _matDepth,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            ExtraCullMargin = 128.0f,
-            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
-        };
-        _vpDepth.AddChild(_mmDepthInstance);
-        AddChild(_vpDepth);
-
-        // Pass 1B: 3D Additive Thickness + Foam + Speed SubViewport (half-res HDR RGBA16F)
-        _vpThick = Create3DSsfrViewport("SsfrThicknessViewport", halfSize, out _camThick);
-        _mmThickInstance = new MultiMeshInstance3D
-        {
-            Name = "SsfrThicknessMultiMesh",
-            Multimesh = _sharedMultiMesh,
-            MaterialOverride = _matThick,
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            ExtraCullMargin = 128.0f,
-            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
-        };
-        _vpThick.AddChild(_mmThickInstance);
-        AddChild(_vpThick);
-
-        // Pass 2A–2D: 2-Iteration Separable Narrow-Range Bilateral Depth Smoothing (HDR RGBA16F)
-        _vpBlurH1 = Create2DBlurViewport("SsfrBlurH1", initSize, _matBlurH1, _vpDepth.GetTexture(), new Vector2(1f, 0f), out _rectBlurH1);
-        AddChild(_vpBlurH1);
-
-        _vpBlurV1 = Create2DBlurViewport("SsfrBlurV1", initSize, _matBlurV1, _vpBlurH1.GetTexture(), new Vector2(0f, 1f), out _rectBlurV1);
-        AddChild(_vpBlurV1);
-
-        _vpBlurH2 = Create2DBlurViewport("SsfrBlurH2", initSize, _matBlurH2, _vpBlurV1.GetTexture(), new Vector2(1f, 0f), out _rectBlurH2);
-        AddChild(_vpBlurH2);
-
-        _vpBlurV2 = Create2DBlurViewport("SsfrBlurV2", initSize, _matBlurV2, _vpBlurH2.GetTexture(), new Vector2(0f, 1f), out _rectBlurV2);
-        AddChild(_vpBlurV2);
-
-        // Pass 3: Full-Screen Liquid Composite Quad in main 3D scene
-        _matComposite.SetShaderParameter("u_fluid_depth_tex", _vpBlurV2.GetTexture());
-        _matComposite.SetShaderParameter("u_fluid_thick_tex", _vpThick.GetTexture());
-
-        var fullQuad = new QuadMesh
-        {
-            Size = new Vector2(2.0f, 2.0f),
-            Material = _matComposite
-        };
-        _compositeQuad = new MeshInstance3D
-        {
-            Name = "SsfrCompositeQuad",
-            Mesh = fullQuad,
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            ExtraCullMargin = 16384.0f,
-            IgnoreOcclusionCulling = true,
+            ExtraCullMargin = 200.0f,
             Visible = false,
             PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
         };
-        AddChild(_compositeQuad);
+        AddChild(_voxelWaterMmi);
 
         _ssfrReady = true;
         SetEvapAlphaUniforms(1.0f);
@@ -664,20 +607,9 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
     private void UpdateSsfrActiveState(bool active)
     {
         if (!_ssfrReady) return;
-
-        var mode = active ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
-        var secondMode = (active && _useSecondBlurPass) ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
-
-        if (_vpDepth != null) _vpDepth.RenderTargetUpdateMode = mode;
-        if (_vpThick != null) _vpThick.RenderTargetUpdateMode = mode;
-        if (_vpBlurH1 != null) _vpBlurH1.RenderTargetUpdateMode = mode;
-        if (_vpBlurV1 != null) _vpBlurV1.RenderTargetUpdateMode = mode;
-        if (_vpBlurH2 != null) _vpBlurH2.RenderTargetUpdateMode = secondMode;
-        if (_vpBlurV2 != null) _vpBlurV2.RenderTargetUpdateMode = secondMode;
-
-        if (_compositeQuad != null)
+        if (_voxelWaterMmi != null && GodotObject.IsInstanceValid(_voxelWaterMmi))
         {
-            _compositeQuad.Visible = active;
+            _voxelWaterMmi.Visible = active;
         }
     }
 
@@ -1621,27 +1553,34 @@ public partial class GpuWaterEngine : Node3D, IFluidWaterEngine
         int o = instanceIndex * MultiMeshFloatsPerInstance;
         if (o + MultiMeshFloatsPerInstance > _mmBuffer.Length) return;
 
-        // 3x4 row-major Transform3D (uniform scale basis + origin)
-        _mmBuffer[o + 0] = scale;
-        _mmBuffer[o + 1] = 0f;
-        _mmBuffer[o + 2] = 0f;
-        _mmBuffer[o + 3] = px;
+        // Snap every water voxel cleanly to the 0.125m voxel pixel grid ("pixel place")!
+        float sx = MathF.Floor(px * 8.0f + 0.5f) * 0.125f;
+        float sy = MathF.Max(0.12f, MathF.Floor(py * 8.0f + 0.5f) * 0.125f);
+        float sz = MathF.Floor(pz * 8.0f + 0.5f) * 0.125f;
+        float cubeScale = Mathf.Clamp(scale * 0.96f, 0.58f, 1.18f);
 
-        _mmBuffer[o + 4] = 0f;
-        _mmBuffer[o + 5] = scale;
-        _mmBuffer[o + 6] = 0f;
-        _mmBuffer[o + 7] = py;
+        // 3x4 row-major Transform3D
+        _mmBuffer[o + 0] = cubeScale; _mmBuffer[o + 1] = 0f;        _mmBuffer[o + 2] = 0f;        _mmBuffer[o + 3] = sx;
+        _mmBuffer[o + 4] = 0f;        _mmBuffer[o + 5] = cubeScale; _mmBuffer[o + 6] = 0f;        _mmBuffer[o + 7] = sy;
+        _mmBuffer[o + 8] = 0f;        _mmBuffer[o + 9] = 0f;        _mmBuffer[o + 10] = cubeScale; _mmBuffer[o + 11] = sz;
 
-        _mmBuffer[o + 8] = 0f;
-        _mmBuffer[o + 9] = 0f;
-        _mmBuffer[o + 10] = scale;
-        _mmBuffer[o + 11] = pz;
+        // Colored translucent water voxel tint (deep ocean blue -> vivid cyan stream -> bright aqua-white foam)
+        float foamMix = Mathf.Clamp(foam * 0.85f + speedNorm * 0.35f, 0.0f, 1.0f);
+        float r = Mathf.Lerp(0.10f, 0.74f, foamMix);
+        float g = Mathf.Lerp(0.54f, 0.94f, foamMix);
+        float b = Mathf.Lerp(0.94f, 1.00f, foamMix);
+        float alpha = Mathf.Clamp(Mathf.Lerp(0.64f, 0.86f, foamMix) * life * _currentEvapAlpha, 0.0f, 0.90f);
 
-        // INSTANCE_CUSTOM (r = foam, g = speedNorm, b = life, a = densityNorm)
-        _mmBuffer[o + 12] = foam;
-        _mmBuffer[o + 13] = speedNorm;
-        _mmBuffer[o + 14] = life;
-        _mmBuffer[o + 15] = densityNorm;
+        _mmBuffer[o + 12] = r;
+        _mmBuffer[o + 13] = g;
+        _mmBuffer[o + 14] = b;
+        _mmBuffer[o + 15] = alpha;
+
+        // INSTANCE_CUSTOM (R = subtle HDR bloom sheen on sunlit/foamy water voxels)
+        _mmBuffer[o + 16] = Mathf.Lerp(0.18f, 0.78f, foamMix);
+        _mmBuffer[o + 17] = speedNorm;
+        _mmBuffer[o + 18] = life;
+        _mmBuffer[o + 19] = densityNorm;
     }
 
     private static NumVec3 ToNum(Vector3 v) => new(v.X, v.Y, v.Z);

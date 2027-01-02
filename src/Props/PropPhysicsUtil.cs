@@ -433,7 +433,7 @@ public partial class BlastFlashVfx : Node3D
 
         _coreMesh = new MeshInstance3D
         {
-            Mesh = new SphereMesh { Radius = 0.5f, Height = 1.0f, RadialSegments = 18, Rings = 10 },
+            Mesh = new BoxMesh { Size = new Vector3(0.92f, 0.92f, 0.92f) },
             MaterialOverride = _coreMat,
             Scale = new Vector3(0.45f, 0.45f, 0.45f),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
@@ -441,65 +441,57 @@ public partial class BlastFlashVfx : Node3D
         };
         AddChild(_coreMesh);
 
-        // 2. Razor-thin luminous white-gold-cyan air-pressure shockwave rim (0.28s max)
+        // 2. Crisp glowing voxel pressure pulse slab (0.28s max)
         _ringMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
             BlendMode = BaseMaterial3D.BlendModeEnum.Add,
             DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled,
-            AlbedoColor = new Color(RimHotColor.R, RimHotColor.G, RimHotColor.B, 0.88f),
+            AlbedoColor = new Color(RimHotColor.R, RimHotColor.G, RimHotColor.B, 0.55f),
             EmissionEnabled = true,
             Emission = RimHotColor,
-            EmissionEnergyMultiplier = 4.2f,
+            EmissionEnergyMultiplier = 3.2f,
             CullMode = BaseMaterial3D.CullModeEnum.Disabled
         };
 
         _ringMesh = new MeshInstance3D
         {
-            Mesh = new TorusMesh { InnerRadius = 0.968f, OuterRadius = 1.0f, Rings = 40, RingSegments = 10 },
+            Mesh = new BoxMesh { Size = new Vector3(1.85f, 0.14f, 1.85f) },
             MaterialOverride = _ringMat,
-            Scale = new Vector3(0.45f, 0.055f, 0.45f),
+            Scale = new Vector3(0.45f, 0.12f, 0.45f),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
         };
         AddChild(_ringMesh);
 
-        // 3. Delicate hairline leading cyan-white air condensation rim (0.22s max)
+        // 3. Outer cyan-white translucent voxel air-wave slab (0.22s max)
         _outerRimMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
             BlendMode = BaseMaterial3D.BlendModeEnum.Add,
             DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled,
-            AlbedoColor = new Color(RimCoolColor.R, RimCoolColor.G, RimCoolColor.B, 0.45f),
+            AlbedoColor = new Color(RimCoolColor.R, RimCoolColor.G, RimCoolColor.B, 0.30f),
             EmissionEnabled = true,
             Emission = RimCoolColor,
-            EmissionEnergyMultiplier = 2.4f,
+            EmissionEnergyMultiplier = 1.9f,
             CullMode = BaseMaterial3D.CullModeEnum.Disabled
         };
 
         _outerRimMesh = new MeshInstance3D
         {
-            Mesh = new TorusMesh { InnerRadius = 0.984f, OuterRadius = 1.0f, Rings = 40, RingSegments = 8 },
+            Mesh = new BoxMesh { Size = new Vector3(1.92f, 0.08f, 1.92f) },
             MaterialOverride = _outerRimMat,
-            Scale = new Vector3(0.55f, 0.035f, 0.55f),
+            Scale = new Vector3(0.55f, 0.08f, 0.55f),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
         };
         AddChild(_outerRimMesh);
 
-        // 4. Short-lived detonation illumination pop
-        _lightPeakEnergy = Math.Clamp(radius * 1.35f, 4.5f, 13.0f);
-        _flashLight = new OmniLight3D
-        {
-            LightColor = _coreFlashColor,
-            LightEnergy = _lightPeakEnergy,
-            OmniRange = Math.Clamp(radius * 2.1f, 6.0f, 20.0f),
-            ShadowEnabled = false,
-            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
-        };
-        AddChild(_flashLight);
+        // 4. Rely on HDR emission + AgX bloom instead of spawning per-blast OmniLight3Ds
+        _lightPeakEnergy = 0f;
+        _flashLight = null;
     }
 
     public override void _Process(double delta)

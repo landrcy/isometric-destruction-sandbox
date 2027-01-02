@@ -474,10 +474,11 @@ public partial class RopeTool : Node3D, IDemolitionTool
         var root = new Node3D { Name = $"VoxelRope_{chain.LimbCount}Limbs" };
         AddChild(root);
 
+        const int CubesPerLimb = 3;
         var multiMesh = new MultiMesh
         {
             TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
-            InstanceCount = chain.LimbCount,
+            InstanceCount = chain.LimbCount * CubesPerLimb,
             Mesh = _sharedLimbMesh
         };
 
@@ -625,6 +626,7 @@ public partial class RopeTool : Node3D, IDemolitionTool
         MultiMesh? mm = rope.LimbsMesh.Multimesh;
         if (mm == null) return;
 
+        const int CubesPerLimb = 3;
         NumVec3[] nodes = rope.Chain.Nodes;
         int limbs = rope.Chain.LimbCount;
 
@@ -636,7 +638,8 @@ public partial class RopeTool : Node3D, IDemolitionTool
             float len = seg.Length();
             if (len < 1e-4f)
             {
-                mm.SetInstanceTransform(i, new Transform3D(Basis.Identity.Scaled(Vector3.One * 0.001f), p0));
+                for (int c = 0; c < CubesPerLimb; c++)
+                    mm.SetInstanceTransform(i * CubesPerLimb + c, new Transform3D(Basis.Identity.Scaled(Vector3.One * 0.001f), p0));
                 continue;
             }
 
@@ -645,9 +648,15 @@ public partial class RopeTool : Node3D, IDemolitionTool
             Basis rot = Basis.LookingAt(dir, up);
             Vector3 mid = (p0 + p1) * 0.5f;
 
-            // Visual mesh spans exact limb length with tiny 4% overlap so joints stay seamless
-            Basis scaledVisual = rot * Basis.FromScale(new Vector3(1f, 1f, len * 1.04f));
-            mm.SetInstanceTransform(i, new Transform3D(scaledVisual, mid));
+            // Emit 3 discrete cubic voxel blocks per limb so the rope is 100% authentic chunky cubes (never stretched!)
+            float cubeStepScale = Math.Clamp(len / (CubesPerLimb * 0.22f), 0.85f, 1.25f);
+            Basis cubeBasis = rot * Basis.FromScale(new Vector3(1.0f, 1.0f, cubeStepScale));
+            for (int c = 0; c < CubesPerLimb; c++)
+            {
+                float t = (c + 0.5f) / CubesPerLimb;
+                Vector3 pos = p0.Lerp(p1, t);
+                mm.SetInstanceTransform(i * CubesPerLimb + c, new Transform3D(cubeBasis, pos));
+            }
 
             // Strict Jolt zero-scale rule: set ONLY unscaled rotation + position on the AnimatableBody3D collider!
             if (i < rope.LimbColliders.Length && GodotObject.IsInstanceValid(rope.LimbColliders[i]))
@@ -706,18 +715,15 @@ public partial class RopeTool : Node3D, IDemolitionTool
     }
 
     /// <summary>
-    /// Builds a thick (0.26m) chunky ONE-SOLID-COLOR voxel rope limb spanning Z in [-0.5 .. +0.5].
-    /// Uses pure uniform AlbedoColor so sunlight &amp; normals provide clean natural shading with zero stripes!
+    /// Builds a pure discrete cubic voxel block (0.24m × 0.24m × 0.22m) so every rope reads as a crisp
+    /// solid-color chain of chunky 3D voxels with zero stretched tubes.
     /// </summary>
     private static ArrayMesh BuildVoxelRopeLimbMesh()
     {
         var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Triangles);
 
-        // Thick 0.26m chunky voxel bar + subtle chamfered voxel cross-profile & solid-color joint cuff
-        AddBox(st, Vector3.Zero, new Vector3(RopeThicknessMeters, RopeThicknessMeters * 0.86f, 1.0f));
-        AddBox(st, Vector3.Zero, new Vector3(RopeThicknessMeters * 0.86f, RopeThicknessMeters, 1.0f));
-        AddBox(st, new Vector3(0f, 0f, -0.45f), new Vector3(RopeThicknessMeters * 1.12f, RopeThicknessMeters * 1.12f, 0.14f));
+        AddBox(st, Vector3.Zero, new Vector3(RopeThicknessMeters, RopeThicknessMeters, 0.22f));
 
         st.GenerateNormals();
         ArrayMesh mesh = st.Commit();
@@ -730,9 +736,8 @@ public partial class RopeTool : Node3D, IDemolitionTool
         var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Triangles);
 
-        // Matching ONE-SOLID-COLOR chunky voxel anchor knot (no grey iron patch!)
-        AddBox(st, Vector3.Zero, new Vector3(0.36f, 0.32f, 0.36f));
-        AddBox(st, Vector3.Zero, new Vector3(0.30f, 0.38f, 0.30f));
+        // Stepped pure-voxel anchor knot cube
+        AddBox(st, Vector3.Zero, new Vector3(0.34f, 0.34f, 0.34f));
 
         st.GenerateNormals();
         ArrayMesh mesh = st.Commit();

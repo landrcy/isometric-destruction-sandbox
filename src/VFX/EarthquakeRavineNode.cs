@@ -344,11 +344,11 @@ public partial class EarthquakeRavineNode : Node3D
         _rimDust = new CpuParticles3D
         {
             Name = "RavineSeismicDust",
-            Amount = 140,
+            Amount = 90,
             Lifetime = 2.4f,
             Emitting = true,
             LocalCoords = true,
-            Mesh = new SphereMesh { Radius = 0.22f, Height = 0.44f, RadialSegments = 8, Rings = 5, Material = dustMat },
+            Mesh = new BoxMesh { Size = new Vector3(0.36f, 0.36f, 0.36f), Material = dustMat },
             EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
             EmissionBoxExtents = new Vector3(_halfLen * 0.92f, 0.20f, 1.15f),
             Direction = Vector3.Up,

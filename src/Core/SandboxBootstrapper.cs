@@ -880,7 +880,7 @@ public partial class SandboxBootstrapper : Node3D
             voxelEngine.StampVoxelShowcaseCity();
             _initialPieces = voxelEngine.TotalSolidVoxels;
             _initialProps = services.Props?.ExportProps().Count ?? 0;
-            GD.Print($"[SandboxBootstrapper] Stamped Teardown-Style Micro-Voxel City: {_initialPieces:N0} voxels across 4 buildings, {_initialProps} starter barrels.");
+            GD.Print($"[SandboxBootstrapper] Stamped Teardown-Style Micro-Voxel City: {_initialPieces:N0} voxels across 4 buildings, {_initialProps} active props.");
             return;
         }
 

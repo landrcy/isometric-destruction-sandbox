@@ -269,6 +269,180 @@ public static class VoxelMeshBridge
     }
 
     /// <summary>
+    /// Combines multiple chunk <see cref="VoxelMeshData"/> payloads into a SINGLE <see cref="ArrayMesh"/>
+    /// (1 opaque surface + optional 1 glass surface) shifted by each chunk's world offset.
+    /// Allows an entire intact building (50-150 chunks) to render in ONE GPU draw call until damaged.
+    /// </summary>
+    public static ArrayMesh? BuildMergedGodotMesh(IReadOnlyList<(VoxelMeshData Data, Vector3 WorldOffset)> parts)
+    {
+        if (parts == null || parts.Count == 0)
+            return null;
+
+        int totalOpaqueVerts = 0;
+        int totalOpaqueIndices = 0;
+        int totalGlassVerts = 0;
+        int totalGlassIndices = 0;
+
+        for (int p = 0; p < parts.Count; p++)
+        {
+            VoxelMeshData d = parts[p].Data;
+            if (d.HasOpaque && d.OpaquePositions.Length > 0 && d.OpaqueIndices.Length > 0)
+            {
+                totalOpaqueVerts += d.OpaquePositions.Length;
+                totalOpaqueIndices += d.OpaqueIndices.Length;
+            }
+            if (d.HasGlass && d.GlassPositions.Length > 0 && d.GlassIndices.Length > 0)
+            {
+                totalGlassVerts += d.GlassPositions.Length;
+                totalGlassIndices += d.GlassIndices.Length;
+            }
+        }
+
+        if (totalOpaqueVerts == 0 && totalGlassVerts == 0)
+            return null;
+
+        var mesh = new ArrayMesh();
+        int surfaceIdx = 0;
+
+        if (totalOpaqueVerts > 0 && totalOpaqueIndices > 0)
+        {
+            var verts = new Vector3[totalOpaqueVerts];
+            var norms = new Vector3[totalOpaqueVerts];
+            var colors = new Color[totalOpaqueVerts];
+            var uvs = new Vector2[totalOpaqueVerts];
+            var uv2s = new Vector2[totalOpaqueVerts];
+            var custom0 = new float[totalOpaqueVerts * 4];
+            var indices = new int[totalOpaqueIndices];
+
+            int vCursor = 0;
+            int iCursor = 0;
+            for (int p = 0; p < parts.Count; p++)
+            {
+                VoxelMeshData d = parts[p].Data;
+                if (!d.HasOpaque || d.OpaquePositions.Length == 0 || d.OpaqueIndices.Length == 0)
+                    continue;
+
+                Vector3 off = parts[p].WorldOffset;
+                int vCount = d.OpaquePositions.Length;
+                SysVec3[] srcPos = d.OpaquePositions;
+                SysVec3[] srcNrm = d.OpaqueNormals;
+                SysVec4[] srcCol = d.OpaqueColors;
+                SysVec4[] srcCus = d.OpaqueCustom0;
+                SysVec2[] srcUv = d.OpaqueUvs;
+                SysVec2[] srcUv2 = d.OpaqueUv2;
+
+                bool hasNrm = srcNrm.Length >= vCount;
+                bool hasCol = srcCol.Length >= vCount;
+                bool hasCus = srcCus.Length >= vCount;
+                bool hasUv = srcUv.Length >= vCount;
+                bool hasUv2 = srcUv2.Length >= vCount;
+
+                for (int i = 0; i < vCount; i++)
+                {
+                    int dst = vCursor + i;
+                    SysVec3 sp = srcPos[i];
+                    verts[dst] = new Vector3(sp.X + off.X, sp.Y + off.Y, sp.Z + off.Z);
+                    norms[dst] = hasNrm ? new Vector3(srcNrm[i].X, srcNrm[i].Y, srcNrm[i].Z) : Vector3.Up;
+                    colors[dst] = hasCol ? new Color(srcCol[i].X, srcCol[i].Y, srcCol[i].Z, srcCol[i].W) : Colors.White;
+                    if (hasUv) uvs[dst] = new Vector2(srcUv[i].X, srcUv[i].Y);
+                    if (hasUv2) uv2s[dst] = new Vector2(srcUv2[i].X, srcUv2[i].Y);
+
+                    int ci = dst * 4;
+                    if (hasCus)
+                    {
+                        SysVec4 c0 = srcCus[i];
+                        custom0[ci + 0] = c0.X;
+                        custom0[ci + 1] = c0.Y;
+                        custom0[ci + 2] = c0.Z;
+                        custom0[ci + 3] = c0.W;
+                    }
+                    else
+                    {
+                        custom0[ci + 0] = 0.85f;
+                    }
+                }
+
+                int[] srcIdx = d.OpaqueIndices;
+                for (int i = 0; i < srcIdx.Length; i++)
+                    indices[iCursor + i] = srcIdx[i] + vCursor;
+
+                vCursor += vCount;
+                iCursor += srcIdx.Length;
+            }
+
+            var arrays = new Godot.Collections.Array();
+            arrays.Resize((int)Mesh.ArrayType.Max);
+            arrays[(int)Mesh.ArrayType.Vertex] = verts;
+            arrays[(int)Mesh.ArrayType.Normal] = norms;
+            arrays[(int)Mesh.ArrayType.Color] = colors;
+            arrays[(int)Mesh.ArrayType.TexUV] = uvs;
+            arrays[(int)Mesh.ArrayType.TexUV2] = uv2s;
+            arrays[(int)Mesh.ArrayType.Custom0] = custom0;
+            arrays[(int)Mesh.ArrayType.Index] = indices;
+
+            mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays, flags: OpaqueCustom0FormatFlag);
+            mesh.SurfaceSetName(surfaceIdx, "voxel_opaque");
+            mesh.SurfaceSetMaterial(surfaceIdx, GetOpaqueMaterial());
+            surfaceIdx++;
+        }
+
+        if (totalGlassVerts > 0 && totalGlassIndices > 0)
+        {
+            var gVerts = new Vector3[totalGlassVerts];
+            var gNorms = new Vector3[totalGlassVerts];
+            var gColors = new Color[totalGlassVerts];
+            var gIndices = new int[totalGlassIndices];
+
+            int vCursor = 0;
+            int iCursor = 0;
+            for (int p = 0; p < parts.Count; p++)
+            {
+                VoxelMeshData d = parts[p].Data;
+                if (!d.HasGlass || d.GlassPositions.Length == 0 || d.GlassIndices.Length == 0)
+                    continue;
+
+                Vector3 off = parts[p].WorldOffset;
+                int gCount = d.GlassPositions.Length;
+                SysVec3[] srcPos = d.GlassPositions;
+                SysVec3[] srcNrm = d.GlassNormals;
+                SysVec4[] srcCol = d.GlassColors;
+                bool hasNrm = srcNrm.Length >= gCount;
+                bool hasCol = srcCol.Length >= gCount;
+
+                for (int i = 0; i < gCount; i++)
+                {
+                    int dst = vCursor + i;
+                    SysVec3 sp = srcPos[i];
+                    gVerts[dst] = new Vector3(sp.X + off.X, sp.Y + off.Y, sp.Z + off.Z);
+                    gNorms[dst] = hasNrm ? new Vector3(srcNrm[i].X, srcNrm[i].Y, srcNrm[i].Z) : Vector3.Up;
+                    gColors[dst] = hasCol ? new Color(srcCol[i].X, srcCol[i].Y, srcCol[i].Z, srcCol[i].W) : new Color(0.56f, 0.74f, 0.86f, 1.0f);
+                }
+
+                int[] srcIdx = d.GlassIndices;
+                for (int i = 0; i < srcIdx.Length; i++)
+                    gIndices[iCursor + i] = srcIdx[i] + vCursor;
+
+                vCursor += gCount;
+                iCursor += srcIdx.Length;
+            }
+
+            var gArrays = new Godot.Collections.Array();
+            gArrays.Resize((int)Mesh.ArrayType.Max);
+            gArrays[(int)Mesh.ArrayType.Vertex] = gVerts;
+            gArrays[(int)Mesh.ArrayType.Normal] = gNorms;
+            gArrays[(int)Mesh.ArrayType.Color] = gColors;
+            gArrays[(int)Mesh.ArrayType.Index] = gIndices;
+
+            mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, gArrays);
+            mesh.SurfaceSetName(surfaceIdx, "voxel_glass");
+            mesh.SurfaceSetMaterial(surfaceIdx, GetGlassMaterial());
+            surfaceIdx++;
+        }
+
+        return surfaceIdx > 0 ? mesh : null;
+    }
+
+    /// <summary>
     /// Efficiently updates or reuses child <see cref="CollisionShape3D"/> nodes with
     /// <see cref="BoxShape3D"/> shapes on <paramref name="body"/>.
     /// Strictly obeys the Jolt Physics zero-scale rule: never scales the body or collider shapes;

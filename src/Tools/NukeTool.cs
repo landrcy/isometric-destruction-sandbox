@@ -476,23 +476,23 @@ public partial class NukeTool : Node3D, IDemolitionTool
             EmissionEnergyMultiplier = 6.5f
         };
 
-        // Main aerodynamic Mk-84/B61 fuselage
+        // Main pure-voxel Mk-84/B61 fuselage
         root.AddChild(new MeshInstance3D
         {
-            Mesh = new CylinderMesh { TopRadius = 0.28f, BottomRadius = 0.24f, Height = 1.65f, RadialSegments = 14 },
+            Mesh = new BoxMesh { Size = new Vector3(0.50f, 1.65f, 0.50f) },
             MaterialOverride = hullMat
         });
-        // Pointed nose cone (pointing along -Y = velocity direction)
+        // Stepped voxel nose cone (pointing along -Y = velocity direction)
         root.AddChild(new MeshInstance3D
         {
-            Mesh = new CylinderMesh { TopRadius = 0.24f, BottomRadius = 0.03f, Height = 0.72f, RadialSegments = 14 },
+            Mesh = new BoxMesh { Size = new Vector3(0.36f, 0.72f, 0.36f) },
             MaterialOverride = hullMat,
             Position = new Vector3(0f, -1.18f, 0f)
         });
-        // Glowing nuclear nose beacon
+        // Glowing nuclear nose voxel beacon
         root.AddChild(new MeshInstance3D
         {
-            Mesh = new SphereMesh { Radius = 0.10f, Height = 0.20f, RadialSegments = 10, Rings = 6 },
+            Mesh = new BoxMesh { Size = new Vector3(0.18f, 0.18f, 0.18f) },
             MaterialOverride = noseGlowMat,
             Position = new Vector3(0f, -1.52f, 0f),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
@@ -500,7 +500,7 @@ public partial class NukeTool : Node3D, IDemolitionTool
         // High-visibility yellow nuclear hazard collar band
         root.AddChild(new MeshInstance3D
         {
-            Mesh = new CylinderMesh { TopRadius = 0.288f, BottomRadius = 0.288f, Height = 0.24f, RadialSegments = 14 },
+            Mesh = new BoxMesh { Size = new Vector3(0.54f, 0.24f, 0.54f) },
             MaterialOverride = hazardMat,
             Position = new Vector3(0f, -0.35f, 0f)
         });
@@ -520,7 +520,7 @@ public partial class NukeTool : Node3D, IDemolitionTool
             RotationDegrees = new Vector3(0f, 90f, 0f)
         });
 
-        // Subtle sunlit white vapor contrail streaking behind the falling bomb
+        // Subtle sunlit white voxel vapor contrail streaking behind the falling bomb
         var trailMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -535,11 +535,11 @@ public partial class NukeTool : Node3D, IDemolitionTool
 
         contrail = new CpuParticles3D
         {
-            Amount = 48,
+            Amount = 32,
             Lifetime = 0.55f,
             Emitting = true,
             LocalCoords = false,
-            Mesh = new SphereMesh { Radius = 0.16f, Height = 0.32f, RadialSegments = 8, Rings = 5, Material = trailMat },
+            Mesh = new BoxMesh { Size = new Vector3(0.28f, 0.28f, 0.28f), Material = trailMat },
             Direction = Vector3.Up,
             Spread = 12f,
             Gravity = Vector3.Zero,

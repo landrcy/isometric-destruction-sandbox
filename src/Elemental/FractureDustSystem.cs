@@ -51,47 +51,26 @@ public sealed partial class FractureDustSystem : Node3D
 
     private void BuildMultiMesh()
     {
-        // Soft radial matte dust puff texture (64x64 procedural alpha gradient — ZERO scrolling texture!)
-        var img = Image.CreateEmpty(64, 64, false, Image.Format.Rgba8);
-        for (int y = 0; y < 64; y++)
-        {
-            float dy = (y + 0.5f) / 32.0f - 1.0f;
-            for (int x = 0; x < 64; x++)
-            {
-                float dx = (x + 0.5f) / 32.0f - 1.0f;
-                float r = MathF.Sqrt(dx * dx + dy * dy);
-                float soft = Math.Clamp(1.0f - r, 0f, 1f);
-                // Smooth soft-edged dusty mote (crisp inner grain + feather-soft outer halo)
-                float a = soft * soft * (0.75f + 0.25f * soft);
-                img.SetPixel(x, y, new Color(1f, 1f, 1f, a));
-            }
-        }
-        var tex = ImageTexture.CreateFromImage(img);
-
         var mat = new StandardMaterial3D
         {
-            AlbedoTexture = tex,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled,
-            BillboardMode = BaseMaterial3D.BillboardModeEnum.Particles,
-            BillboardKeepScale = true,
+            DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.OpaqueOnly,
             VertexColorUseAsAlbedo = true,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.PerVertex,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             Roughness = 0.96f,
             Metallic = 0.0f,
-            NoDepthTest = false,
             RenderPriority = 4
         };
 
-        var quad = new QuadMesh
+        var cube = new BoxMesh
         {
-            Size = new Vector2(1.0f, 1.0f),
+            Size = new Vector3(0.22f, 0.22f, 0.22f),
             Material = mat
         };
 
         _mm = new MultiMesh
         {
-            Mesh = quad,
+            Mesh = cube,
             TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
             UseColors = true,
             InstanceCount = Capacity,
@@ -259,7 +238,12 @@ public sealed partial class FractureDustSystem : Node3D
             if (alpha <= 0.008f)
                 continue;
 
-            var xform = new Transform3D(Basis.FromScale(new Vector3(size, size, size)), m.Position);
+            const float DustGrid = 0.125f;
+            var snappedPos = new Vector3(
+                MathF.Round(m.Position.X / DustGrid) * DustGrid,
+                MathF.Max(DustGrid * 0.5f, MathF.Round(m.Position.Y / DustGrid) * DustGrid),
+                MathF.Round(m.Position.Z / DustGrid) * DustGrid);
+            var xform = new Transform3D(Basis.FromScale(new Vector3(size, size, size)), snappedPos);
             _mm.SetInstanceTransform(visibleIdx, xform);
             _mm.SetInstanceColor(visibleIdx, new Color(m.BaseColor.R, m.BaseColor.G, m.BaseColor.B, alpha));
             visibleIdx++;

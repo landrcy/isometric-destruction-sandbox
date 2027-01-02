@@ -191,14 +191,9 @@ public partial class LaserBombBody : RigidBody3D
             EmissionEnergyMultiplier = 3.8f
         };
 
-        // 1. Central spherical hull ("circle")
-        var hullMesh = new SphereMesh
-        {
-            Radius = LaserBombMath.SphereRadiusMeters,
-            Height = LaserBombMath.SphereRadiusMeters * 2.0f,
-            RadialSegments = 20,
-            Rings = 12
-        };
+        // 1. Central pure-voxel core hull
+        float hullDia = LaserBombMath.SphereRadiusMeters * 1.85f;
+        var hullMesh = new BoxMesh { Size = new Vector3(hullDia, hullDia, hullDia) };
         _visualPivot.AddChild(new MeshInstance3D
         {
             Name = "OrbHull",
@@ -207,15 +202,9 @@ public partial class LaserBombBody : RigidBody3D
             CastShadow = GeometryInstance3D.ShadowCastingSetting.On
         });
 
-        // 2. Glowing equatorial & meridian power bands wrapping the sphere
-        var eqBandMesh = new CylinderMesh
-        {
-            TopRadius = LaserBombMath.SphereRadiusMeters + 0.014f,
-            BottomRadius = LaserBombMath.SphereRadiusMeters + 0.014f,
-            Height = 0.055f,
-            RadialSegments = 24,
-            Rings = 1
-        };
+        // 2. Glowing equatorial voxel power collar wrapping the core
+        float bandDia = (LaserBombMath.SphereRadiusMeters + 0.014f) * 1.92f;
+        var eqBandMesh = new BoxMesh { Size = new Vector3(bandDia, 0.06f, bandDia) };
         _visualPivot.AddChild(new MeshInstance3D
         {
             Name = "EquatorialEnergyBand",
@@ -224,14 +213,7 @@ public partial class LaserBombBody : RigidBody3D
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
         });
 
-        var capRingMesh = new CylinderMesh
-        {
-            TopRadius = 0.16f,
-            BottomRadius = 0.19f,
-            Height = 0.045f,
-            RadialSegments = 16,
-            Rings = 1
-        };
+        var capRingMesh = new BoxMesh { Size = new Vector3(0.32f, 0.055f, 0.32f) };
         var topCap = new MeshInstance3D
         {
             Name = "CrownRing",
@@ -241,38 +223,11 @@ public partial class LaserBombBody : RigidBody3D
         };
         _visualPivot.AddChild(topCap);
 
-        // 3. 12 protruding 3D radial spigots/nozzles sticking out all around the sphere!
-        var collarMesh = new CylinderMesh
-        {
-            TopRadius = 0.072f,
-            BottomRadius = 0.088f,
-            Height = 0.075f,
-            RadialSegments = 12,
-            Rings = 1
-        };
-        var barrelMesh = new CylinderMesh
-        {
-            TopRadius = 0.042f,
-            BottomRadius = 0.062f,
-            Height = LaserBombMath.SpigotProtrusionMeters,
-            RadialSegments = 12,
-            Rings = 1
-        };
-        var tipRingMesh = new CylinderMesh
-        {
-            TopRadius = 0.050f,
-            BottomRadius = 0.048f,
-            Height = 0.032f,
-            RadialSegments = 12,
-            Rings = 1
-        };
-        var lensMesh = new SphereMesh
-        {
-            Radius = 0.044f,
-            Height = 0.088f,
-            RadialSegments = 10,
-            Rings = 6
-        };
+        // 3. 12 protruding 3D pure-voxel radial spigots/nozzles!
+        var collarMesh = new BoxMesh { Size = new Vector3(0.15f, 0.08f, 0.15f) };
+        var barrelMesh = new BoxMesh { Size = new Vector3(0.10f, LaserBombMath.SpigotProtrusionMeters, 0.10f) };
+        var tipRingMesh = new BoxMesh { Size = new Vector3(0.11f, 0.036f, 0.11f) };
+        var lensMesh = new BoxMesh { Size = new Vector3(0.085f, 0.085f, 0.085f) };
 
         for (int i = 0; i < LaserBombMath.SpigotCount; i++)
         {
@@ -280,7 +235,7 @@ public partial class LaserBombBody : RigidBody3D
             Vector3 localDir = new Vector3(sd.X, sd.Y, sd.Z).Normalized();
             Vector3 upRef = MathF.Abs(localDir.Dot(Vector3.Up)) > 0.94f ? Vector3.Right : Vector3.Up;
             Basis look = Basis.LookingAt(localDir, upRef);
-            // Cylinder +Y aligned outward along +localDir (LookingAt maps -Z -> localDir, RotX(-90) maps +Y -> -Z = localDir)
+            // +Y aligned outward along +localDir (LookingAt maps -Z -> localDir, RotX(-90) maps +Y -> -Z = localDir)
             Basis spigotBasis = look * new Basis(Vector3.Right, -Mathf.Pi * 0.5f);
 
             var spigotRoot = new Node3D
@@ -321,15 +276,8 @@ public partial class LaserBombBody : RigidBody3D
             });
         }
 
-        // 4. Core dynamic point light (crimson red or glacial cyan)
-        _coreLight = new OmniLight3D
-        {
-            LightColor = primaryGlow,
-            OmniRange = 11.5f,
-            OmniAttenuation = 1.45f,
-            LightEnergy = 1.6f,
-            ShadowEnabled = false
-        };
+        // 4. Rely on HDR emission + AgX bloom instead of per-bomb OmniLight3D overhead
+        _coreLight = new OmniLight3D { Visible = false, LightEnergy = 0f };
         _visualPivot.AddChild(_coreLight);
     }
 
@@ -337,16 +285,7 @@ public partial class LaserBombBody : RigidBody3D
     {
         bool isFreeze = Variant == LaserBombVariant.CryoFreeze;
 
-        var beamCyl = new CylinderMesh
-        {
-            TopRadius = 1.0f,
-            BottomRadius = 1.0f,
-            Height = 1.0f,
-            RadialSegments = 16,
-            Rings = 2,
-            CapTop = false,
-            CapBottom = false
-        };
+        var beamCyl = new BoxMesh { Size = new Vector3(1.8f, 1.0f, 1.8f) };
 
         var fallbackCoreMat = new StandardMaterial3D
         {
@@ -370,8 +309,8 @@ public partial class LaserBombBody : RigidBody3D
             DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled
         };
 
-        // 2-layer multi-tone impact flare: wide glowing crimson/sapphire bloom + incandescent white-gold / ice-white core
-        var flareHaloMesh = new SphereMesh { Radius = 0.36f, Height = 0.72f, RadialSegments = 12, Rings = 8 };
+        // 2-layer multi-tone voxel impact flare: wide glowing crimson/sapphire bloom cube + incandescent core cube
+        var flareHaloMesh = new BoxMesh { Size = new Vector3(0.62f, 0.62f, 0.62f) };
         var flareHaloMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -384,7 +323,7 @@ public partial class LaserBombBody : RigidBody3D
             DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled
         };
 
-        var flareCoreMesh = new SphereMesh { Radius = 0.14f, Height = 0.28f, RadialSegments = 10, Rings = 6 };
+        var flareCoreMesh = new BoxMesh { Size = new Vector3(0.26f, 0.26f, 0.26f) };
         var flareCoreMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -1032,7 +971,7 @@ public partial class LaserBombBody : RigidBody3D
         _elapsedSec = elapsed;
         CurrentPhase = phase;
         Visible = true;
-        _coreLight.Visible = true;
+        _coreLight.Visible = false;
         CollisionLayer = PhysicsLayers.InteractiveProp;
         CollisionMask = PhysicsLayers.PropCollideMask;
 

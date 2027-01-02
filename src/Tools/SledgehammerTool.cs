@@ -142,116 +142,93 @@ public partial class SledgehammerTool : Node3D, IDemolitionTool
         var shaftRoot = new Node3D { Name = "OvalHickoryHandle", Scale = new Vector3(0.82f, 1.0f, 1.18f) };
         _hammerPivot.AddChild(shaftRoot);
 
-        // 1. Subtle ergonomic flared butt end at the bottom of the hickory handle (no chunky black rubber grip!)
+        // 1. Subtle ergonomic stepped voxel butt end at the bottom of the hickory handle
         shaftRoot.AddChild(new MeshInstance3D
         {
             Name = "HandleButtFlare",
-            Mesh = new CylinderMesh { TopRadius = 0.056f, BottomRadius = 0.072f, Height = 0.16f, RadialSegments = 14 },
+            Mesh = new BoxMesh { Size = new Vector3(0.135f, 0.16f, 0.135f) },
             MaterialOverride = hickoryMat,
             Position = new Vector3(0f, 0.09f, 0f)
         });
-        // Rounded wooden pommel cap
         shaftRoot.AddChild(new MeshInstance3D
         {
             Name = "HandleButtCap",
-            Mesh = new SphereMesh { Radius = 0.070f, Height = 0.045f, RadialSegments = 14, Rings = 6 },
+            Mesh = new BoxMesh { Size = new Vector3(0.12f, 0.045f, 0.12f) },
             MaterialOverride = hickoryMat,
             Position = new Vector3(0f, 0.015f, 0f)
         });
-        // Long straight oiled hickory shaft
+        // Long straight oiled hickory voxel shaft
         shaftRoot.AddChild(new MeshInstance3D
         {
             Name = "HandleMainShaft",
-            Mesh = new CylinderMesh { TopRadius = 0.064f, BottomRadius = 0.056f, Height = 1.08f, RadialSegments = 14 },
+            Mesh = new BoxMesh { Size = new Vector3(0.115f, 1.08f, 0.115f) },
             MaterialOverride = hickoryMat,
             Position = new Vector3(0f, 0.71f, 0f)
         });
-        // Matte dark-charcoal rubberized overstrike neck collar right under the forged head (exact ref_sledgehammer_3d look!)
+        // Matte dark-charcoal rubberized overstrike neck collar right under the forged head
         shaftRoot.AddChild(new MeshInstance3D
         {
             Name = "OverstrikeNeckCollar",
-            Mesh = new CylinderMesh { TopRadius = 0.088f, BottomRadius = 0.072f, Height = 0.30f, RadialSegments = 14 },
+            Mesh = new BoxMesh { Size = new Vector3(0.155f, 0.30f, 0.155f) },
             MaterialOverride = neckRubberMat,
             Position = new Vector3(0f, 1.40f, 0f)
         });
 
-        // 2. Drop-Forged Double-Faced Octagonal Steel Head (dense, squat industrial 10-lb silhouette from ref_sledgehammer_3d!)
+        // 2. Drop-Forged Double-Faced Voxel Steel Head
         const float headY = 1.66f;
-        // Wide central forged eye boss (thicker square-octagonal waist gripping the handle)
         _hammerPivot.AddChild(new MeshInstance3D
         {
             Name = "ForgedCenterEyeBoss",
-            Mesh = new CylinderMesh { TopRadius = 0.215f, BottomRadius = 0.215f, Height = 0.24f, RadialSegments = 8 },
+            Mesh = new BoxMesh { Size = new Vector3(0.38f, 0.38f, 0.24f) },
             MaterialOverride = forgedHeadMat,
-            Position = new Vector3(0f, headY, 0f),
-            RotationDegrees = new Vector3(90f, 0f, 22.5f)
+            Position = new Vector3(0f, headY, 0f)
         });
-        // Subtle raised top & bottom cheek flats on the central boss
         _hammerPivot.AddChild(new MeshInstance3D
         {
             Name = "ForgedCheekBoss",
-            Mesh = new BoxMesh { Size = new Vector3(0.36f, 0.37f, 0.22f) },
+            Mesh = new BoxMesh { Size = new Vector3(0.34f, 0.42f, 0.22f) },
             MaterialOverride = forgedHeadMat,
             Position = new Vector3(0f, headY, 0f)
         });
 
-        // Symmetrical front (-Z) & back (+Z) octagonal forged polls + brushed silver chamfered striking faces!
+        // Symmetrical front (-Z) & back (+Z) stepped forged polls + brushed silver striking faces!
         foreach (float sign in new[] { -1f, 1f })
         {
-            // Step transition shoulder from center boss into octagonal poll
             _hammerPivot.AddChild(new MeshInstance3D
             {
                 Name = sign < 0 ? "FrontShoulder" : "BackShoulder",
-                Mesh = new CylinderMesh
-                {
-                    TopRadius = sign < 0 ? 0.188f : 0.212f,
-                    BottomRadius = sign < 0 ? 0.212f : 0.188f,
-                    Height = 0.055f,
-                    RadialSegments = 8
-                },
+                Mesh = new BoxMesh { Size = new Vector3(0.36f, 0.36f, 0.06f) },
                 MaterialOverride = forgedHeadMat,
-                Position = new Vector3(0f, headY, sign * 0.145f),
-                RotationDegrees = new Vector3(90f, 0f, 22.5f)
+                Position = new Vector3(0f, headY, sign * 0.145f)
             });
-            // Octagonal drop-forged dark iron poll body
             _hammerPivot.AddChild(new MeshInstance3D
             {
                 Name = sign < 0 ? "FrontOctagonalPoll" : "BackOctagonalPoll",
-                Mesh = new CylinderMesh { TopRadius = 0.188f, BottomRadius = 0.188f, Height = 0.18f, RadialSegments = 8 },
+                Mesh = new BoxMesh { Size = new Vector3(0.33f, 0.33f, 0.18f) },
                 MaterialOverride = forgedHeadMat,
-                Position = new Vector3(0f, headY, sign * 0.26f),
-                RotationDegrees = new Vector3(90f, 0f, 22.5f)
+                Position = new Vector3(0f, headY, sign * 0.26f)
             });
-            // Crisp silver machined 45° chamfer bevel + flat polished striking face (iconic ref_sledgehammer_3d highlight!)
             _hammerPivot.AddChild(new MeshInstance3D
             {
                 Name = sign < 0 ? "FrontMachinedBevel" : "BackMachinedBevel",
-                Mesh = new CylinderMesh
-                {
-                    TopRadius = sign < 0 ? 0.152f : 0.186f,
-                    BottomRadius = sign < 0 ? 0.186f : 0.152f,
-                    Height = 0.048f,
-                    RadialSegments = 16
-                },
+                Mesh = new BoxMesh { Size = new Vector3(0.28f, 0.28f, 0.052f) },
                 MaterialOverride = machinedSilverMat,
-                Position = new Vector3(0f, headY, sign * 0.372f),
-                RotationDegrees = new Vector3(90f, 0f, 0f)
+                Position = new Vector3(0f, headY, sign * 0.372f)
             });
         }
 
-        // 3. Flush Oval Wooden Eye Plug + Bright Silver Steel Wedge Pin on the very top of the head!
+        // 3. Flush Voxel Wooden Eye Plug + Bright Silver Steel Wedge Pin on top of the head!
         _hammerPivot.AddChild(new MeshInstance3D
         {
             Name = "TopWoodEyePlug",
-            Mesh = new CylinderMesh { TopRadius = 0.068f, BottomRadius = 0.068f, Height = 0.022f, RadialSegments = 14 },
+            Mesh = new BoxMesh { Size = new Vector3(0.11f, 0.024f, 0.155f) },
             MaterialOverride = hickoryMat,
-            Position = new Vector3(0f, headY + 0.190f, 0f),
-            Scale = new Vector3(0.82f, 1.0f, 1.25f)
+            Position = new Vector3(0f, headY + 0.190f, 0f)
         });
         _hammerPivot.AddChild(new MeshInstance3D
         {
             Name = "TopSteelWedgePin",
-            Mesh = new BoxMesh { Size = new Vector3(0.018f, 0.026f, 0.135f) },
+            Mesh = new BoxMesh { Size = new Vector3(0.022f, 0.028f, 0.135f) },
             MaterialOverride = wedgePinMat,
             Position = new Vector3(0f, headY + 0.193f, 0f)
         });

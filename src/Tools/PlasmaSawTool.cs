@@ -126,14 +126,8 @@ public partial class PlasmaSawTool : Node3D, IDemolitionTool
 
     private void BuildVisualNodes()
     {
-        // 1. Hovering industrial plasma emitter ring/nozzle
-        var emitterMesh = new CylinderMesh
-        {
-            TopRadius = 0.14f,
-            BottomRadius = 0.08f,
-            Height = 0.24f,
-            RadialSegments = 12
-        };
+        // 1. Hovering industrial pure-voxel plasma emitter nozzle
+        var emitterMesh = new BoxMesh { Size = new Vector3(0.24f, 0.24f, 0.24f) };
         var emitterMat = new StandardMaterial3D
         {
             AlbedoColor = new Color(0.16f, 0.20f, 0.26f),
@@ -153,14 +147,8 @@ public partial class PlasmaSawTool : Node3D, IDemolitionTool
         };
         AddChild(_emitterNode);
 
-        // 2. Spinning glowing electric-cyan plasma saw blade disc
-        var bladeMesh = new CylinderMesh
-        {
-            TopRadius = 0.44f,
-            BottomRadius = 0.44f,
-            Height = 0.032f,
-            RadialSegments = 20
-        };
+        // 2. Spinning glowing electric-cyan voxel plasma saw blade
+        var bladeMesh = new BoxMesh { Size = new Vector3(0.76f, 0.045f, 0.76f) };
         var bladeMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -182,13 +170,7 @@ public partial class PlasmaSawTool : Node3D, IDemolitionTool
         };
         AddChild(_bladeDisc);
 
-        var coreMesh = new CylinderMesh
-        {
-            TopRadius = 0.24f,
-            BottomRadius = 0.24f,
-            Height = 0.052f,
-            RadialSegments = 16
-        };
+        var coreMesh = new BoxMesh { Size = new Vector3(0.42f, 0.068f, 0.42f) };
         var coreMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -209,17 +191,8 @@ public partial class PlasmaSawTool : Node3D, IDemolitionTool
         };
         AddChild(_bladeCoreDisc);
 
-        // 3. Dynamic cyan-white point light illuminating the cut kerf & nearby walls
-        _cutLight = new OmniLight3D
-        {
-            Name = "PlasmaCutLight",
-            LightColor = new Color(0.42f, 0.94f, 1.0f),
-            LightEnergy = 4.2f,
-            OmniRange = 6.5f,
-            OmniAttenuation = 1.6f,
-            ShadowEnabled = false,
-            Visible = false
-        };
+        // 3. Rely on HDR emission + AgX bloom instead of per-cut OmniLight3D overhead
+        _cutLight = new OmniLight3D { Visible = false, LightEnergy = 0f };
         AddChild(_cutLight);
 
         // 4. Pooled incandescent spark streak MultiMesh
@@ -248,8 +221,8 @@ public partial class PlasmaSawTool : Node3D, IDemolitionTool
         };
         AddChild(_sparkMeshInst);
 
-        // 5. Cooling molten edge glow beads clinging along freshly cut voxel rims
-        var beadMesh = new SphereMesh { Radius = 0.075f, Height = 0.15f, RadialSegments = 8, Rings = 4 };
+        // 5. Cooling molten voxel glow cubes clinging along freshly cut voxel rims
+        var beadMesh = new BoxMesh { Size = new Vector3(0.13f, 0.13f, 0.13f) };
         var beadMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -791,7 +764,7 @@ public partial class PlasmaSawTool : Node3D, IDemolitionTool
         _bladeCoreDisc.GlobalBasis = (discBasis * spin).Scaled(new Vector3(bladeScale, 1.0f, bladeScale));
 
         // 3. Flickering cyan-white point light at the cut contact
-        _cutLight.Visible = true;
+        _cutLight.Visible = false;
         _cutLight.GlobalPosition = hitPos + n * 0.25f;
         float flicker = 0.85f + 0.30f * MathF.Sin(_animTime * 54f + 0.7f);
         _cutLight.LightEnergy = 4.6f * intensity * flicker;

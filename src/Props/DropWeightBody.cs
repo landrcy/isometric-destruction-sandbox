@@ -140,12 +140,11 @@ public partial class DropWeightBody : InteractivePropBody
         };
         VisualPivot.AddChild(stripe);
 
-        // Forged steel crane lifting ring on top
+        // Forged steel voxel crane lifting shackle on top
         var liftingRing = new MeshInstance3D
         {
-            Mesh = new TorusMesh { InnerRadius = 0.16f, OuterRadius = 0.26f, Rings = 16, RingSegments = 10 },
+            Mesh = new BoxMesh { Size = new Vector3(0.36f, 0.24f, 0.12f) },
             Position = new Vector3(0f, Spec.Height * 0.56f, 0f),
-            RotationDegrees = new Vector3(90f, 0f, 0f),
             MaterialOverride = shackleMat
         };
         VisualPivot.AddChild(liftingRing);

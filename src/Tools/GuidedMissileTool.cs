@@ -69,7 +69,7 @@ public partial class GuidedMissileTool : Node3D, IDemolitionTool
         _gizmo = new GizmoCanvas("GuidedMissileGizmo");
         AddChild(_gizmo.Instance);
 
-        var puffMesh = new SphereMesh { Radius = 0.22f, Height = 0.44f, RadialSegments = 10, Rings = 6 };
+        var puffMesh = new BoxMesh { Size = new Vector3(0.36f, 0.36f, 0.36f) };
         var puffMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -308,14 +308,7 @@ public partial class GuidedMissileTool : Node3D, IDemolitionTool
         root.Visible = delaySec <= 0f;
         AddChild(root);
 
-        var thrusterLight = new OmniLight3D
-        {
-            LightColor = isAirstrikeWarhead ? new Color(1.0f, 0.45f, 0.10f) : new Color(1.0f, 0.55f, 0.16f),
-            OmniRange = isAirstrikeWarhead ? 12.0f : 8.0f,
-            LightEnergy = isAirstrikeWarhead ? 7.0f : 4.5f,
-            ShadowEnabled = false,
-            Position = new Vector3(0f, 0f, 0.95f)
-        };
+        var thrusterLight = new OmniLight3D { Visible = false, LightEnergy = 0f, Position = new Vector3(0f, 0f, 0.95f) };
         root.AddChild(thrusterLight);
 
         _missiles.Add(new ActiveMissile
@@ -340,8 +333,8 @@ public partial class GuidedMissileTool : Node3D, IDemolitionTool
     {
         var root = new Node3D { Name = isHeavyAirstrike ? "HeavyAirstrikeMissile" : "TacticalCruiseMissile" };
 
-        // Olive-slate (or gunmetal-crimson for heavy airstrike) cylindrical missile fuselage
-        var bodyMesh = new CylinderMesh { TopRadius = 0.16f, BottomRadius = 0.16f, Height = 1.45f, RadialSegments = 12 };
+        // Olive-slate (or gunmetal-crimson for heavy airstrike) pure-voxel missile fuselage
+        var bodyMesh = new BoxMesh { Size = new Vector3(0.30f, 1.45f, 0.30f) };
         var bodyMat = new StandardMaterial3D
         {
             AlbedoColor = isHeavyAirstrike ? new Color(0.18f, 0.20f, 0.24f) : new Color(0.24f, 0.27f, 0.30f),
@@ -356,8 +349,8 @@ public partial class GuidedMissileTool : Node3D, IDemolitionTool
         };
         root.AddChild(body);
 
-        // Bright red-orange (or glowing crimson-gold for 4x airstrike) warhead nosecone
-        var noseMesh = new CylinderMesh { TopRadius = 0.02f, BottomRadius = 0.16f, Height = 0.48f, RadialSegments = 12 };
+        // Stepped red-orange (or glowing crimson-gold) voxel warhead nose
+        var noseMesh = new BoxMesh { Size = new Vector3(0.22f, 0.48f, 0.22f) };
         var noseMat = new StandardMaterial3D
         {
             AlbedoColor = isHeavyAirstrike ? new Color(1.0f, 0.30f, 0.08f) : new Color(0.92f, 0.20f, 0.12f),
@@ -384,8 +377,8 @@ public partial class GuidedMissileTool : Node3D, IDemolitionTool
         root.AddChild(finH);
         root.AddChild(finV);
 
-        // Glowing hot amber rocket exhaust flare
-        var flareMesh = new SphereMesh { Radius = 0.24f, Height = 0.60f, RadialSegments = 10, Rings = 6 };
+        // Glowing hot amber voxel rocket exhaust flare
+        var flareMesh = new BoxMesh { Size = new Vector3(0.32f, 0.32f, 0.56f) };
         var flareMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,

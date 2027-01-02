@@ -124,6 +124,8 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     }
 
     private readonly Dictionary<ChunkCoord, ChunkNodeRecord> _chunkNodes = new(256);
+    private readonly Dictionary<int, (MeshInstance3D BatchMesh, List<ChunkCoord> Chunks)> _intactBatches = new(32);
+    private readonly Dictionary<ChunkCoord, int> _chunkToBatchId = new(256);
     private readonly List<VoxelIslandBody> _islands = new(256);
     private readonly Dictionary<byte, StampedVehicleMeta> _stampedVehicles = new(32);
     private byte _nextVehicleBuildingId = 180;
@@ -146,7 +148,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     private readonly Dictionary<VoxelCoord, float> _macroStressMap = new(2048);
     private readonly Dictionary<VoxelCoord, int> _macroStressBuckets = new(2048);
 
-    private int _maxActiveIslands = 300;
+    private int _maxActiveIslands = 900;
     private bool _governorThrottled;
     private int _nextIslandBodyId = 300_000;
     private bool _stressOverlayEnabled;
@@ -267,6 +269,9 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
                 ActivePulverizedCount++;
         }
 
+        // 1b. Drive autonomous living cars & trucks (street cruising AI, obstacle braking, headlights, exhaust puffs)
+        TickLivingVehicles(dt, plateHalfExtent);
+
         // 2. Step voxel-by-voxel fire simulation (0.12s cadence)
         if (Fire.ActiveVoxelCount > 0)
         {
@@ -381,21 +386,12 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
             StampVoxelVehicle("tanker", new Vector3(2.0f, 0f, 13.5f), yawDeg: 0f, spawnEmbeddedFuelCores: true);
         }
 
-        // Synchronously build ALL initial chunks so the entire map is meshed & collidable immediately
+        // Synchronously build ALL initial chunks so the entire map is meshed & collidable immediately,
+        // then merge each untouched building into a single draw call until it needs to split!
         RebuildDirtyChunks(maxBudget: int.MaxValue);
+        BatchIntactBuildings();
+        ActivateLiveMapVehicles();
         OccupancyDirty = true;
-
-        // Spawn starter Explosive Barrels cleanly on top of terrain/slab at authored coordinates
-        IPropManager? props = SandboxServices.Instance?.Props;
-        if (props != null && preset.StarterBarrelPositions.Length > 0)
-        {
-            for (int i = 0; i < preset.StarterBarrelPositions.Length; i++)
-            {
-                NumVec3 bp = preset.StarterBarrelPositions[i];
-                float restingY = FindRestingSurfaceY(bp.X, bp.Y, bp.Z);
-                props.SpawnProp("explosive_barrel", new Vector3(bp.X, restingY, bp.Z), rotDeg: (i * 37f) % 360f);
-            }
-        }
 
         return preset;
     }
@@ -405,6 +401,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         ClearAll(clearRubble: true);
         WeaponShowcaseLayout layout = WeaponShowcaseArenaBuilder.StampWeaponShowcaseArena(World);
         RebuildDirtyChunks(maxBudget: int.MaxValue);
+        BatchIntactBuildings();
         OccupancyDirty = true;
         return layout;
     }
@@ -1612,7 +1609,213 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         return false;
     }
 
-    private VoxelIslandBody? PromoteStaticVehicleToDrivableBody(StampedVehicleMeta meta, VoxelCoord seedCoord)
+    private void ActivateLiveMapVehicles()
+    {
+        if (_stampedVehicles.Count == 0)
+            return;
+
+        var snapshot = new List<StampedVehicleMeta>(_stampedVehicles.Values);
+        for (int i = 0; i < snapshot.Count; i++)
+        {
+            StampedVehicleMeta meta = snapshot[i];
+            Vector3 p = meta.ApproxCenter + new Vector3(0f, 0.55f, 0f);
+            var seed = new VoxelCoord(
+                (int)MathF.Floor(p.X * VoxelConstants.InvVoxelSize),
+                Math.Max(0, (int)MathF.Floor(p.Y * VoxelConstants.InvVoxelSize)),
+                (int)MathF.Floor(p.Z * VoxelConstants.InvVoxelSize));
+            PromoteStaticVehicleToDrivableBody(meta, seed, recordRewindMutation: false);
+        }
+    }
+
+    private void TickLivingVehicles(float dt, float plateHalfExtent)
+    {
+        if (_islands.Count == 0 || (SandboxServices.Instance?.IsPaused ?? false))
+            return;
+
+        float simDt = MathF.Min(dt, 1.0f / 24.0f);
+        var fireEngine = SandboxServices.Instance?.ElementalFire;
+        float boundaryLimit = MathF.Max(10.0f, plateHalfExtent - 4.5f);
+
+        for (int i = 0; i < _islands.Count; i++)
+        {
+            VoxelIslandBody veh = _islands[i];
+            if (!veh.IsDrivableVehicle || !veh.IsActiveInWorld || veh.IsPlayerDriving || !veh.VehicleAiEnabled)
+                continue;
+
+            // Keep any Fuel Tanker explosive cores riding smoothly inside the moving stainless tank
+            if (veh.AttachedFuelCoreProps != null && veh.AttachedFuelCoreProps.Count > 0)
+            {
+                Vector3 fwdCore = veh.GetWorldForwardFlat();
+                for (int c = 0; c < veh.AttachedFuelCoreProps.Count; c++)
+                {
+                    Node3D core = veh.AttachedFuelCoreProps[c];
+                    if (!GodotObject.IsInstanceValid(core)) continue;
+                    float along = -0.35f - c * 1.45f;
+                    core.GlobalPosition = veh.GlobalPosition + fwdCore * along + Vector3.Up * 0.25f;
+                }
+            }
+
+            // Yield to Jolt physics if blasted, airborne, or flipped over!
+            bool upright = veh.GlobalTransform.Basis.Y.Y > 0.72f;
+            float restingY = veh.VehicleKind == VoxelVehicleKind.FuelTanker ? 1.15f : 0.72f;
+            bool grounded = (veh.GlobalPosition.Y - restingY) <= 0.75f;
+            float speedSq = veh.LinearVelocity.LengthSquared();
+
+            if (!upright || !grounded || speedSq > 196.0f)
+            {
+                veh.VehicleAiStunSec = 3.0f;
+                veh.UpdateLivingVehicleVisuals(simDt, 0f, isBraking: false, isBoosting: false, fireEngine);
+                continue;
+            }
+
+            if (veh.VehicleAiStunSec > 0f)
+            {
+                veh.VehicleAiStunSec = MathF.Max(0f, veh.VehicleAiStunSec - simDt);
+                veh.UpdateLivingVehicleVisuals(simDt, 0f, isBraking: true, isBoosting: false, fireEngine);
+                continue;
+            }
+
+            Vector3 pos = veh.GlobalPosition;
+            Vector3 fwd = veh.GetWorldForwardFlat();
+            Vector3 right = fwd.Cross(Vector3.Up).Normalized();
+            float lookAhead = veh.VehicleHalfLengthMeters + (veh.VehicleKind == VoxelVehicleKind.FuelTanker ? 3.8f : 2.9f);
+            float sideOffset = veh.VehicleHalfWidthMeters + 0.55f;
+
+            bool blockedCenter = IsVehicleLaneBlocked(pos, fwd, lookAhead, boundaryLimit, veh);
+            bool blockedLeft = IsVehicleLaneBlocked(pos - right * sideOffset, (fwd - right * 0.32f).Normalized(), lookAhead * 0.92f, boundaryLimit, veh);
+            bool blockedRight = IsVehicleLaneBlocked(pos + right * sideOffset, (fwd + right * 0.32f).Normalized(), lookAhead * 0.92f, boundaryLimit, veh);
+
+            float throttle = 0.58f;
+            float steer = 0f;
+            bool braking = false;
+
+            if (veh.VehicleAiPauseSec > 0f)
+            {
+                veh.VehicleAiPauseSec = MathF.Max(0f, veh.VehicleAiPauseSec - simDt);
+                throttle = 0f;
+                braking = true;
+            }
+            else if (veh.VehicleAiTurnSec > 0f)
+            {
+                veh.VehicleAiTurnSec = MathF.Max(0f, veh.VehicleAiTurnSec - simDt);
+                throttle = blockedCenter ? -0.34f : 0.42f;
+                steer = veh.VehicleAiTurnDir * (blockedCenter ? -1.0f : 1.0f);
+                braking = blockedCenter;
+            }
+            else if (blockedCenter)
+            {
+                // Smoothly brake before an obstacle/building/car, then pick whichever side is open to turn around!
+                braking = true;
+                throttle = 0f;
+                if (blockedLeft && !blockedRight)
+                    veh.VehicleAiTurnDir = -1.0f;
+                else if (blockedRight && !blockedLeft)
+                    veh.VehicleAiTurnDir = 1.0f;
+                else
+                    veh.VehicleAiTurnDir = -veh.VehicleAiTurnDir;
+                veh.VehicleAiPauseSec = 0.55f;
+                veh.VehicleAiTurnSec = 1.75f;
+            }
+            else if (blockedLeft && !blockedRight)
+            {
+                steer = -0.65f;
+                throttle = 0.45f;
+            }
+            else if (blockedRight && !blockedLeft)
+            {
+                steer = 0.65f;
+                throttle = 0.45f;
+            }
+
+            veh.Sleeping = false;
+            var spec = DestructionSandbox.Tools.VehicleDriveMath.GetSpec(veh.VehicleKind);
+            // Gentle authentic city-cruising speeds (well below player full-throttle speed)
+            float cruiseCap = veh.VehicleKind switch
+            {
+                VoxelVehicleKind.FuelTanker => 3.8f,
+                VoxelVehicleKind.Pickup => 4.9f,
+                _ => 5.6f
+            };
+            var aiSpec = spec with
+            {
+                MaxForwardSpeedMps = cruiseCap,
+                MaxReverseSpeedMps = spec.MaxReverseSpeedMps * 0.55f,
+                AccelMps2 = spec.AccelMps2 * 0.65f,
+                TurnRateRadPerSec = spec.TurnRateRadPerSec * 0.88f
+            };
+
+            DestructionSandbox.Tools.VehicleDriveMath.StepPlanarDriveKinematics(
+                new NumVec3(veh.LinearVelocity.X, veh.LinearVelocity.Y, veh.LinearVelocity.Z),
+                new NumVec3(fwd.X, 0f, fwd.Z),
+                throttle,
+                steer,
+                handbrake: braking,
+                boost: false,
+                simDt,
+                aiSpec,
+                out NumVec3 nextVel,
+                out float yawRate);
+
+            veh.LinearVelocity = new Vector3(nextVel.X, veh.LinearVelocity.Y, nextVel.Z);
+
+            // Keep upright chassis stability + crisp steering yaw
+            Vector3 upAxis = veh.GlobalTransform.Basis.Y;
+            Vector3 tiltCorrection = upAxis.Cross(Vector3.Up) * 9.2f;
+            veh.AngularVelocity = new Vector3(
+                Mathf.Lerp(veh.AngularVelocity.X, tiltCorrection.X, 0.35f),
+                yawRate,
+                Mathf.Lerp(veh.AngularVelocity.Z, tiltCorrection.Z, 0.35f));
+
+            veh.UpdateLivingVehicleVisuals(simDt, steer, braking, isBoosting: false, fireEngine);
+        }
+    }
+
+    private bool IsVehicleLaneBlocked(Vector3 origin, Vector3 dir, float lookAhead, float boundaryLimit, VoxelIslandBody self)
+    {
+        // 1. Check baseplate edge bounds
+        Vector3 farPt = origin + dir * lookAhead;
+        if (MathF.Abs(farPt.X) > boundaryLimit || MathF.Abs(farPt.Z) > boundaryLimit)
+            return true;
+
+        // 2. Probe static voxels at bumper height (0.45m and 1.05m) along the path
+        int steps = 4;
+        for (int s = 1; s <= steps; s++)
+        {
+            float dist = self.VehicleHalfLengthMeters * 0.85f + (lookAhead - self.VehicleHalfLengthMeters * 0.85f) * (s / (float)steps);
+            Vector3 pLow = origin + dir * dist;
+            pLow.Y = 0.45f;
+            if (IsStaticVoxelSolidAt(pLow))
+                return true;
+            pLow.Y = 1.05f;
+            if (IsStaticVoxelSolidAt(pLow))
+                return true;
+        }
+
+        // 3. Avoid colliding into other live vehicles or big fallen building chunks ahead
+        for (int i = 0; i < _islands.Count; i++)
+        {
+            VoxelIslandBody other = _islands[i];
+            if (other == self || !other.IsActiveInWorld)
+                continue;
+            if (!other.IsDrivableVehicle && other.Voxels.Length < 40)
+                continue;
+
+            Vector3 delta = other.GlobalPosition - origin;
+            delta.Y = 0f;
+            float fwdProj = delta.Dot(dir);
+            if (fwdProj <= 0.3f || fwdProj > lookAhead + other.BoundingRadiusMeters * 0.7f)
+                continue;
+
+            Vector3 latVec = delta - dir * fwdProj;
+            float clearance = self.VehicleHalfWidthMeters + (other.IsDrivableVehicle ? other.VehicleHalfWidthMeters : other.BoundingRadiusMeters * 0.65f) + 0.55f;
+            if (latVec.LengthSquared() < clearance * clearance)
+                return true;
+        }
+
+        return false;
+    }
+
+    private VoxelIslandBody? PromoteStaticVehicleToDrivableBody(StampedVehicleMeta meta, VoxelCoord seedCoord, bool recordRewindMutation = true)
     {
         byte targetBid = meta.BuildingId;
         int scanR = meta.Kind == VoxelVehicleKind.FuelTanker ? 58 : 34; // voxels (~7.25m semi / ~4.25m car)
@@ -1646,7 +1849,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         if (collected.Count < 24)
             return null;
 
-        // Remove all vehicle voxels from the static world with full lossless rewind logging!
+        // Remove all vehicle voxels from the static world (with rewind logging when mid-session)
         NumVec3 comAccum = NumVec3.Zero;
         float rawMassKg = 0f;
         var localVoxels = new (VoxelCoord LocalCoord, VoxelCell Cell)[collected.Count];
@@ -1656,7 +1859,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         {
             VoxelCoord wc = collected[i].Coord;
             VoxelCell cell = collected[i].Cell;
-            World.SetVoxel(wc, VoxelCell.Air, recordMutation: true, simTime: _simTime);
+            World.SetVoxel(wc, VoxelCell.Air, recordMutation: recordRewindMutation, simTime: _simTime);
 
             var lc = new VoxelCoord(wc.X - bx0, wc.Y - by0, wc.Z - bz0);
             localVoxels[i] = (lc, cell);
@@ -3897,6 +4100,9 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
 
     private void RebuildSingleChunk(ChunkCoord cc)
     {
+        // Lazily split an intact single-mesh building ONLY when a chunk inside it actually needs modification!
+        SplitIntactBatchForChunk(cc);
+
         bool hasChunk = World.TryGetChunk(cc, out VoxelChunk chunk);
         if (!hasChunk || chunk.SolidCount <= 0)
         {
@@ -3928,6 +4134,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         }
 
         rec.MeshNode.Mesh = gdMesh;
+        rec.MeshNode.Visible = true;
         bool hasGeometry = gdMesh != null;
         rec.Body.Visible = hasGeometry;
         rec.Body.CollisionLayer = hasGeometry ? StructuralLayers.StaticStructure : 0u;
@@ -3935,6 +4142,160 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
 
         VoxelMeshBridge.RebuildBoxColliders(rec.Body, meshData.ColliderBoxes, rec.ColliderPool);
         chunk.MarkClean();
+    }
+
+    private void ClearIntactBatches()
+    {
+        foreach (var kv in _intactBatches)
+        {
+            if (GodotObject.IsInstanceValid(kv.Value.BatchMesh))
+                kv.Value.BatchMesh.QueueFree();
+            List<ChunkCoord> list = kv.Value.Chunks;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (_chunkNodes.TryGetValue(list[i], out ChunkNodeRecord? rec) && GodotObject.IsInstanceValid(rec.MeshNode))
+                    rec.MeshNode.Visible = true;
+            }
+        }
+        _intactBatches.Clear();
+        _chunkToBatchId.Clear();
+    }
+
+    private void SplitIntactBatchForChunk(ChunkCoord cc)
+    {
+        if (!_chunkToBatchId.TryGetValue(cc, out int batchId))
+            return;
+
+        if (_intactBatches.TryGetValue(batchId, out var entry))
+        {
+            if (GodotObject.IsInstanceValid(entry.BatchMesh))
+                entry.BatchMesh.QueueFree();
+
+            List<ChunkCoord> list = entry.Chunks;
+            for (int i = 0; i < list.Count; i++)
+            {
+                ChunkCoord member = list[i];
+                _chunkToBatchId.Remove(member);
+                if (_chunkNodes.TryGetValue(member, out ChunkNodeRecord? rec) && GodotObject.IsInstanceValid(rec.MeshNode))
+                    rec.MeshNode.Visible = true;
+            }
+            _intactBatches.Remove(batchId);
+        }
+        else
+        {
+            _chunkToBatchId.Remove(cc);
+        }
+    }
+
+    /// <summary>
+    /// Merges every intact untouched building (and terrain sector) into ONE single MeshInstance3D draw call.
+    /// Individual chunk meshes stay hidden (while StaticBody3D colliders stay active) until a chunk is
+    /// damaged or edited, at which point only that building lazily splits back into per-chunk meshes!
+    /// </summary>
+    private void BatchIntactBuildings()
+    {
+        ClearIntactBatches();
+        EnsureContainersInitialized();
+
+        var groups = new Dictionary<int, List<ChunkCoord>>(16);
+        foreach (KeyValuePair<ChunkCoord, ChunkNodeRecord> kv in _chunkNodes)
+        {
+            ChunkCoord cc = kv.Key;
+            ChunkNodeRecord rec = kv.Value;
+            if (!GodotObject.IsInstanceValid(rec.Body) || !rec.Body.Visible || rec.MeshNode.Mesh == null)
+                continue;
+            if (!World.TryGetChunk(cc, out VoxelChunk chunk) || chunk.SolidCount <= 0)
+                continue;
+
+            int batchKey = ResolveChunkBatchKey(cc, chunk);
+            if (batchKey < 0)
+                continue;
+
+            if (!groups.TryGetValue(batchKey, out List<ChunkCoord>? list))
+            {
+                list = new List<ChunkCoord>(32);
+                groups[batchKey] = list;
+            }
+            list.Add(cc);
+        }
+
+        var partsScratch = new List<(VoxelMeshData Data, Vector3 WorldOffset)>(64);
+        foreach (KeyValuePair<int, List<ChunkCoord>> g in groups)
+        {
+            List<ChunkCoord> chunkList = g.Value;
+            if (chunkList.Count < 2)
+                continue;
+
+            partsScratch.Clear();
+            for (int i = 0; i < chunkList.Count; i++)
+            {
+                ChunkCoord cc = chunkList[i];
+                VoxelMeshData md = VoxelGreedyMesher.BuildChunkMesh(
+                    World,
+                    cc,
+                    buildColliders: false,
+                    macroStressLookup: _stressOverlayEnabled ? SampleMacroStress : null);
+                if (!md.HasOpaque && !md.HasGlass)
+                    continue;
+                Vector3 offset = new(cc.X * ChunkSizeMeters, cc.Y * ChunkSizeMeters, cc.Z * ChunkSizeMeters);
+                partsScratch.Add((md, offset));
+            }
+
+            ArrayMesh? merged = VoxelMeshBridge.BuildMergedGodotMesh(partsScratch);
+            if (merged == null)
+                continue;
+
+            var batchMeshNode = new MeshInstance3D
+            {
+                Name = $"IntactBatch_{g.Key}",
+                Mesh = merged,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.On
+            };
+            _chunksRoot.AddChild(batchMeshNode);
+
+            _intactBatches[g.Key] = (batchMeshNode, chunkList);
+            for (int i = 0; i < chunkList.Count; i++)
+            {
+                ChunkCoord cc = chunkList[i];
+                _chunkToBatchId[cc] = g.Key;
+                if (_chunkNodes.TryGetValue(cc, out ChunkNodeRecord? rec) && GodotObject.IsInstanceValid(rec.MeshNode))
+                    rec.MeshNode.Visible = false;
+            }
+        }
+    }
+
+    private static int ResolveChunkBatchKey(ChunkCoord cc, VoxelChunk chunk)
+    {
+        byte firstId = 255;
+        bool mixed = false;
+        for (int i = 0; i < VoxelConstants.ChunkVolume; i++)
+        {
+            VoxelCell cell = chunk.Cells[i];
+            if (cell.IsAir) continue;
+            if (firstId == 255)
+            {
+                firstId = cell.BuildingId;
+            }
+            else if (cell.BuildingId != firstId)
+            {
+                mixed = true;
+                break;
+            }
+        }
+
+        if (firstId == 255)
+            return -1;
+
+        // If a chunk mixes two buildings (rare border chunk), leave it individual so splitting one building never touches another
+        if (mixed)
+            return -1;
+
+        // Ground terrain chunks (buildingId == 0) batch into 4x4 chunk sectors (~8m x 8m)
+        if (firstId == 0)
+            return 1000 + ((cc.X >> 2) & 0x1F) * 32 + ((cc.Z >> 2) & 0x1F);
+
+        // Intact building -> 1 single merged draw call for the entire building!
+        return firstId;
     }
 
     private ChunkNodeRecord CreateChunkNodeRecord(ChunkCoord cc)
@@ -4133,6 +4494,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
     {
         _stressOverlayEnabled = enabled;
         RenderingServer.GlobalShaderParameterSet("u_stress_view", enabled ? 1.0f : 0.0f);
+        ClearIntactBatches();
 
         if (enabled)
         {
@@ -4155,6 +4517,7 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
 
     public void RefreshMaterialVisuals()
     {
+        ClearIntactBatches();
         VoxelMeshBridge.ClearMaterialCache();
         foreach (KeyValuePair<ChunkCoord, VoxelChunk> kv in World.Chunks)
         {
@@ -4179,6 +4542,8 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         _combinedLoadsScratch.Clear();
         _macroStressMap.Clear();
         _macroStressBuckets.Clear();
+
+        ClearIntactBatches();
 
         foreach (KeyValuePair<ChunkCoord, ChunkNodeRecord> kv in _chunkNodes)
         {
@@ -4234,14 +4599,14 @@ public partial class VoxelSandboxEngine : Node3D, IVoxelSandboxEngine
         _governorThrottled = governorThrottled;
         _maxActiveIslands = preset.Tier switch
         {
-            QualityTier.Low => 160,
-            QualityTier.Medium => 220,
-            QualityTier.High => 300,
-            QualityTier.Ultra => 500,
-            _ => 300
+            QualityTier.Low => 350,
+            QualityTier.Medium => 600,
+            QualityTier.High => 900,
+            QualityTier.Ultra => 1200,
+            _ => 900
         };
         if (governorThrottled)
-            _maxActiveIslands = Math.Max(140, (_maxActiveIslands * 3) / 4);
+            _maxActiveIslands = Math.Max(280, (_maxActiveIslands * 3) / 4);
 
         EnforceIslandSafetyCap();
     }

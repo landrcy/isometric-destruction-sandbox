@@ -65,8 +65,8 @@ void fragment() {
     private readonly List<ActiveShockwaveVfx> _activeFlashes = new(8);
     private readonly Random _rng = new();
 
-    private SphereMesh _flashSphereMesh = null!;
-    private SphereMesh _flashStarMesh = null!;
+    private BoxMesh _flashSphereMesh = null!;
+    private BoxMesh _flashStarMesh = null!;
     private Shader _gaussianFlashShader = null!;
 
     private bool _isActive;
@@ -97,8 +97,8 @@ void fragment() {
         _vfxContainer = new Node3D { Name = "ShockwaveFlashVfx" };
         AddChild(_vfxContainer);
 
-        _flashSphereMesh = new SphereMesh { Radius = 1.0f, Height = 2.0f, RadialSegments = 24, Rings = 14 };
-        _flashStarMesh = new SphereMesh { Radius = 1.0f, Height = 2.0f, RadialSegments = 12, Rings = 8 };
+        _flashSphereMesh = new BoxMesh { Size = new Vector3(1.75f, 1.75f, 1.75f) };
+        _flashStarMesh = new BoxMesh { Size = new Vector3(1.80f, 1.80f, 1.80f) };
         _gaussianFlashShader = new Shader { Code = GaussianFlashShaderCode };
 
         if (SandboxServices.Instance != null)
@@ -492,16 +492,8 @@ void fragment() {
         };
         _vfxContainer.AddChild(flashStarY);
 
-        // 4. Blinding pure-white flash OmniLight washing all surrounding walls & ground in crisp flash illumination!
-        var flashLight = new OmniLight3D
-        {
-            LightColor = new Color(0.97f, 0.99f, 1.0f),
-            OmniRange = 32.0f,
-            OmniAttenuation = 0.85f,
-            LightEnergy = 58.0f,
-            ShadowEnabled = false,
-            Position = origin + Vector3.Up * 1.15f
-        };
+        // 4. Rely on blinding HDR emission + AgX bloom instead of per-grenade OmniLight3D overhead
+        var flashLight = new OmniLight3D { Visible = false, LightEnergy = 0f, Position = origin + Vector3.Up * 1.15f };
         _vfxContainer.AddChild(flashLight);
 
         _activeFlashes.Add(new ActiveShockwaveVfx

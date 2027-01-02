@@ -366,11 +366,11 @@ void fragment() {
             EmissionEnergyMultiplier = 3.8f
         };
 
-        // Low-profile armored octagonal emitter base
+        // Low-profile armored pure-voxel emitter base
         root.AddChild(new MeshInstance3D
         {
             Name = "EmitterBaseChassis",
-            Mesh = new CylinderMesh { TopRadius = 0.42f, BottomRadius = 0.56f, Height = 0.14f, RadialSegments = 8 },
+            Mesh = new BoxMesh { Size = new Vector3(0.92f, 0.14f, 0.92f) },
             MaterialOverride = padMetalMat,
             Position = new Vector3(0f, 0.07f, 0f)
         });
@@ -387,28 +387,19 @@ void fragment() {
                 Rotation = new Vector3(0f, ang, 0f)
             });
         }
-        // Recessed glowing lens core inside the emitter pad
+        // Recessed glowing voxel lens core inside the emitter pad
         var emitterCore = new MeshInstance3D
         {
             Name = "EmitterCoreLens",
-            Mesh = new CylinderMesh { TopRadius = 0.26f, BottomRadius = 0.28f, Height = 0.06f, RadialSegments = 16 },
+            Mesh = new BoxMesh { Size = new Vector3(0.48f, 0.07f, 0.48f) },
             MaterialOverride = coreGlowMat,
             Position = new Vector3(0f, 0.14f, 0f),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
         };
         root.AddChild(emitterCore);
 
-        // 3. Subtle ground bounce light (no harsh neon blowout!)
-        var light = new OmniLight3D
-        {
-            Name = "GravityWellLight",
-            LightColor = primary,
-            OmniRange = customRadius * 1.45f,
-            OmniAttenuation = 1.4f,
-            LightEnergy = 7.5f,
-            ShadowEnabled = false,
-            Position = new Vector3(0f, 0.65f, 0f)
-        };
+        // 3. Rely on HDR emission + AgX bloom instead of per-well OmniLight3D
+        var light = new OmniLight3D { Visible = false, LightEnergy = 0f };
         root.AddChild(light);
 
         // 4. Sparse Gossamer-Thin Vertical Force Threads (0.03m thin — 95% clear airspace!)

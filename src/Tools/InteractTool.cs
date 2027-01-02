@@ -265,6 +265,10 @@ public partial class InteractTool : Node3D, IDemolitionTool
                 Mathf.Lerp(body.AngularVelocity.Z, tiltCorrection.Z, 0.36f));
         }
 
+        // Animate living headlights, reactive brake lights, suspension squat/dive/roll, and voxel exhaust puffs!
+        bool playerBraking = handbrake || throttle < -0.05f;
+        body.UpdateLivingVehicleVisuals(simDt, steer, playerBraking, boostHeld, SandboxServices.Instance?.ElementalFire);
+
         // Sync any embedded hidden Fuel Tanker explosive cores with the moving semi-truck
         if (body.AttachedFuelCoreProps != null && body.AttachedFuelCoreProps.Count > 0)
         {

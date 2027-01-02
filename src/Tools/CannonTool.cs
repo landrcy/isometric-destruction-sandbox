@@ -352,19 +352,14 @@ public partial class CannonShellBody : RigidBody3D
             Emission = new Color(1.0f, 0.42f, 0.10f),
             EmissionEnergyMultiplier = 0.35f
         };
+        float cubeSize = _caliberRadius * 1.80f;
         AddChild(new MeshInstance3D
         {
-            Mesh = new SphereMesh
-            {
-                Radius = _caliberRadius,
-                Height = _caliberRadius * 2.0f,
-                RadialSegments = 14,
-                Rings = 8
-            },
+            Mesh = new BoxMesh { Size = new Vector3(cubeSize, cubeSize, cubeSize) },
             MaterialOverride = ironMat
         });
 
-        // Crisp smoke & ember ballistic flight tracer
+        // Crisp voxel smoke & ember ballistic flight tracer
         var trailMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -380,17 +375,17 @@ public partial class CannonShellBody : RigidBody3D
 
         AddChild(new CpuParticles3D
         {
-            Amount = 26,
+            Amount = 20,
             Lifetime = 0.32f,
-            EmissionShape = CpuParticles3D.EmissionShapeEnum.Sphere,
-            EmissionSphereRadius = _caliberRadius * 0.4f,
+            EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
+            EmissionBoxExtents = new Vector3(_caliberRadius * 0.4f, _caliberRadius * 0.4f, _caliberRadius * 0.4f),
             Gravity = new Vector3(0f, 1.4f, 0f),
             InitialVelocityMin = 0.4f,
             InitialVelocityMax = 1.4f,
             ScaleAmountMin = 0.09f,
             ScaleAmountMax = 0.18f,
             ColorRamp = grad,
-            Mesh = new SphereMesh { Radius = 0.35f, Height = 0.7f, RadialSegments = 6, Rings = 4, Material = trailMat }
+            Mesh = new BoxMesh { Size = new Vector3(0.55f, 0.55f, 0.55f), Material = trailMat }
         });
 
         GlobalPosition = origin;

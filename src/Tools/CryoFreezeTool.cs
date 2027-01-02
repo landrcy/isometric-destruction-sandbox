@@ -121,14 +121,8 @@ public partial class CryoFreezeTool : Node3D, IDemolitionTool
         _gizmo = new GizmoCanvas("CryoFreezeGizmo");
         AddChild(_gizmo.Instance);
 
-        // 1. Hovering frosted metallic Cryo Laser emitter nozzle (mirrors Plasma Saw's sleek emitter!)
-        var emitterMesh = new CylinderMesh
-        {
-            TopRadius = 0.14f,
-            BottomRadius = 0.08f,
-            Height = 0.28f,
-            RadialSegments = 12
-        };
+        // 1. Hovering frosted metallic pure-voxel Cryo Laser emitter nozzle
+        var emitterMesh = new BoxMesh { Size = new Vector3(0.24f, 0.28f, 0.24f) };
         var emitterMat = new StandardMaterial3D
         {
             AlbedoColor = new Color(0.16f, 0.24f, 0.34f),
@@ -148,17 +142,8 @@ public partial class CryoFreezeTool : Node3D, IDemolitionTool
         };
         AddChild(_emitterNode);
 
-        // 1b. Volumetric procedural Cryo Freeze Laser beam (outer glacial sheath + razor-bright icy-white core)
-        var beamCyl = new CylinderMesh
-        {
-            TopRadius = 1.0f,
-            BottomRadius = 1.0f,
-            Height = 1.0f,
-            RadialSegments = 20,
-            Rings = 4,
-            CapTop = false,
-            CapBottom = false
-        };
+        // 1b. Pure-voxel square Cryo Freeze Laser beam (outer glacial sheath + razor-bright icy-white core)
+        var beamCyl = new BoxMesh { Size = new Vector3(1.80f, 1.0f, 1.80f) };
         var outerLaserMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -210,8 +195,8 @@ public partial class CryoFreezeTool : Node3D, IDemolitionTool
         };
         AddChild(_laserCore);
 
-        // 2. Soft crystalline contact flare right where the Cryo Laser strikes the surface
-        var flareMesh = new SphereMesh { Radius = 0.34f, Height = 0.68f, RadialSegments = 14, Rings = 8 };
+        // 2. Crystalline voxel contact flare cube right where the Cryo Laser strikes
+        var flareMesh = new BoxMesh { Size = new Vector3(0.58f, 0.58f, 0.58f) };
         var flareMat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -232,16 +217,8 @@ public partial class CryoFreezeTool : Node3D, IDemolitionTool
         };
         AddChild(_contactFlare);
 
-        // 3. Glacial cyan-white point light illuminating the frozen contact zone
-        _rayLight = new OmniLight3D
-        {
-            LightColor = new Color(0.50f, 0.94f, 1.0f),
-            OmniRange = 8.5f,
-            OmniAttenuation = 1.55f,
-            LightEnergy = 4.2f,
-            ShadowEnabled = false,
-            Visible = false
-        };
+        // 3. Rely on HDR emission + AgX bloom instead of OmniLight3D overhead
+        _rayLight = new OmniLight3D { Visible = false, LightEnergy = 0f };
         AddChild(_rayLight);
 
         // 4. Pooled swirling frost crystals & cryo mist motes
@@ -389,13 +366,7 @@ public partial class CryoFreezeTool : Node3D, IDemolitionTool
             new NumVec3(target.X, target.Y, target.Z),
             out float flightSec);
 
-        var canister = new CylinderMesh
-        {
-            TopRadius = 0.14f,
-            BottomRadius = 0.14f,
-            Height = 0.44f,
-            RadialSegments = 12
-        };
+        var canister = new BoxMesh { Size = new Vector3(0.26f, 0.44f, 0.26f) };
         var mat = new StandardMaterial3D
         {
             AlbedoColor = new Color(0.55f, 0.90f, 1.0f),
@@ -413,14 +384,7 @@ public partial class CryoFreezeTool : Node3D, IDemolitionTool
         };
         AddChild(node);
 
-        var light = new OmniLight3D
-        {
-            LightColor = new Color(0.45f, 0.92f, 1.0f),
-            OmniRange = 5.5f,
-            LightEnergy = 2.6f,
-            ShadowEnabled = false,
-            Position = origin
-        };
+        var light = new OmniLight3D { Visible = false, LightEnergy = 0f, Position = origin };
         AddChild(light);
 
         _bombs.Add(new FlyingCryoBomb
@@ -778,7 +742,7 @@ public partial class CryoFreezeTool : Node3D, IDemolitionTool
         _contactFlare.Scale = Vector3.One * MathF.Max(0.05f, flareScale);
 
         // 3. Glacial cyan point light at the freeze spot
-        _rayLight.Visible = true;
+        _rayLight.Visible = false;
         _rayLight.GlobalPosition = hitPos + n * 0.28f;
         _rayLight.LightEnergy = 4.4f * intensity * (0.88f + 0.20f * MathF.Sin(_animTime * 44f));
 
@@ -842,7 +806,7 @@ public partial class CryoFreezeTool : Node3D, IDemolitionTool
             SpawnFrostCrystal(center + dir * RandRange(0.2f, 1.2f), dir * RandRange(3.2f, 8.8f), RandRange(0.9f, 1.7f));
         }
 
-        var sphere = new SphereMesh { Radius = 1.0f, Height = 2.0f, RadialSegments = 20, Rings = 12 };
+        var sphere = new BoxMesh { Size = new Vector3(1.80f, 1.80f, 1.80f) };
         var mat = new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,

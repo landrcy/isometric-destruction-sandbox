@@ -399,7 +399,6 @@ public partial class ToolController : Node3D
         {
             ToolKind? hotkeyTool = key.Keycode switch
             {
-                Key.Key1 => ToolKind.ExplosiveBarrel,
                 Key.Key2 => ToolKind.SpawnFire,
                 Key.Key3 => ToolKind.MetalAnvil,
                 Key.Key4 => ToolKind.WaterTool,

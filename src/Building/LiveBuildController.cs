@@ -509,7 +509,7 @@ public partial class LiveBuildController : Node3D, IBuildController
         _currentPreviewState = StabilityPreviewState.Stable;
         _currentLoadRatio = 0f;
 
-        string propId = string.IsNullOrWhiteSpace(services.SelectedPropId) ? "explosive_barrel" : services.SelectedPropId;
+        string propId = string.IsNullOrWhiteSpace(services.SelectedPropId) ? "fuel_tank" : services.SelectedPropId;
         int rotY = NormalizeRotY(services.BuildRotY);
 
         EnsurePropGhostMesh(services, propId);
@@ -612,6 +612,8 @@ public partial class LiveBuildController : Node3D, IBuildController
                 float rotOffsetDeg = RotYToDegrees(rotY);
                 foreach (var prop in _activeBlueprint.Props)
                 {
+                    if (string.Equals(prop.Prop, "explosive_barrel", StringComparison.OrdinalIgnoreCase))
+                        continue;
                     Vector3 localPos = new(
                         prop.Pos.Length > 0 ? prop.Pos[0] : 0f,
                         prop.Pos.Length > 1 ? prop.Pos[1] : 0f,
@@ -632,7 +634,7 @@ public partial class LiveBuildController : Node3D, IBuildController
         {
             if (!TryResolvePropWorldPos(services, cam, out Vector3 worldPos)) return;
 
-            string propId = string.IsNullOrWhiteSpace(services.SelectedPropId) ? "explosive_barrel" : services.SelectedPropId;
+            string propId = string.IsNullOrWhiteSpace(services.SelectedPropId) ? "fuel_tank" : services.SelectedPropId;
             if (propId.StartsWith("vehicle_", StringComparison.OrdinalIgnoreCase) &&
                 services.Structural is IVoxelSandboxEngine voxelEngine)
             {

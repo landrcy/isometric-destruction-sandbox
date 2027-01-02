@@ -232,7 +232,7 @@ public partial class WreckingBallTool : Node3D, IDemolitionTool
             _cableMesh = new MeshInstance3D
             {
                 Name = "SteelCraneCable",
-                Mesh = new CylinderMesh { TopRadius = 0.055f, BottomRadius = 0.055f, Height = 1.0f, RadialSegments = 8 },
+                Mesh = new BoxMesh { Size = new Vector3(0.10f, 1.0f, 0.10f) },
                 MaterialOverride = cableMat
             };
             AddChild(_cableMesh);
@@ -308,7 +308,7 @@ public partial class WreckingBallTool : Node3D, IDemolitionTool
         // Central hoist winch drum
         root.AddChild(new MeshInstance3D
         {
-            Mesh = new CylinderMesh { TopRadius = 0.34f, BottomRadius = 0.34f, Height = 0.52f, RadialSegments = 12 },
+            Mesh = new BoxMesh { Size = new Vector3(0.62f, 0.52f, 0.62f) },
             Position = new Vector3(0f, -0.22f, 0f),
             MaterialOverride = steelMat
         });
@@ -420,23 +420,25 @@ public partial class WreckingBallBody : RigidBody3D
             Metallic = 0.45f
         };
 
-        AddChild(new MeshInstance3D
-        {
-            Mesh = new SphereMesh { Radius = BallRadius, Height = BallRadius * 2.0f, RadialSegments = 20, Rings = 12 },
-            MaterialOverride = ironMat
-        });
+        // Pure stepped voxel wrecking ball (chunky cube core + chamfered voxel faces!)
+        float coreD = BallRadius * 1.65f;
+        float capD = BallRadius * 1.25f;
+        float capSpan = BallRadius * 1.92f;
+        AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(coreD, coreD, coreD) }, MaterialOverride = ironMat });
+        AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(capSpan, capD, capD) }, MaterialOverride = ironMat });
+        AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(capD, capSpan, capD) }, MaterialOverride = ironMat });
+        AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(capD, capD, capSpan) }, MaterialOverride = ironMat });
         // Reinforced equatorial hazard band
         AddChild(new MeshInstance3D
         {
-            Mesh = new CylinderMesh { TopRadius = BallRadius * 1.015f, BottomRadius = BallRadius * 1.015f, Height = 0.22f, RadialSegments = 20 },
+            Mesh = new BoxMesh { Size = new Vector3(BallRadius * 1.98f, 0.24f, BallRadius * 1.98f) },
             MaterialOverride = bandMat
         });
-        // Top forged shackle
+        // Top forged voxel shackle
         AddChild(new MeshInstance3D
         {
-            Mesh = new TorusMesh { InnerRadius = 0.14f, OuterRadius = 0.24f, Rings = 14, RingSegments = 8 },
-            Position = new Vector3(0f, BallRadius * 0.96f, 0f),
-            RotationDegrees = new Vector3(90f, 0f, 0f),
+            Mesh = new BoxMesh { Size = new Vector3(0.36f, 0.32f, 0.16f) },
+            Position = new Vector3(0f, BallRadius * 0.98f, 0f),
             MaterialOverride = ironMat
         });
 
